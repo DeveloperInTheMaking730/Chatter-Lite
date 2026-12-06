@@ -10,16 +10,13 @@ import {
   RefreshCw,
   Search,
   Send,
-  Settings2,
   Sun,
-  Terminal,
   UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
 import {
   formatTime,
-  getDefaultWebSocketUrl,
   isValidFriendCode,
   normalizeFriendCode,
 } from '../lib/friendCode';
@@ -56,7 +53,6 @@ interface ChatWorkspaceProps {
 export function ChatWorkspace({
   profile,
   mode,
-  wsUrl,
   isDark,
   connectionState,
   connectionDetail,
@@ -69,9 +65,6 @@ export function ChatWorkspace({
   onRespondToConnection,
   onSendMessage,
   onTypingChange,
-  onModeChange,
-  onWsUrlChange,
-  onOpenServerGuide,
   onLeaveSession,
 }: ChatWorkspaceProps) {
   const [friendCodeInput, setFriendCodeInput] = useState('');
@@ -80,8 +73,6 @@ export function ChatWorkspace({
   const [draft, setDraft] = useState('');
   const [copiedMyCode, setCopiedMyCode] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [showWsPopover, setShowWsPopover] = useState(false);
-  const [tempWsUrl, setTempWsUrl] = useState(wsUrl);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingStopTimerRef = useRef<number | null>(null);
@@ -99,10 +90,6 @@ export function ChatWorkspace({
 
   const activeThread = activeChatCode ? threads[activeChatCode] ?? null : null;
   const activeIncomingRequest = incomingRequests[0] ?? null;
-
-  useEffect(() => {
-    setTempWsUrl(wsUrl);
-  }, [wsUrl]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -263,32 +250,6 @@ export function ChatWorkspace({
             <span>{connectionLabel}</span>
           </div>
 
-          {/* Real-time Transport Toggle */}
-          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
-            <button
-              type="button"
-              onClick={() => onModeChange('websocket')}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'websocket'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-950 dark:text-slate-100'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-              }`}
-            >
-              WebSocket
-            </button>
-            <button
-              type="button"
-              onClick={() => onModeChange('demo')}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'demo'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-950 dark:text-slate-100'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-              }`}
-            >
-              Demo Mode
-            </button>
-          </div>
-
           {/* Dark / Light Mode Toggle */}
           <button
             type="button"
@@ -298,76 +259,6 @@ export function ChatWorkspace({
             className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shrink-0"
           >
             {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
-
-          {mode === 'websocket' && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowWsPopover((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
-                title="Configure WebSocket Server URL"
-              >
-                <Settings2 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                <span className="hidden lg:inline">Endpoint</span>
-              </button>
-
-              {showWsPopover && (
-                <div className="absolute right-0 top-10 z-30 w-80 rounded-xl border border-slate-200 bg-white p-4 shadow-lg dark:border-slate-700 dark:bg-slate-900">
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">WebSocket Server URL</p>
-                  <input
-                    type="text"
-                    value={tempWsUrl}
-                    onChange={(e) => setTempWsUrl(e.target.value)}
-                    className="mt-2 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
-                  <div className="mt-2 flex items-center justify-between text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setTempWsUrl(getDefaultWebSocketUrl())}
-                      className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
-                    >
-                      Built-in (/ws)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTempWsUrl('ws://localhost:8080')}
-                      className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
-                    >
-                      Standalone :8080
-                    </button>
-                  </div>
-                  <div className="mt-3 flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowWsPopover(false)}
-                      className="rounded-lg px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onWsUrlChange(tempWsUrl.trim());
-                        setShowWsPopover(false);
-                      }}
-                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                    >
-                      Reconnect
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenServerGuide}
-            className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:inline-flex whitespace-nowrap shrink-0"
-          >
-            <Terminal className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-            Server Code
           </button>
 
           <button
