@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Rounded badge background for visibility on light and dark browser tabs -->
+  <rect width="64" height="64" rx="14" fill="#0F172A" />
+
+  <!-- Feather (lightweight quill sweeping diagonally) -->
+  <path
+    d="M15 49C17 34 26 20 46 13C49 12 51 14 50 17C47 26 42 33 35 39L28 40L32 42C27 45 21 47 15 49Z"
+    fill="#60A5FA"
+    stroke="#E0F2FE"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+  <!-- Feather quill shaft -->
+  <path
+    d="M12 52C20 42 31 30 47 16"
+    stroke="#EFF6FF"
+    stroke-width="2.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Padlock covering the feather (with dark outline halo for clean separation) -->
+  <path
+    d="M32 30V25C32 20.5817 35.5817 17 40 17C44.4183 17 48 20.5817 48 25V30"
+    stroke="#0F172A"
+    stroke-width="7.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M32 30V25C32 20.5817 35.5817 17 40 17C44.4183 17 48 20.5817 48 25V30"
+    stroke="#FFFFFF"
+    stroke-width="3.75"
+    stroke-linecap="round"
+  />
+
+  <rect
+    x="26"
+    y="29"
+    width="28"
+    height="22"
+    rx="5"
+    fill="#FFFFFF"
+    stroke="#0F172A"
+    stroke-width="3"
+  />
+  <!-- Keyhole -->
+  <circle cx="40" cy="38.5" r="2.5" fill="#2563EB" />
+  <path
+    d="M40 40.5V44.5"
+    stroke="#2563EB"
+    stroke-width="2.5"
+    stroke-linecap="round"
+  />
+</svg>

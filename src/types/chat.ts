@@ -1,0 +1,117 @@
+export type TransportMode = 'websocket' | 'demo';
+
+export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export type ThreadConnectionStatus = 'pending_outgoing' | 'accepted' | 'declined' | 'offline';
+
+export interface UserProfile {
+  name: string;
+  code: string;
+}
+
+export interface IncomingConnectionRequest {
+  fromCode: string;
+  fromName: string;
+  timestamp: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  chatCode: string;
+  senderCode: string;
+  senderName: string;
+  text: string;
+  timestamp: number;
+  status?: 'sending' | 'sent' | 'offline';
+}
+
+export interface ChatThread {
+  code: string;
+  name: string;
+  online: boolean;
+  isTyping: boolean;
+  connectionStatus: ThreadConnectionStatus;
+  unreadCount: number;
+  lastActivity: number;
+  messages: ChatMessage[];
+}
+
+export type ServerOutboundEvent =
+  | { type: 'registered'; code: string; name: string }
+  | { type: 'register_error'; message: string }
+  | { type: 'peer_status'; code: string; name?: string; online: boolean }
+  | {
+      type: 'connect_request';
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      timestamp: number;
+    }
+  | {
+      type: 'connect_ack';
+      toCode: string;
+      delivered: boolean;
+    }
+  | {
+      type: 'connect_response';
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      accepted: boolean;
+    }
+  | {
+      type: 'message';
+      id: string;
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      text: string;
+      timestamp: number;
+    }
+  | {
+      type: 'message_ack';
+      id: string;
+      toCode: string;
+      delivered: boolean;
+    }
+  | {
+      type: 'typing';
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      isTyping: boolean;
+    };
+
+export type ClientInboundEvent =
+  | { type: 'register'; code: string; name: string }
+  | { type: 'lookup'; targetCode: string }
+  | {
+      type: 'connect_request';
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      timestamp: number;
+    }
+  | {
+      type: 'connect_response';
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      accepted: boolean;
+    }
+  | {
+      type: 'message';
+      id: string;
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      text: string;
+      timestamp: number;
+    }
+  | {
+      type: 'typing';
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      isTyping: boolean;
+    };
