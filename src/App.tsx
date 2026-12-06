@@ -62,6 +62,31 @@ function readInitialDarkMode(): boolean {
   }
 }
 
+function applyReaction(
+  existing: Record<string, string[]> | undefined,
+  emoji: string,
+  userCode: string,
+  action: 'add' | 'remove'
+): Record<string, string[]> | undefined {
+  const next: Record<string, string[]> = { ...(existing ?? {}) };
+  const currentUsers = next[emoji] ?? [];
+
+  if (action === 'add') {
+    if (!currentUsers.includes(userCode)) {
+      next[emoji] = [...currentUsers, userCode];
+    }
+  } else {
+    const filtered = currentUsers.filter((code) => code !== userCode);
+    if (filtered.length > 0) {
+      next[emoji] = filtered;
+    } else {
+      delete next[emoji];
+    }
+  }
+
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
 export default function App() {
   const [profile, setProfile] = useState<UserProfile | null>(readStoredProfile);
   const [mode, setMode] = useState<TransportMode>(readStoredMode);
@@ -272,6 +297,34 @@ export default function App() {
             online: event.delivered,
             messages: thread.messages.map((m) =>
               m.id === event.id ? { ...m, status: event.delivered ? 'sent' : 'offline' } : m
+            ),
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'reaction') {
+      const peerCode = event.fromCode;
+      setThreads((prev) => {
+        const thread = prev[peerCode];
+        if (!thread) return prev;
+        return {
+          ...prev,
+          [peerCode]: {
+            ...thread,
+            messages: thread.messages.map((m) =>
+              m.id === event.messageId
+                ? {
+                    ...m,
+                    reactions: applyReaction(
+                      m.reactions,
+                      event.emoji,
+                      event.fromCode,
+                      event.action
+                    ),
+                  }
+                : m
             ),
           },
         };
@@ -584,6 +637,48 @@ export default function App() {
     });
   };
 
+  const handleToggleReaction = (
+    targetCode: string,
+    messageId: string,
+    emoji: string
+  ) => {
+    if (!profile) return;
+    const thread = threadsRef.current[targetCode];
+    const targetMsg = thread?.messages.find((m) => m.id === messageId);
+    const alreadyReacted = Boolean(
+      targetMsg?.reactions?.[emoji]?.includes(profile.code)
+    );
+    const action = alreadyReacted ? 'remove' : 'add';
+
+    setThreads((prev) => {
+      const existing = prev[targetCode];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [targetCode]: {
+          ...existing,
+          messages: existing.messages.map((m) =>
+            m.id === messageId
+              ? {
+                  ...m,
+                  reactions: applyReaction(m.reactions, emoji, profile.code, action),
+                }
+              : m
+          ),
+        },
+      };
+    });
+
+    transportRef.current?.send({
+      type: 'reaction',
+      messageId,
+      fromCode: profile.code,
+      toCode: targetCode,
+      emoji,
+      action,
+    });
+  };
+
   const handleTypingChange = (targetCode: string, isTyping: boolean) => {
     if (!profile) return;
     transportRef.current?.send({
@@ -621,6 +716,7 @@ export default function App() {
           onRespondToConnection={handleRespondToConnection}
           onSendMessage={handleSendMessage}
           onSendVoiceMessage={handleSendVoiceMessage}
+          onToggleReaction={handleToggleReaction}
           onTypingChange={handleTypingChange}
           onModeChange={handleModeChange}
           onWsUrlChange={handleWsUrlChange}

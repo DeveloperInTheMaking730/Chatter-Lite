@@ -209,6 +209,28 @@ async function startServer() {
         return;
       }
 
+      if (event.type === 'reaction') {
+        const toCode = String(event.toCode || '').toUpperCase().trim();
+        const messageId = String(event.messageId || '').trim();
+        const emoji = String(event.emoji || '').trim();
+        const action = event.action === 'remove' ? 'remove' : 'add';
+
+        if (!CODE_REGEX.test(toCode) || !messageId || !emoji || emoji.length > 16) return;
+
+        const recipient = clientsByCode.get(toCode);
+        if (recipient && recipient.readyState === WebSocket.OPEN) {
+          sendJson(recipient, {
+            type: 'reaction',
+            messageId,
+            fromCode: ws.userCode,
+            toCode,
+            emoji,
+            action,
+          });
+        }
+        return;
+      }
+
       if (event.type === 'typing') {
         const toCode = String(event.toCode || '').toUpperCase().trim();
         const isTyping = Boolean(event.isTyping);

@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  SmilePlus,
   Sun,
   Trash2,
   UserCheck,
@@ -31,6 +32,8 @@ import type {
 } from '../types/chat';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
+
 interface ChatWorkspaceProps {
   profile: UserProfile;
   mode: TransportMode;
@@ -47,6 +50,7 @@ interface ChatWorkspaceProps {
   onRespondToConnection: (fromCode: string, accepted: boolean) => void;
   onSendMessage: (targetCode: string, text: string) => void;
   onSendVoiceMessage: (targetCode: string, audioDataUrl: string, durationSec: number) => void;
+  onToggleReaction: (targetCode: string, messageId: string, emoji: string) => void;
   onTypingChange: (targetCode: string, isTyping: boolean) => void;
   onModeChange: (mode: TransportMode) => void;
   onWsUrlChange: (url: string) => void;
@@ -69,6 +73,7 @@ export function ChatWorkspace({
   onRespondToConnection,
   onSendMessage,
   onSendVoiceMessage,
+  onToggleReaction,
   onTypingChange,
   onLeaveSession,
 }: ChatWorkspaceProps) {
@@ -81,6 +86,7 @@ export function ChatWorkspace({
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
+  const [openReactionMessageId, setOpenReactionMessageId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingStopTimerRef = useRef<number | null>(null);
@@ -91,6 +97,27 @@ export function ChatWorkspace({
   const recordingTimerRef = useRef<number | null>(null);
   const recordingStartRef = useRef<number>(0);
   const discardRecordingRef = useRef(false);
+
+  useEffect(() => {
+    if (!openReactionMessageId) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target?.closest('[data-reaction-picker]')) {
+        setOpenReactionMessageId(null);
+      }
+    };
+    const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setOpenReactionMessageId(null);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openReactionMessageId]);
 
   const sortedThreads = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -481,30 +508,58 @@ export function ChatWorkspace({
             </button>
           </div>
 
-          {Object.keys(threads).length > 0 && (
-            <div className="border-b border-slate-100 px-3 py-2.5 dark:border-slate-800">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter by name or code..."
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-                />
-              </div>
+          <div className="border-b border-slate-100 px-3 py-2.5 dark:border-slate-800">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by friend name or code..."
+                aria-label="Search chats by friend name or code"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 [&::-webkit-search-cancel-button]:hidden"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-          )}
+          </div>
 
           <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
             {sortedThreads.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
-                <UserPlus className="h-7 w-7 text-slate-300 dark:text-slate-600" />
-                <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">No active chats yet</p>
-                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                  Enter a friend&apos;s 6-character code to send a connection request.
-                </p>
-              </div>
+              searchQuery.trim() ? (
+                <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
+                  <Search className="h-7 w-7 text-slate-300 dark:text-slate-600" />
+                  <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">
+                    No matching chats
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    No conversations match &ldquo;{searchQuery.trim()}&rdquo;.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    Clear search
+                  </button>
+                </div>
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
+                  <UserPlus className="h-7 w-7 text-slate-300 dark:text-slate-600" />
+                  <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">No active chats yet</p>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    Enter a friend&apos;s 6-character code to send a connection request.
+                  </p>
+                </div>
+              )
             ) : (
               sortedThreads.map((thread) => {
                 const isSelected = thread.code === activeChatCode;
@@ -818,10 +873,15 @@ export function ChatWorkspace({
                       <div className="flex flex-col space-y-4">
                         {activeThread.messages.map((msg) => {
                           const isMine = msg.senderCode === profile.code;
+                          const reactionEntries = Object.entries(msg.reactions ?? {}).filter(
+                            ([, users]) => users.length > 0
+                          );
+                          const isPickerOpen = openReactionMessageId === msg.id;
+
                           return (
                             <div
                               key={msg.id}
-                              className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                              className={`group flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                             >
                               <div className="mb-1 flex items-center gap-2 px-1 text-xs text-slate-500 dark:text-slate-400">
                                 <span className="font-medium text-slate-700 dark:text-slate-200">
@@ -832,23 +892,118 @@ export function ChatWorkspace({
                                   {formatTime(msg.timestamp)}
                                 </span>
                               </div>
+
                               <div
-                                className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words sm:max-w-[70%] ${
-                                  isMine
-                                    ? 'rounded-tr-sm bg-blue-600 text-white'
-                                    : 'rounded-tl-sm border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100'
+                                className={`flex max-w-full items-center gap-1.5 ${
+                                  isMine ? 'flex-row-reverse' : 'flex-row'
                                 }`}
                               >
-                                {msg.kind === 'voice' && msg.audioDataUrl ? (
-                                  <VoiceMessagePlayer
-                                    audioDataUrl={msg.audioDataUrl}
-                                    durationSec={msg.audioDurationSec}
-                                    isMine={isMine}
-                                  />
-                                ) : (
-                                  msg.text
-                                )}
+                                <div
+                                  className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words sm:max-w-[70%] ${
+                                    isMine
+                                      ? 'rounded-tr-sm bg-blue-600 text-white'
+                                      : 'rounded-tl-sm border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100'
+                                  }`}
+                                >
+                                  {msg.kind === 'voice' && msg.audioDataUrl ? (
+                                    <VoiceMessagePlayer
+                                      audioDataUrl={msg.audioDataUrl}
+                                      durationSec={msg.audioDurationSec}
+                                      isMine={isMine}
+                                    />
+                                  ) : (
+                                    msg.text
+                                  )}
+                                </div>
+
+                                {/* Emoji Reaction Trigger & Quick Picker */}
+                                <div className="relative shrink-0" data-reaction-picker>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setOpenReactionMessageId((prev) =>
+                                        prev === msg.id ? null : msg.id
+                                      )
+                                    }
+                                    aria-label="Add reaction"
+                                    aria-expanded={isPickerOpen}
+                                    title="React to message"
+                                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-opacity hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 ${
+                                      isPickerOpen
+                                        ? 'opacity-100'
+                                        : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100'
+                                    }`}
+                                  >
+                                    <SmilePlus className="h-3.5 w-3.5" />
+                                  </button>
+
+                                  {isPickerOpen && (
+                                    <div
+                                      role="menu"
+                                      aria-label="Choose an emoji reaction"
+                                      className={`absolute bottom-9 z-30 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900 ${
+                                        isMine ? 'right-0' : 'left-0'
+                                      }`}
+                                    >
+                                      {QUICK_REACTIONS.map((emoji) => {
+                                        const hasReacted = Boolean(
+                                          msg.reactions?.[emoji]?.includes(profile.code)
+                                        );
+                                        return (
+                                          <button
+                                            key={emoji}
+                                            type="button"
+                                            role="menuitem"
+                                            onClick={() => {
+                                              onToggleReaction(activeThread.code, msg.id, emoji);
+                                              setOpenReactionMessageId(null);
+                                            }}
+                                            className={`flex h-8 w-8 items-center justify-center rounded-lg text-base transition-transform hover:scale-110 hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                                              hasReacted
+                                                ? 'bg-blue-50 ring-1 ring-blue-300 dark:bg-blue-950/70 dark:ring-blue-700'
+                                                : ''
+                                            }`}
+                                          >
+                                            {emoji}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
+
+                              {reactionEntries.length > 0 && (
+                                <div
+                                  className={`mt-1.5 flex flex-wrap gap-1.5 ${
+                                    isMine ? 'justify-end' : 'justify-start'
+                                  }`}
+                                >
+                                  {reactionEntries.map(([emoji, users]) => {
+                                    const reactedByMe = users.includes(profile.code);
+                                    return (
+                                      <button
+                                        key={emoji}
+                                        type="button"
+                                        onClick={() =>
+                                          onToggleReaction(activeThread.code, msg.id, emoji)
+                                        }
+                                        aria-pressed={reactedByMe}
+                                        title={reactedByMe ? 'Remove your reaction' : 'Add reaction'}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-medium transition-colors tabular-nums ${
+                                          reactedByMe
+                                            ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60'
+                                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                                        }`}
+                                      >
+                                        <span>{emoji}</span>
+                                        <span className="font-mono text-[11px]">{users.length}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
                               {isMine && msg.status === 'offline' && (
                                 <span className="mt-1 px-1 text-[11px] text-amber-700 dark:text-amber-400">
                                   Recipient was offline — not delivered

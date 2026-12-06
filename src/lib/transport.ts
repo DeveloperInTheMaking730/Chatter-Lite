@@ -329,7 +329,7 @@ export class BroadcastDemoTransport implements ChatTransport {
       return;
     }
 
-    if (event.type === 'typing') {
+    if (event.type === 'typing' || event.type === 'reaction') {
       this.broadcastEnvelope({
         envelopeId: this.makeEnvelopeId(),
         senderTabId: this.tabId,
@@ -435,6 +435,15 @@ export class BroadcastDemoTransport implements ChatTransport {
           audioDataUrl: payload.audioDataUrl,
           audioDurationSec: payload.audioDurationSec,
           timestamp: payload.timestamp,
+        });
+      } else if (payload.type === 'reaction' && payload.toCode === this.profile.code) {
+        this.callbacks.onEvent({
+          type: 'reaction',
+          messageId: payload.messageId,
+          fromCode: payload.fromCode,
+          toCode: payload.toCode,
+          emoji: payload.emoji,
+          action: payload.action,
         });
       } else if (payload.type === 'typing' && payload.toCode === this.profile.code) {
         this.callbacks.onEvent({

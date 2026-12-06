@@ -6,6 +6,8 @@ export type ThreadConnectionStatus = 'pending_outgoing' | 'accepted' | 'declined
 
 export type MessageKind = 'text' | 'voice';
 
+export type ReactionAction = 'add' | 'remove';
+
 export interface UserProfile {
   name: string;
   code: string;
@@ -26,6 +28,7 @@ export interface ChatMessage {
   text: string;
   audioDataUrl?: string;
   audioDurationSec?: number;
+  reactions?: Record<string, string[]>;
   timestamp: number;
   status?: 'sending' | 'sent' | 'offline';
 }
@@ -83,6 +86,14 @@ export type ServerOutboundEvent =
       delivered: boolean;
     }
   | {
+      type: 'reaction';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+      emoji: string;
+      action: ReactionAction;
+    }
+  | {
       type: 'typing';
       fromCode: string;
       fromName: string;
@@ -118,6 +129,14 @@ export type ClientInboundEvent =
       audioDataUrl?: string;
       audioDurationSec?: number;
       timestamp: number;
+    }
+  | {
+      type: 'reaction';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+      emoji: string;
+      action: ReactionAction;
     }
   | {
       type: 'typing';
