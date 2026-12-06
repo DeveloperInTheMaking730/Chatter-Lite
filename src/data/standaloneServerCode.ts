@@ -23,9 +23,11 @@ function subscribePresence(subscriberCode, targetCode) {
   subscribersByTarget.get(targetCode).add(subscriberCode);
 }
 
-function notifyPresence(targetCode, online, name) {
+function notifyPresence(targetCode, online, name, presence) {
   const subscribers = subscribersByTarget.get(targetCode);
   if (!subscribers) return;
+
+  const resolvedPresence = presence ?? (online ? 'online' : 'offline');
 
   for (const subCode of subscribers) {
     const subscriberSocket = clientsByCode.get(subCode);
@@ -34,6 +36,7 @@ function notifyPresence(targetCode, online, name) {
       code: targetCode,
       name,
       online,
+      presence: resolvedPresence,
     });
   }
 }
@@ -72,14 +75,22 @@ wss.on('connection', (ws) => {
 
       ws.userCode = code;
       ws.userName = name;
+      ws.userPresence = 'online';
       clientsByCode.set(code, ws);
 
       sendJson(ws, { type: 'registered', code, name });
-      notifyPresence(code, true, name);
+      notifyPresence(code, true, name, 'online');
       return;
     }
 
     if (!ws.userCode) return;
+
+    if (event.type === 'set_presence') {
+      const presence = event.presence === 'away' ? 'away' : 'online';
+      ws.userPresence = presence;
+      notifyPresence(ws.userCode, true, ws.userName, presence);
+      return;
+    }
 
     if (event.type === 'lookup') {
       const targetCode = String(event.targetCode || '').toUpperCase().trim();
@@ -88,11 +99,13 @@ wss.on('connection', (ws) => {
       subscribePresence(ws.userCode, targetCode);
 
       const targetSocket = clientsByCode.get(targetCode);
+      const targetOnline = Boolean(targetSocket && targetSocket.readyState === WebSocket.OPEN);
       sendJson(ws, {
         type: 'peer_status',
         code: targetCode,
         name: targetSocket?.userName,
-        online: Boolean(targetSocket && targetSocket.readyState === WebSocket.OPEN),
+        online: targetOnline,
+        presence: targetOnline ? (targetSocket?.userPresence ?? 'online') : 'offline',
       });
       return;
     }
@@ -158,6 +171,7 @@ wss.on('connection', (ws) => {
           : undefined;
       const id = String(event.id || '');
       const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
+      const isAutoMessage = Boolean(event.isAutoMessage);
 
       if (!CODE_REGEX.test(toCode) || !id) return;
       if (kind === 'text' && !text) return;
@@ -180,6 +194,7 @@ wss.on('connection', (ws) => {
           audioDataUrl,
           audioDurationSec,
           timestamp,
+          isAutoMessage,
         });
       }
 
@@ -227,13 +242,112 @@ wss.on('connection', (ws) => {
           isTyping: Boolean(event.isTyping),
         });
       }
+      return;
+    }
+
+    if (event.type === 'call_invite') {
+      const toCode = String(event.toCode || '').toUpperCase().trim();
+      const callId = String(event.callId || '').trim();
+      const callType = event.callType === 'video' ? 'video' : 'voice';
+      const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
+      if (!CODE_REGEX.test(toCode) || !callId) return;
+
+      subscribePresence(ws.userCode, toCode);
+      const recipient = clientsByCode.get(toCode);
+      const delivered = Boolean(recipient && recipient.readyState === WebSocket.OPEN);
+
+      if (delivered) {
+        subscribePresence(toCode, ws.userCode);
+        sendJson(recipient, {
+          type: 'call_invite',
+          callId,
+          callType,
+          fromCode: ws.userCode,
+          fromName: ws.userName || ws.userCode,
+          toCode,
+          timestamp,
+        });
+      }
+
+      sendJson(ws, {
+        type: 'call_ack',
+        callId,
+        toCode,
+        delivered,
+      });
+      return;
+    }
+
+    if (event.type === 'call_response') {
+      const toCode = String(event.toCode || '').toUpperCase().trim();
+      const callId = String(event.callId || '').trim();
+      const accepted = Boolean(event.accepted);
+      const reason = event.reason === 'busy' ? 'busy' : 'declined';
+      if (!CODE_REGEX.test(toCode) || !callId) return;
+
+      const recipient = clientsByCode.get(toCode);
+      if (recipient && recipient.readyState === WebSocket.OPEN) {
+        sendJson(recipient, {
+          type: 'call_response',
+          callId,
+          fromCode: ws.userCode,
+          fromName: ws.userName || ws.userCode,
+          toCode,
+          accepted,
+          reason: accepted ? undefined : reason,
+        });
+      }
+      return;
+    }
+
+    if (event.type === 'call_end') {
+      const toCode = String(event.toCode || '').toUpperCase().trim();
+      const callId = String(event.callId || '').trim();
+      const reason =
+        event.reason === 'cancel' ||
+        event.reason === 'offline' ||
+        event.reason === 'error'
+          ? event.reason
+          : 'hangup';
+      if (!CODE_REGEX.test(toCode) || !callId) return;
+
+      const recipient = clientsByCode.get(toCode);
+      if (recipient && recipient.readyState === WebSocket.OPEN) {
+        sendJson(recipient, {
+          type: 'call_end',
+          callId,
+          fromCode: ws.userCode,
+          toCode,
+          reason,
+        });
+      }
+      return;
+    }
+
+    if (event.type === 'call_signal') {
+      const toCode = String(event.toCode || '').toUpperCase().trim();
+      const callId = String(event.callId || '').trim();
+      if (!CODE_REGEX.test(toCode) || !callId || !event.signal || typeof event.signal !== 'object') {
+        return;
+      }
+
+      const recipient = clientsByCode.get(toCode);
+      if (recipient && recipient.readyState === WebSocket.OPEN) {
+        sendJson(recipient, {
+          type: 'call_signal',
+          callId,
+          fromCode: ws.userCode,
+          toCode,
+          signal: event.signal,
+        });
+      }
     }
   });
 
   ws.on('close', () => {
     if (ws.userCode && clientsByCode.get(ws.userCode) === ws) {
       clientsByCode.delete(ws.userCode);
-      notifyPresence(ws.userCode, false, ws.userName);
+      notifyPresence(ws.userCode, false, ws.userName, 'offline');
     }
   });
 });

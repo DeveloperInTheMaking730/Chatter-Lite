@@ -8,6 +8,32 @@ export type MessageKind = 'text' | 'voice';
 
 export type ReactionAction = 'add' | 'remove';
 
+export type PresenceStatus = 'online' | 'away' | 'offline';
+
+export type CallType = 'voice' | 'video';
+
+export type CallStatus = 'idle' | 'outgoing' | 'incoming' | 'connecting' | 'connected';
+
+export type CallSignalPayload =
+  | { kind: 'offer'; sdp: RTCSessionDescriptionInit }
+  | { kind: 'answer'; sdp: RTCSessionDescriptionInit }
+  | { kind: 'ice'; candidate: RTCIceCandidateInit };
+
+export interface CallSession {
+  callId: string;
+  peerCode: string;
+  peerName: string;
+  callType: CallType;
+  direction: 'outgoing' | 'incoming';
+  status: Exclude<CallStatus, 'idle'>;
+  startedAt: number | null;
+}
+
+export interface AutoMessageConfig {
+  enabled: boolean;
+  text: string;
+}
+
 export interface UserProfile {
   name: string;
   code: string;
@@ -31,12 +57,14 @@ export interface ChatMessage {
   reactions?: Record<string, string[]>;
   timestamp: number;
   status?: 'sending' | 'sent' | 'offline';
+  isAutoMessage?: boolean;
 }
 
 export interface ChatThread {
   code: string;
   name: string;
   online: boolean;
+  presence?: PresenceStatus;
   isTyping: boolean;
   connectionStatus: ThreadConnectionStatus;
   unreadCount: number;
@@ -47,7 +75,13 @@ export interface ChatThread {
 export type ServerOutboundEvent =
   | { type: 'registered'; code: string; name: string }
   | { type: 'register_error'; message: string }
-  | { type: 'peer_status'; code: string; name?: string; online: boolean }
+  | {
+      type: 'peer_status';
+      code: string;
+      name?: string;
+      online: boolean;
+      presence?: PresenceStatus;
+    }
   | {
       type: 'connect_request';
       fromCode: string;
@@ -78,6 +112,7 @@ export type ServerOutboundEvent =
       audioDataUrl?: string;
       audioDurationSec?: number;
       timestamp: number;
+      isAutoMessage?: boolean;
     }
   | {
       type: 'message_ack';
@@ -99,10 +134,49 @@ export type ServerOutboundEvent =
       fromName: string;
       toCode: string;
       isTyping: boolean;
+    }
+  | {
+      type: 'call_invite';
+      callId: string;
+      callType: CallType;
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      timestamp: number;
+    }
+  | {
+      type: 'call_ack';
+      callId: string;
+      toCode: string;
+      delivered: boolean;
+    }
+  | {
+      type: 'call_response';
+      callId: string;
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      accepted: boolean;
+      reason?: 'declined' | 'busy';
+    }
+  | {
+      type: 'call_end';
+      callId: string;
+      fromCode: string;
+      toCode: string;
+      reason?: 'hangup' | 'cancel' | 'offline' | 'error';
+    }
+  | {
+      type: 'call_signal';
+      callId: string;
+      fromCode: string;
+      toCode: string;
+      signal: CallSignalPayload;
     };
 
 export type ClientInboundEvent =
   | { type: 'register'; code: string; name: string }
+  | { type: 'set_presence'; presence: 'online' | 'away' }
   | { type: 'lookup'; targetCode: string }
   | {
       type: 'connect_request';
@@ -129,6 +203,7 @@ export type ClientInboundEvent =
       audioDataUrl?: string;
       audioDurationSec?: number;
       timestamp: number;
+      isAutoMessage?: boolean;
     }
   | {
       type: 'reaction';
@@ -144,4 +219,36 @@ export type ClientInboundEvent =
       fromName: string;
       toCode: string;
       isTyping: boolean;
+    }
+  | {
+      type: 'call_invite';
+      callId: string;
+      callType: CallType;
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      timestamp: number;
+    }
+  | {
+      type: 'call_response';
+      callId: string;
+      fromCode: string;
+      fromName: string;
+      toCode: string;
+      accepted: boolean;
+      reason?: 'declined' | 'busy';
+    }
+  | {
+      type: 'call_end';
+      callId: string;
+      fromCode: string;
+      toCode: string;
+      reason?: 'hangup' | 'cancel' | 'offline' | 'error';
+    }
+  | {
+      type: 'call_signal';
+      callId: string;
+      fromCode: string;
+      toCode: string;
+      signal: CallSignalPayload;
     };

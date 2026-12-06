@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { ServerGuideModal } from './components/ServerGuideModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import { useCallManager } from './hooks/useCallManager';
 import { createMessageId, getDefaultWebSocketUrl } from './lib/friendCode';
 import {
   BroadcastDemoTransport,
@@ -9,6 +10,7 @@ import {
   type ChatTransport,
 } from './lib/transport';
 import type {
+  AutoMessageConfig,
   ChatThread,
   ConnectionState,
   IncomingConnectionRequest,
@@ -20,7 +22,10 @@ import type {
 const SESSION_PROFILE_KEY = 'chatterlite_session_profile_v1';
 const SESSION_MODE_KEY = 'chatterlite_session_mode_v1';
 const SESSION_WS_URL_KEY = 'chatterlite_session_ws_url_v1';
+const SESSION_AUTO_MESSAGE_KEY = 'chatterlite_auto_message_v1';
 const THEME_STORAGE_KEY = 'chatterlite_theme_v1';
+export const DEFAULT_AUTO_MESSAGE_TEXT =
+  "I'm currently away and will reply as soon as I'm back.";
 
 function readStoredProfile(): UserProfile | null {
   try {
@@ -62,6 +67,25 @@ function readInitialDarkMode(): boolean {
   }
 }
 
+function readStoredAutoMessage(): AutoMessageConfig {
+  try {
+    const raw = sessionStorage.getItem(SESSION_AUTO_MESSAGE_KEY);
+    if (!raw) {
+      return { enabled: false, text: DEFAULT_AUTO_MESSAGE_TEXT };
+    }
+    const parsed = JSON.parse(raw) as Partial<AutoMessageConfig>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      text:
+        typeof parsed.text === 'string' && parsed.text.trim().length > 0
+          ? parsed.text.slice(0, 280)
+          : DEFAULT_AUTO_MESSAGE_TEXT,
+    };
+  } catch {
+    return { enabled: false, text: DEFAULT_AUTO_MESSAGE_TEXT };
+  }
+}
+
 function applyReaction(
   existing: Record<string, string[]> | undefined,
   emoji: string,
@@ -98,11 +122,38 @@ export default function App() {
   const [incomingRequests, setIncomingRequests] = useState<IncomingConnectionRequest[]>([]);
   const [activeChatCode, setActiveChatCode] = useState<string | null>(null);
   const [isServerGuideOpen, setIsServerGuideOpen] = useState(false);
+  const [autoMessageConfig, setAutoMessageConfig] =
+    useState<AutoMessageConfig>(readStoredAutoMessage);
 
   const transportRef = useRef<ChatTransport | null>(null);
+  const profileRef = useRef<UserProfile | null>(profile);
   const activeChatCodeRef = useRef<string | null>(null);
   const threadsRef = useRef<Record<string, ChatThread>>({});
   const typingClearTimersRef = useRef<Record<string, number>>({});
+  const autoMessageConfigRef = useRef<AutoMessageConfig>(autoMessageConfig);
+  const autoRepliedPeersRef = useRef<Set<string>>(new Set());
+
+  const {
+    callSession,
+    localStream,
+    remoteStream,
+    isMuted,
+    isCameraOff,
+    callNotice,
+    dismissNotice,
+    startCall,
+    acceptIncomingCall,
+    declineIncomingCall,
+    endCall,
+    toggleMute,
+    toggleCamera,
+    handleCallEvent,
+  } = useCallManager({ profile, transportRef });
+
+  const handleCallEventRef = useRef(handleCallEvent);
+  useEffect(() => {
+    handleCallEventRef.current = handleCallEvent;
+  }, [handleCallEvent]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -114,12 +165,20 @@ export default function App() {
   }, [isDark]);
 
   useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  useEffect(() => {
     activeChatCodeRef.current = activeChatCode;
   }, [activeChatCode]);
 
   useEffect(() => {
     threadsRef.current = threads;
   }, [threads]);
+
+  useEffect(() => {
+    autoMessageConfigRef.current = autoMessageConfig;
+  }, [autoMessageConfig]);
 
   const handleToggleDark = useCallback(() => {
     setIsDark((prev) => !prev);
@@ -144,7 +203,38 @@ export default function App() {
     }
   }, []);
 
+  const handleUpdateAutoMessage = useCallback((nextConfig: AutoMessageConfig) => {
+    const normalized: AutoMessageConfig = {
+      enabled: nextConfig.enabled,
+      text: nextConfig.text.slice(0, 280),
+    };
+    const prev = autoMessageConfigRef.current;
+    if (prev.enabled !== normalized.enabled || prev.text.trim() !== normalized.text.trim()) {
+      autoRepliedPeersRef.current.clear();
+    }
+    autoMessageConfigRef.current = normalized;
+    setAutoMessageConfig(normalized);
+
+    try {
+      sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // Ignore storage errors
+    }
+
+    transportRef.current?.send({
+      type: 'set_presence',
+      presence: normalized.enabled ? 'away' : 'online',
+    });
+  }, []);
+
   const handleServerEvent = useCallback((event: ServerOutboundEvent) => {
+    if (event.type === 'registered') {
+      if (autoMessageConfigRef.current.enabled) {
+        transportRef.current?.send({ type: 'set_presence', presence: 'away' });
+      }
+      return;
+    }
+
     if (event.type === 'register_error') {
       setConnectionState('error');
       setConnectionDetail(event.message);
@@ -152,6 +242,7 @@ export default function App() {
     }
 
     if (event.type === 'peer_status') {
+      const nextPresence = event.presence ?? (event.online ? 'online' : 'offline');
       setThreads((prev) => {
         const existing = prev[event.code];
         if (!existing) return prev;
@@ -161,6 +252,7 @@ export default function App() {
             ...existing,
             name: event.name || existing.name,
             online: event.online,
+            presence: nextPresence,
             isTyping: event.online ? existing.isTyping : false,
           },
         };
@@ -192,6 +284,11 @@ export default function App() {
           [event.toCode]: {
             ...existing,
             online: event.delivered,
+            presence: event.delivered
+              ? existing.presence === 'away'
+                ? 'away'
+                : 'online'
+              : 'offline',
             connectionStatus:
               existing.connectionStatus === 'accepted'
                 ? 'accepted'
@@ -210,6 +307,7 @@ export default function App() {
           code: event.fromCode,
           name: event.fromName || event.fromCode,
           online: true,
+          presence: 'online' as const,
           isTyping: false,
           connectionStatus: event.accepted ? 'accepted' : 'declined',
           unreadCount: 0,
@@ -223,6 +321,7 @@ export default function App() {
             ...existing,
             name: event.fromName || existing.name,
             online: true,
+            presence: existing.presence === 'away' ? 'away' : 'online',
             connectionStatus: event.accepted ? 'accepted' : 'declined',
             lastActivity: Date.now(),
           },
@@ -233,6 +332,9 @@ export default function App() {
 
     if (event.type === 'message') {
       const peerCode = event.fromCode;
+      const alreadyProcessed = Boolean(
+        threadsRef.current[peerCode]?.messages.some((m) => m.id === event.id)
+      );
 
       if (typingClearTimersRef.current[peerCode]) {
         window.clearTimeout(typingClearTimersRef.current[peerCode]);
@@ -244,6 +346,7 @@ export default function App() {
           code: peerCode,
           name: event.fromName || peerCode,
           online: true,
+          presence: 'online' as const,
           isTyping: false,
           connectionStatus: 'accepted',
           unreadCount: 0,
@@ -262,6 +365,7 @@ export default function App() {
             ...existing,
             name: event.fromName || existing.name,
             online: true,
+            presence: existing.presence === 'away' ? 'away' : 'online',
             isTyping: false,
             connectionStatus: 'accepted',
             lastActivity: Math.max(existing.lastActivity, event.timestamp),
@@ -278,11 +382,66 @@ export default function App() {
                 audioDataUrl: event.audioDataUrl,
                 audioDurationSec: event.audioDurationSec,
                 timestamp: event.timestamp,
+                isAutoMessage: event.isAutoMessage,
               },
             ],
           },
         };
       });
+
+      const currentProfile = profileRef.current;
+      const currentAuto = autoMessageConfigRef.current;
+      const autoText = currentAuto.text.trim();
+      if (
+        !alreadyProcessed &&
+        !event.isAutoMessage &&
+        currentProfile &&
+        currentAuto.enabled &&
+        autoText.length > 0 &&
+        !autoRepliedPeersRef.current.has(peerCode)
+      ) {
+        autoRepliedPeersRef.current.add(peerCode);
+        const autoId = createMessageId();
+        const autoTimestamp = Math.max(Date.now(), event.timestamp + 1);
+
+        setThreads((prev) => {
+          const target = prev[peerCode];
+          if (!target) return prev;
+          return {
+            ...prev,
+            [peerCode]: {
+              ...target,
+              lastActivity: Math.max(target.lastActivity, autoTimestamp),
+              messages: [
+                ...target.messages,
+                {
+                  id: autoId,
+                  chatCode: peerCode,
+                  senderCode: currentProfile.code,
+                  senderName: currentProfile.name,
+                  kind: 'text',
+                  text: autoText,
+                  timestamp: autoTimestamp,
+                  status: 'sending',
+                  isAutoMessage: true,
+                },
+              ],
+            },
+          };
+        });
+
+        transportRef.current?.send({
+          type: 'message',
+          id: autoId,
+          fromCode: currentProfile.code,
+          fromName: currentProfile.name,
+          toCode: peerCode,
+          kind: 'text',
+          text: autoText,
+          timestamp: autoTimestamp,
+          isAutoMessage: true,
+        });
+      }
       return;
     }
 
@@ -373,6 +532,17 @@ export default function App() {
           },
         };
       });
+      return;
+    }
+
+    if (
+      event.type === 'call_invite' ||
+      event.type === 'call_ack' ||
+      event.type === 'call_response' ||
+      event.type === 'call_end' ||
+      event.type === 'call_signal'
+    ) {
+      void handleCallEventRef.current(event);
     }
   }, []);
 
@@ -420,14 +590,23 @@ export default function App() {
   };
 
   const handleLeaveSession = () => {
+    endCall(true);
     transportRef.current?.disconnect();
     transportRef.current = null;
+    autoRepliedPeersRef.current.clear();
+    const resetAuto: AutoMessageConfig = {
+      enabled: false,
+      text: autoMessageConfigRef.current.text || DEFAULT_AUTO_MESSAGE_TEXT,
+    };
+    autoMessageConfigRef.current = resetAuto;
+    setAutoMessageConfig(resetAuto);
     setProfile(null);
     setThreads({});
     setIncomingRequests([]);
     setActiveChatCode(null);
     try {
       sessionStorage.removeItem(SESSION_PROFILE_KEY);
+      sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(resetAuto));
     } catch {
       // Ignore storage errors
     }
@@ -526,6 +705,7 @@ export default function App() {
 
   const handleSendMessage = (targetCode: string, text: string) => {
     if (!profile) return;
+    autoRepliedPeersRef.current.delete(targetCode);
     const id = createMessageId();
     const timestamp = Date.now();
 
@@ -581,6 +761,7 @@ export default function App() {
     durationSec: number
   ) => {
     if (!profile) return;
+    autoRepliedPeersRef.current.delete(targetCode);
     const id = createMessageId();
     const timestamp = Date.now();
     const mins = Math.floor(durationSec / 60);
@@ -710,7 +891,23 @@ export default function App() {
           threads={threads}
           incomingRequests={incomingRequests}
           activeChatCode={activeChatCode}
+          autoMessageConfig={autoMessageConfig}
+          defaultAutoMessageText={DEFAULT_AUTO_MESSAGE_TEXT}
+          callSession={callSession}
+          localStream={localStream}
+          remoteStream={remoteStream}
+          isMuted={isMuted}
+          isCameraOff={isCameraOff}
+          callNotice={callNotice}
+          onDismissCallNotice={dismissNotice}
+          onStartCall={startCall}
+          onAcceptCall={acceptIncomingCall}
+          onDeclineCall={declineIncomingCall}
+          onEndCall={() => endCall(true)}
+          onToggleMute={toggleMute}
+          onToggleCamera={toggleCamera}
           onToggleDark={handleToggleDark}
+          onUpdateAutoMessage={handleUpdateAutoMessage}
           onSelectChat={handleSelectChat}
           onStartChatWithCode={handleStartChatWithCode}
           onRespondToConnection={handleRespondToConnection}

@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import {
   ArrowLeft,
   Check,
+  Clock,
   Copy,
   Link2,
   LogOut,
   MessageSquarePlus,
   Mic,
   Moon,
+  Phone,
   RefreshCw,
   Search,
   Send,
@@ -16,6 +18,7 @@ import {
   Trash2,
   UserCheck,
   UserPlus,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -24,15 +27,31 @@ import {
   normalizeFriendCode,
 } from '../lib/friendCode';
 import type {
+  AutoMessageConfig,
+  CallSession,
+  CallType,
   ChatThread,
   ConnectionState,
   IncomingConnectionRequest,
+  PresenceStatus,
   TransportMode,
   UserProfile,
 } from '../types/chat';
+import { CallOverlay } from './CallOverlay';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
-const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
+const QUICK_REACTIONS = [
+  '👍', '❤️', '😂', '😮', '😢', '🎉',
+  '🔥', '👏', '🙌', '🥳', '😍', '🤩',
+  '🤔', '😅', '😭', '🤯', '💯', '✨',
+  '🚀', '👀', '🙏', '🤝', '💪', '🫶',
+  '💔', '😡', '😴', '🫡', '☕', '🎵',
+];
+
+function getThreadPresence(thread: ChatThread): PresenceStatus {
+  if (thread.presence) return thread.presence;
+  return thread.online ? 'online' : 'offline';
+}
 
 interface ChatWorkspaceProps {
   profile: UserProfile;
@@ -44,7 +63,23 @@ interface ChatWorkspaceProps {
   threads: Record<string, ChatThread>;
   incomingRequests: IncomingConnectionRequest[];
   activeChatCode: string | null;
+  autoMessageConfig: AutoMessageConfig;
+  defaultAutoMessageText: string;
+  callSession: CallSession | null;
+  localStream: MediaStream | null;
+  remoteStream: MediaStream | null;
+  isMuted: boolean;
+  isCameraOff: boolean;
+  callNotice: string | null;
+  onDismissCallNotice: () => void;
+  onStartCall: (peerCode: string, peerName: string, callType: CallType) => void;
+  onAcceptCall: () => void;
+  onDeclineCall: () => void;
+  onEndCall: () => void;
+  onToggleMute: () => void;
+  onToggleCamera: () => void;
   onToggleDark: () => void;
+  onUpdateAutoMessage: (config: AutoMessageConfig) => void;
   onSelectChat: (code: string | null) => void;
   onStartChatWithCode: (targetCode: string) => void;
   onRespondToConnection: (fromCode: string, accepted: boolean) => void;
@@ -67,7 +102,23 @@ export function ChatWorkspace({
   threads,
   incomingRequests,
   activeChatCode,
+  autoMessageConfig,
+  defaultAutoMessageText,
+  callSession,
+  localStream,
+  remoteStream,
+  isMuted,
+  isCameraOff,
+  callNotice,
+  onDismissCallNotice,
+  onStartCall,
+  onAcceptCall,
+  onDeclineCall,
+  onEndCall,
+  onToggleMute,
+  onToggleCamera,
   onToggleDark,
+  onUpdateAutoMessage,
   onSelectChat,
   onStartChatWithCode,
   onRespondToConnection,
@@ -87,6 +138,9 @@ export function ChatWorkspace({
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
   const [openReactionMessageId, setOpenReactionMessageId] = useState<string | null>(null);
+  const [isAutoPopoverOpen, setIsAutoPopoverOpen] = useState(false);
+  const [autoDraftText, setAutoDraftText] = useState(autoMessageConfig.text);
+  const [autoSavedNotice, setAutoSavedNotice] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingStopTimerRef = useRef<number | null>(null);
@@ -99,16 +153,24 @@ export function ChatWorkspace({
   const discardRecordingRef = useRef(false);
 
   useEffect(() => {
-    if (!openReactionMessageId) return;
+    setAutoDraftText(autoMessageConfig.text);
+  }, [autoMessageConfig.text]);
+
+  useEffect(() => {
+    if (!openReactionMessageId && !isAutoPopoverOpen) return;
     const handlePointerDown = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
-      if (!target?.closest('[data-reaction-picker]')) {
+      if (openReactionMessageId && !target?.closest('[data-reaction-picker]')) {
         setOpenReactionMessageId(null);
+      }
+      if (isAutoPopoverOpen && !target?.closest('[data-auto-message-popover]')) {
+        setIsAutoPopoverOpen(false);
       }
     };
     const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setOpenReactionMessageId(null);
+        setIsAutoPopoverOpen(false);
       }
     };
     window.addEventListener('mousedown', handlePointerDown);
@@ -117,7 +179,7 @@ export function ChatWorkspace({
       window.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [openReactionMessageId]);
+  }, [openReactionMessageId, isAutoPopoverOpen]);
 
   const sortedThreads = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -371,6 +433,29 @@ export function ChatWorkspace({
       : 'bg-red-600 dark:bg-red-500';
 
   const canMessageActiveThread = activeThread?.connectionStatus === 'accepted';
+  const activePresence = activeThread ? getThreadPresence(activeThread) : 'offline';
+
+  const handleToggleAwayMode = () => {
+    const nextEnabled = !autoMessageConfig.enabled;
+    const resolvedText = autoDraftText.trim() || defaultAutoMessageText;
+    setAutoDraftText(resolvedText);
+    onUpdateAutoMessage({
+      enabled: nextEnabled,
+      text: resolvedText,
+    });
+  };
+
+  const handleSaveAutoMessage = (e: FormEvent) => {
+    e.preventDefault();
+    const resolvedText = autoDraftText.trim() || defaultAutoMessageText;
+    setAutoDraftText(resolvedText);
+    onUpdateAutoMessage({
+      enabled: autoMessageConfig.enabled,
+      text: resolvedText,
+    });
+    setAutoSavedNotice(true);
+    window.setTimeout(() => setAutoSavedNotice(false), 1800);
+  };
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
@@ -414,6 +499,144 @@ export function ChatWorkspace({
             <span>{connectionLabel}</span>
           </div>
 
+          {/* Auto Message (Away) Popover Control */}
+          <div className="relative" data-auto-message-popover>
+            <button
+              type="button"
+              onClick={() => setIsAutoPopoverOpen((prev) => !prev)}
+              aria-expanded={isAutoPopoverOpen}
+              aria-haspopup="dialog"
+              title="Configure Away status and Auto Message"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                autoMessageConfig.enabled
+                  ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/80 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              {autoMessageConfig.enabled ? (
+                <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
+              ) : (
+                <Clock className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              )}
+              <span>Auto Message</span>
+              {autoMessageConfig.enabled && (
+                <span className="hidden text-[11px] font-semibold text-amber-700 dark:text-amber-400 sm:inline">
+                  · Away
+                </span>
+              )}
+            </button>
+
+            {isAutoPopoverOpen && (
+              <div
+                role="dialog"
+                aria-label="Auto Message settings"
+                className="absolute right-0 top-10 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Auto Message
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsAutoPopoverOpen(false)}
+                    aria-label="Close Auto Message settings"
+                    className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Away Status
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {autoMessageConfig.enabled
+                        ? 'Auto-replying to incoming chats'
+                        : 'You appear Online to friends'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoMessageConfig.enabled}
+                    aria-label="Toggle Away status and Auto Message"
+                    onClick={handleToggleAwayMode}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-600/30 ${
+                      autoMessageConfig.enabled
+                        ? 'bg-amber-500'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        autoMessageConfig.enabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveAutoMessage} className="mt-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="auto-message-textarea"
+                      className="text-xs font-medium text-slate-700 dark:text-slate-200"
+                    >
+                      Reply sent when you&apos;re away
+                    </label>
+                    <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                      {autoDraftText.length}/280
+                    </span>
+                  </div>
+                  <textarea
+                    id="auto-message-textarea"
+                    rows={3}
+                    maxLength={280}
+                    value={autoDraftText}
+                    onChange={(e) => {
+                      setAutoDraftText(e.target.value);
+                      if (autoSavedNotice) setAutoSavedNotice(false);
+                    }}
+                    placeholder={defaultAutoMessageText}
+                    className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  />
+                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    Sent automatically once per chat when someone messages you while you&apos;re away.
+                  </p>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoDraftText(defaultAutoMessageText);
+                        setAutoSavedNotice(false);
+                      }}
+                      className="rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      Reset default
+                    </button>
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                    >
+                      {autoSavedNotice ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          Saved
+                        </>
+                      ) : (
+                        'Save Message'
+                      )}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+          </div>
+
           {/* Dark / Light Mode Toggle */}
           <button
             type="button"
@@ -436,6 +659,42 @@ export function ChatWorkspace({
           </button>
         </div>
       </header>
+
+      {/* Call Overlay & Incoming Call Banner */}
+      {callSession && (
+        <CallOverlay
+          session={callSession}
+          localStream={localStream}
+          remoteStream={remoteStream}
+          isMuted={isMuted}
+          isCameraOff={isCameraOff}
+          onAccept={onAcceptCall}
+          onDecline={onDeclineCall}
+          onEndCall={onEndCall}
+          onToggleMute={onToggleMute}
+          onToggleCamera={onToggleCamera}
+        />
+      )}
+
+      {/* Call Status Notice */}
+      {callNotice && (
+        <div
+          role="status"
+          className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-200 sm:px-6"
+        >
+          <div className="mx-auto flex items-center justify-between gap-3">
+            <span>{callNotice}</span>
+            <button
+              type="button"
+              onClick={onDismissCallNotice}
+              aria-label="Dismiss call notice"
+              className="rounded p-0.5 text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/60"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Persistent Top Notification Banner for Incoming Connection Requests */}
       {activeIncomingRequest && (
@@ -566,6 +825,7 @@ export function ChatWorkspace({
                 const lastMessage = thread.messages[thread.messages.length - 1];
                 const displayName = thread.name !== thread.code ? thread.name : `Peer ${thread.code}`;
                 const initials = displayName.slice(0, 2).toUpperCase();
+                const presence = getThreadPresence(thread);
 
                 return (
                   <button
@@ -582,9 +842,19 @@ export function ChatWorkspace({
                       {initials}
                       <span
                         className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
-                          thread.online ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                          presence === 'online'
+                            ? 'bg-emerald-600 dark:bg-emerald-500'
+                            : presence === 'away'
+                            ? 'bg-amber-500'
+                            : 'bg-slate-300 dark:bg-slate-600'
                         }`}
-                        title={thread.online ? 'Online' : 'Offline'}
+                        title={
+                          presence === 'online'
+                            ? 'Online'
+                            : presence === 'away'
+                            ? 'Away'
+                            : 'Offline'
+                        }
                       />
                     </div>
 
@@ -603,8 +873,20 @@ export function ChatWorkspace({
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">{thread.code}</span>
                         <span aria-hidden="true">·</span>
-                        <span className={thread.online ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}>
-                          {thread.online ? 'Online' : 'Offline'}
+                        <span
+                          className={
+                            presence === 'online'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : presence === 'away'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }
+                        >
+                          {presence === 'online'
+                            ? 'Online'
+                            : presence === 'away'
+                            ? 'Away'
+                            : 'Offline'}
                         </span>
                       </div>
 
@@ -757,7 +1039,11 @@ export function ChatWorkspace({
                       .toUpperCase()}
                     <span
                       className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
-                        activeThread.online ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                        activePresence === 'online'
+                          ? 'bg-emerald-600 dark:bg-emerald-500'
+                          : activePresence === 'away'
+                          ? 'bg-amber-500'
+                          : 'bg-slate-300 dark:bg-slate-600'
                       }`}
                     />
                   </div>
@@ -774,7 +1060,11 @@ export function ChatWorkspace({
                     <p className="mt-0.5 flex items-center gap-1.5 text-xs">
                       <span
                         className={`h-1.5 w-1.5 rounded-full ${
-                          activeThread.online ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                          activePresence === 'online'
+                            ? 'bg-emerald-600 dark:bg-emerald-500'
+                            : activePresence === 'away'
+                            ? 'bg-amber-500'
+                            : 'bg-slate-400 dark:bg-slate-500'
                         }`}
                         aria-hidden="true"
                       />
@@ -782,20 +1072,79 @@ export function ChatWorkspace({
                         className={
                           activeThread.isTyping
                             ? 'font-medium text-blue-600 dark:text-blue-400'
-                            : activeThread.online
+                            : activePresence === 'online'
                             ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                            : activePresence === 'away'
+                            ? 'font-medium text-amber-700 dark:text-amber-400'
                             : 'text-slate-500 dark:text-slate-400'
                         }
                       >
                         {activeThread.isTyping
                           ? `${activeThread.name !== activeThread.code ? activeThread.name : activeThread.code} is typing...`
-                          : activeThread.online
+                          : activePresence === 'online'
                           ? 'Online'
+                          : activePresence === 'away'
+                          ? 'Away'
                           : 'Offline'}
                       </span>
                     </p>
                   </div>
                 </div>
+
+                {canMessageActiveThread && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={!activeThread.online || Boolean(callSession)}
+                      onClick={() =>
+                        onStartCall(
+                          activeThread.code,
+                          activeThread.name !== activeThread.code
+                            ? activeThread.name
+                            : `Peer ${activeThread.code}`,
+                          'voice'
+                        )
+                      }
+                      aria-label="Start voice call"
+                      title={
+                        !activeThread.online
+                          ? 'Friend is offline'
+                          : callSession
+                          ? 'Call already active'
+                          : 'Start voice call'
+                      }
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                    >
+                      <Phone className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span className="hidden sm:inline">Voice</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!activeThread.online || Boolean(callSession)}
+                      onClick={() =>
+                        onStartCall(
+                          activeThread.code,
+                          activeThread.name !== activeThread.code
+                            ? activeThread.name
+                            : `Peer ${activeThread.code}`,
+                          'video'
+                        )
+                      }
+                      aria-label="Start video call"
+                      title={
+                        !activeThread.online
+                          ? 'Friend is offline'
+                          : callSession
+                          ? 'Call already active'
+                          : 'Start video call'
+                      }
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                    >
+                      <Video className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <span className="hidden sm:inline">Video</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Message Feed */}
@@ -864,7 +1213,9 @@ export function ChatWorkspace({
                           </span>
                         </p>
                         <p className="mt-1 max-w-sm text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                          {activeThread.online
+                          {activePresence === 'away'
+                            ? 'Your friend is currently away. Sending a message may trigger their Auto Message.'
+                            : activeThread.online
                             ? 'Your friend is online. Send a message below to start talking.'
                             : 'This user is offline right now. Messages sent while offline will show a delivery notice.'}
                         </p>
@@ -891,6 +1242,14 @@ export function ChatWorkspace({
                                 <span className="font-mono text-[11px] tabular-nums">
                                   {formatTime(msg.timestamp)}
                                 </span>
+                                {msg.isAutoMessage && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                                      Auto Message
+                                    </span>
+                                  </>
+                                )}
                               </div>
 
                               <div
@@ -941,7 +1300,7 @@ export function ChatWorkspace({
                                     <div
                                       role="menu"
                                       aria-label="Choose an emoji reaction"
-                                      className={`absolute bottom-9 z-30 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900 ${
+                                      className={`absolute bottom-9 z-30 grid w-60 max-w-[calc(100vw-3rem)] grid-cols-6 gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900 ${
                                         isMine ? 'right-0' : 'left-0'
                                       }`}
                                     >

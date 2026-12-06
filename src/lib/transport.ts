@@ -1,6 +1,7 @@
 import type {
   ClientInboundEvent,
   ConnectionState,
+  PresenceStatus,
   ServerOutboundEvent,
   TransportMode,
   UserProfile,
@@ -145,6 +146,7 @@ interface DemoPeerRecord {
   name: string;
   tabId: string;
   lastSeen: number;
+  presence?: 'online' | 'away';
 }
 
 const DEMO_CHANNEL_NAME = 'relaychat_demo_bus_v1';
@@ -164,7 +166,8 @@ export class BroadcastDemoTransport implements ChatTransport {
   private tabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   private seenEnvelopes = new Set<string>();
   private watchedPeers = new Set<string>();
-  private lastKnownOnline = new Map<string, boolean>();
+  private lastKnownPresence = new Map<string, PresenceStatus>();
+  private presence: 'online' | 'away' = 'online';
   private heartbeatTimer: number | null = null;
   private active = false;
 
@@ -192,7 +195,12 @@ export class BroadcastDemoTransport implements ChatTransport {
       envelopeId: this.makeEnvelopeId(),
       senderTabId: this.tabId,
       kind: 'presence_announce',
-      payload: { code: this.profile.code, name: this.profile.name, online: true },
+      payload: {
+        code: this.profile.code,
+        name: this.profile.name,
+        online: true,
+        presence: this.presence,
+      },
     });
 
     this.callbacks.onStateChange('connected');
@@ -209,7 +217,12 @@ export class BroadcastDemoTransport implements ChatTransport {
         envelopeId: this.makeEnvelopeId(),
         senderTabId: this.tabId,
         kind: 'presence_announce',
-        payload: { code: this.profile.code, name: this.profile.name, online: true },
+        payload: {
+          code: this.profile.code,
+          name: this.profile.name,
+          online: true,
+          presence: this.presence,
+        },
       });
       this.reconcileWatchedPeers();
     }, 3500);
@@ -229,7 +242,12 @@ export class BroadcastDemoTransport implements ChatTransport {
       envelopeId: this.makeEnvelopeId(),
       senderTabId: this.tabId,
       kind: 'presence_announce',
-      payload: { code: this.profile.code, name: this.profile.name, online: false },
+      payload: {
+        code: this.profile.code,
+        name: this.profile.name,
+        online: false,
+        presence: 'offline',
+      },
     });
 
     window.removeEventListener('storage', this.handleStorageEvent);
@@ -257,16 +275,35 @@ export class BroadcastDemoTransport implements ChatTransport {
       return;
     }
 
+    if (event.type === 'set_presence') {
+      this.presence = event.presence === 'away' ? 'away' : 'online';
+      this.upsertRegistryPeer(true);
+      this.broadcastEnvelope({
+        envelopeId: this.makeEnvelopeId(),
+        senderTabId: this.tabId,
+        kind: 'presence_announce',
+        payload: {
+          code: this.profile.code,
+          name: this.profile.name,
+          online: true,
+          presence: this.presence,
+        },
+      });
+      return;
+    }
+
     if (event.type === 'lookup') {
       this.watchedPeers.add(event.targetCode);
       const peer = this.readRegistry()[event.targetCode];
       const online = Boolean(peer && Date.now() - peer.lastSeen < PEER_TTL_MS);
-      this.lastKnownOnline.set(event.targetCode, online);
+      const presence: PresenceStatus = online ? (peer?.presence ?? 'online') : 'offline';
+      this.lastKnownPresence.set(event.targetCode, presence);
       this.callbacks.onEvent({
         type: 'peer_status',
         code: event.targetCode,
         name: peer?.name,
         online,
+        presence,
       });
       this.broadcastEnvelope({
         envelopeId: this.makeEnvelopeId(),
@@ -329,7 +366,34 @@ export class BroadcastDemoTransport implements ChatTransport {
       return;
     }
 
-    if (event.type === 'typing' || event.type === 'reaction') {
+    if (event.type === 'call_invite') {
+      this.watchedPeers.add(event.toCode);
+      const peer = this.readRegistry()[event.toCode];
+      const isPeerOnline = Boolean(peer && Date.now() - peer.lastSeen < PEER_TTL_MS);
+
+      this.broadcastEnvelope({
+        envelopeId: this.makeEnvelopeId(),
+        senderTabId: this.tabId,
+        kind: 'event',
+        payload: event,
+      });
+
+      this.callbacks.onEvent({
+        type: 'call_ack',
+        callId: event.callId,
+        toCode: event.toCode,
+        delivered: isPeerOnline,
+      });
+      return;
+    }
+
+    if (
+      event.type === 'typing' ||
+      event.type === 'reaction' ||
+      event.type === 'call_response' ||
+      event.type === 'call_end' ||
+      event.type === 'call_signal'
+    ) {
       this.broadcastEnvelope({
         envelopeId: this.makeEnvelopeId(),
         senderTabId: this.tabId,
@@ -345,7 +409,12 @@ export class BroadcastDemoTransport implements ChatTransport {
       envelopeId: this.makeEnvelopeId(),
       senderTabId: this.tabId,
       kind: 'presence_announce',
-      payload: { code: this.profile.code, name: this.profile.name, online: false },
+      payload: {
+        code: this.profile.code,
+        name: this.profile.name,
+        online: false,
+        presence: 'offline',
+      },
     });
   };
 
@@ -371,15 +440,22 @@ export class BroadcastDemoTransport implements ChatTransport {
     }
 
     if (envelope.kind === 'presence_announce') {
-      const data = envelope.payload as { code: string; name: string; online: boolean };
+      const data = envelope.payload as {
+        code: string;
+        name: string;
+        online: boolean;
+        presence?: PresenceStatus;
+      };
       if (!data?.code) return;
       if (this.watchedPeers.has(data.code)) {
-        this.lastKnownOnline.set(data.code, data.online);
+        const presence: PresenceStatus = data.presence ?? (data.online ? 'online' : 'offline');
+        this.lastKnownPresence.set(data.code, presence);
         this.callbacks.onEvent({
           type: 'peer_status',
           code: data.code,
           name: data.name,
           online: data.online,
+          presence,
         });
       }
       return;
@@ -393,7 +469,12 @@ export class BroadcastDemoTransport implements ChatTransport {
           envelopeId: this.makeEnvelopeId(),
           senderTabId: this.tabId,
           kind: 'presence_announce',
-          payload: { code: this.profile.code, name: this.profile.name, online: true },
+          payload: {
+            code: this.profile.code,
+            name: this.profile.name,
+            online: true,
+            presence: this.presence,
+          },
         });
       }
       return;
@@ -403,7 +484,9 @@ export class BroadcastDemoTransport implements ChatTransport {
       const payload = envelope.payload as ClientInboundEvent;
       if (payload.type === 'connect_request' && payload.toCode === this.profile.code) {
         this.watchedPeers.add(payload.fromCode);
-        this.lastKnownOnline.set(payload.fromCode, true);
+        if (!this.lastKnownPresence.has(payload.fromCode)) {
+          this.lastKnownPresence.set(payload.fromCode, 'online');
+        }
         this.callbacks.onEvent({
           type: 'connect_request',
           fromCode: payload.fromCode,
@@ -413,7 +496,9 @@ export class BroadcastDemoTransport implements ChatTransport {
         });
       } else if (payload.type === 'connect_response' && payload.toCode === this.profile.code) {
         this.watchedPeers.add(payload.fromCode);
-        this.lastKnownOnline.set(payload.fromCode, true);
+        if (!this.lastKnownPresence.has(payload.fromCode)) {
+          this.lastKnownPresence.set(payload.fromCode, 'online');
+        }
         this.callbacks.onEvent({
           type: 'connect_response',
           fromCode: payload.fromCode,
@@ -423,7 +508,9 @@ export class BroadcastDemoTransport implements ChatTransport {
         });
       } else if (payload.type === 'message' && payload.toCode === this.profile.code) {
         this.watchedPeers.add(payload.fromCode);
-        this.lastKnownOnline.set(payload.fromCode, true);
+        if (!this.lastKnownPresence.has(payload.fromCode)) {
+          this.lastKnownPresence.set(payload.fromCode, 'online');
+        }
         this.callbacks.onEvent({
           type: 'message',
           id: payload.id,
@@ -435,6 +522,7 @@ export class BroadcastDemoTransport implements ChatTransport {
           audioDataUrl: payload.audioDataUrl,
           audioDurationSec: payload.audioDurationSec,
           timestamp: payload.timestamp,
+          isAutoMessage: payload.isAutoMessage,
         });
       } else if (payload.type === 'reaction' && payload.toCode === this.profile.code) {
         this.callbacks.onEvent({
@@ -453,6 +541,43 @@ export class BroadcastDemoTransport implements ChatTransport {
           toCode: payload.toCode,
           isTyping: payload.isTyping,
         });
+      } else if (payload.type === 'call_invite' && payload.toCode === this.profile.code) {
+        this.watchedPeers.add(payload.fromCode);
+        this.callbacks.onEvent({
+          type: 'call_invite',
+          callId: payload.callId,
+          callType: payload.callType,
+          fromCode: payload.fromCode,
+          fromName: payload.fromName,
+          toCode: payload.toCode,
+          timestamp: payload.timestamp,
+        });
+      } else if (payload.type === 'call_response' && payload.toCode === this.profile.code) {
+        this.callbacks.onEvent({
+          type: 'call_response',
+          callId: payload.callId,
+          fromCode: payload.fromCode,
+          fromName: payload.fromName,
+          toCode: payload.toCode,
+          accepted: payload.accepted,
+          reason: payload.reason,
+        });
+      } else if (payload.type === 'call_end' && payload.toCode === this.profile.code) {
+        this.callbacks.onEvent({
+          type: 'call_end',
+          callId: payload.callId,
+          fromCode: payload.fromCode,
+          toCode: payload.toCode,
+          reason: payload.reason,
+        });
+      } else if (payload.type === 'call_signal' && payload.toCode === this.profile.code) {
+        this.callbacks.onEvent({
+          type: 'call_signal',
+          callId: payload.callId,
+          fromCode: payload.fromCode,
+          toCode: payload.toCode,
+          signal: payload.signal,
+        });
       }
     }
   }
@@ -463,14 +588,16 @@ export class BroadcastDemoTransport implements ChatTransport {
     for (const code of this.watchedPeers) {
       const peer = registry[code];
       const isOnline = Boolean(peer && now - peer.lastSeen < PEER_TTL_MS);
-      const prev = this.lastKnownOnline.get(code);
-      if (prev !== isOnline) {
-        this.lastKnownOnline.set(code, isOnline);
+      const presence: PresenceStatus = isOnline ? (peer?.presence ?? 'online') : 'offline';
+      const prev = this.lastKnownPresence.get(code);
+      if (prev !== presence) {
+        this.lastKnownPresence.set(code, presence);
         this.callbacks.onEvent({
           type: 'peer_status',
           code,
           name: peer?.name,
           online: isOnline,
+          presence,
         });
       }
     }
@@ -519,6 +646,7 @@ export class BroadcastDemoTransport implements ChatTransport {
           name: this.profile.name,
           tabId: this.tabId,
           lastSeen: Date.now(),
+          presence: this.presence,
         };
       } else if (registry[this.profile.code]?.tabId === this.tabId) {
         delete registry[this.profile.code];
