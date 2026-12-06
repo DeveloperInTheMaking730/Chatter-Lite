@@ -25,6 +25,19 @@ export function isValidFriendCode(code: string): boolean {
   return /^[A-Z0-9]{6}$/.test(code);
 }
 
+export function normalizeAccountCode(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15);
+}
+
+export function formatAccountCode(code: string): string {
+  const clean = normalizeAccountCode(code);
+  return clean.match(/.{1,5}/g)?.join('-') ?? clean;
+}
+
+export function isValidAccountCode(code: string): boolean {
+  return /^[A-Z0-9]{15}$/.test(code);
+}
+
 export function createMessageId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();

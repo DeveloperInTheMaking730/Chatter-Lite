@@ -1,29 +1,77 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowRight, Check, Copy, Moon, Pencil, RefreshCw, Sun } from 'lucide-react';
 import {
+  ArrowRight,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Feather,
+  KeyRound,
+  Lock,
+  LogIn,
+  Moon,
+  Pencil,
+  RefreshCw,
+  ShieldCheck,
+  Sun,
+} from 'lucide-react';
+import {
+  formatAccountCode,
   generateFriendCode,
+  isValidAccountCode,
   isValidFriendCode,
+  normalizeAccountCode,
   normalizeFriendCode,
 } from '../lib/friendCode';
-import type { UserProfile } from '../types/chat';
+import type { AuthenticatedAccount, PerformanceMode, UserProfile } from '../types/chat';
 
 interface WelcomeScreenProps {
   initialProfile: UserProfile | null;
   isDark: boolean;
+  perfMode: PerformanceMode;
   onToggleDark: () => void;
-  onEnter: (profile: UserProfile) => void;
+  onChangePerfMode: (mode: PerformanceMode) => void;
+  onEnter: (
+    profile: UserProfile,
+    authSession?: { account: AuthenticatedAccount; token: string }
+  ) => void;
 }
+
+type WelcomeTab = 'create' | 'login';
 
 export function WelcomeScreen({
   initialProfile,
   isDark,
+  perfMode,
   onToggleDark,
+  onChangePerfMode,
   onEnter,
 }: WelcomeScreenProps) {
+  const [activeTab, setActiveTab] = useState<WelcomeTab>('create');
+
+  // New session state
   const [name, setName] = useState(initialProfile?.name ?? '');
   const [code, setCode] = useState(initialProfile?.code ?? generateFriendCode());
   const [isCustomizingCode, setIsCustomizingCode] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [wantsPassword, setWantsPassword] = useState(false);
+  const [createPassword, setCreatePassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
+
+  // Newly created account confirmation screen (shows 15-char alphanumeric code)
+  const [createdAuth, setCreatedAuth] = useState<{
+    account: AuthenticatedAccount;
+    token: string;
+  } | null>(null);
+  const [copiedLoginCode, setCopiedLoginCode] = useState(false);
+
+  // Login with 15-char code state
+  const [loginCodeInput, setLoginCodeInput] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleRegenerate = () => {
@@ -41,7 +89,17 @@ export function WelcomeScreen({
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleCopyAccountCode = async (rawCode: string) => {
+    try {
+      await navigator.clipboard.writeText(rawCode);
+      setCopiedLoginCode(true);
+      window.setTimeout(() => setCopiedLoginCode(false), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleCreateSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmedName = name.trim();
     const cleanCode = normalizeFriendCode(code);
@@ -55,8 +113,98 @@ export function WelcomeScreen({
       return;
     }
 
+    if (!wantsPassword) {
+      setError(null);
+      onEnter({ name: trimmedName, code: cleanCode });
+      return;
+    }
+
+    if (createPassword.length < 8) {
+      setError('Account password must be at least 8 characters.');
+      return;
+    }
+    if (createPassword.length > 128) {
+      setError('Account password cannot exceed 128 characters.');
+      return;
+    }
+    if (createPassword !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
+    setIsSubmitting(true);
     setError(null);
-    onEnter({ name: trimmedName, code: cleanCode });
+
+    try {
+      const res = await fetch('/api/auth/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmedName,
+          friendCode: cleanCode,
+          password: createPassword,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        account?: AuthenticatedAccount;
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.account || !data.token) {
+        throw new Error(data.error || 'Unable to set up account password.');
+      }
+
+      setCreatedAuth({ account: data.account, token: data.token });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to set up account password.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleLoginSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeAccountCode(loginCodeInput);
+
+    if (!isValidAccountCode(normalized)) {
+      setError('Enter your complete 15-character alphanumeric login code.');
+      return;
+    }
+    if (!loginPassword) {
+      setError('Please enter your account password.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setError(null);
+
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accountCode: normalized,
+          password: loginPassword,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        account?: AuthenticatedAccount;
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.account || !data.token) {
+        throw new Error(data.error || 'Invalid 15-character code or password.');
+      }
+
+      onEnter(
+        { name: data.account.name, code: data.account.friendCode },
+        { account: data.account, token: data.token }
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Invalid 15-character code or password.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -66,6 +214,40 @@ export function WelcomeScreen({
           Chatter Lite
         </span>
         <div className="flex items-center gap-2.5 shrink-0">
+          <div
+            role="group"
+            aria-label="Performance mode"
+            className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-900"
+          >
+            <button
+              type="button"
+              onClick={() => onChangePerfMode('standard')}
+              aria-pressed={perfMode === 'standard'}
+              title="Smooth mode: full animations and transitions"
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                perfMode === 'standard'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Smooth
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangePerfMode('feather')}
+              aria-pressed={perfMode === 'feather'}
+              title="Feather mode: disables animations and minimizes CPU/GPU load for low-end devices"
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                perfMode === 'feather'
+                  ? 'bg-white text-amber-700 shadow-sm dark:bg-slate-800 dark:text-amber-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <Feather className="h-3 w-3" />
+              <span>Feather</span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={onToggleDark}
@@ -84,149 +266,418 @@ export function WelcomeScreen({
             className="text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-4xl"
             style={{ textWrap: 'balance' }}
           >
-            Direct 1-on-1 chat, without accounts.
+            Direct 1-on-1 chat, on your terms.
           </h1>
           <p className="text-base leading-relaxed text-slate-600 dark:text-slate-300">
-            Pick a display name, claim your 6-character Friend Code, and start private real-time conversations in seconds.
+            Jump straight in with a 6-character Friend Code, or set an account password to get a 15-character alphanumeric code for signing back in later.
           </p>
 
           <ol className="space-y-3 border-t border-slate-200 pt-6 text-sm text-slate-600 dark:border-slate-800 dark:text-slate-300">
             <li className="flex items-baseline gap-3">
               <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">01.</span>
-              <span>Enter any display name and customize or keep your 6-character code.</span>
+              <span>Enter a display name, customize your 6-character code, and optionally set an account password.</span>
             </li>
             <li className="flex items-baseline gap-3">
               <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">02.</span>
-              <span>Share your code or send a connection request to a friend&apos;s code.</span>
+              <span>Share your Friend Code or log back in later using your 15-character alphanumeric account code.</span>
             </li>
             <li className="flex items-baseline gap-3">
               <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">03.</span>
-              <span>Send text or voice messages in real time once your friend accepts.</span>
+              <span>Message, share GIFs &amp; memes, send voice notes, or start voice and video calls with your friends.</span>
             </li>
           </ol>
         </div>
 
         <div className="lg:col-span-7">
-          <form
-            onSubmit={handleSubmit}
-            className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div>
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Create your session</h2>
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                No sign-up or password required.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <label htmlFor="display-name" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
-                Display Name
-              </label>
-              <input
-                id="display-name"
-                type="text"
-                maxLength={32}
-                autoFocus
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="e.g. Alex Morgan"
-                className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="friend-code-input" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
-                  Your Friend Code
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setIsCustomizingCode((prev) => !prev)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
-                >
-                  <Pencil className="h-3 w-3" />
-                  {isCustomizingCode ? 'Done editing' : 'Customize code'}
-                </button>
+          {createdAuth ? (
+            <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/70 dark:text-emerald-400">
+                  <ShieldCheck className="h-6 w-6" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                    Save your 15-character login code
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Linked to {createdAuth.account.name} · Friend Code{' '}
+                    <span className="font-mono font-semibold">{createdAuth.account.friendCode}</span>
+                  </p>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-                <input
-                  id="friend-code-input"
-                  type="text"
-                  maxLength={6}
-                  readOnly={!isCustomizingCode}
-                  value={code}
-                  onChange={(e) => {
-                    setCode(normalizeFriendCode(e.target.value));
-                    if (error) setError(null);
-                  }}
-                  aria-label="Your 6-character Friend Code"
-                  className={`min-w-0 flex-1 rounded-xl border px-4 py-3 font-mono text-lg font-semibold tracking-[0.25em] transition-colors focus:outline-none ${
-                    isCustomizingCode
-                      ? 'border-blue-600 bg-white text-slate-900 ring-2 ring-blue-600/15 dark:bg-slate-950 dark:text-slate-100'
-                      : 'border-slate-200 bg-slate-50 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
-                  }`}
-                />
-
-                <button
-                  type="button"
-                  onClick={handleCopy}
-                  className="inline-flex h-[46px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-                >
-                  {copiedCode ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                      Copy
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleRegenerate}
-                  className="inline-flex h-[46px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-                  title="Generate a new random Friend Code"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                  New
-                </button>
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                <p className="text-xs font-medium text-emerald-900 dark:text-emerald-200">
+                  Your 15-Character Alphanumeric Login Code
+                </p>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white px-4 py-3 dark:border-emerald-900/60 dark:bg-slate-950">
+                  <code className="font-mono text-base font-bold tracking-[0.16em] text-slate-900 dark:text-slate-100 select-all sm:text-lg">
+                    {formatAccountCode(createdAuth.account.accountCode)}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAccountCode(createdAuth.account.accountCode)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  >
+                    {copiedLoginCode ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Copied Code
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                        Copy 15-Char Code
+                      </>
+                    )}
+                  </button>
+                </div>
+                <p className="mt-3 text-xs leading-relaxed text-emerald-800 dark:text-emerald-300">
+                  Keep this code somewhere safe. Use it with your password on the{' '}
+                  <span className="font-semibold">Log In with Code</span> tab anytime you return.
+                </p>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Share this 6-character code with anyone you want to chat with.
-              </p>
-            </div>
 
-            {error && (
-              <div
-                role="alert"
-                className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+              <button
+                type="button"
+                onClick={() =>
+                  onEnter(
+                    {
+                      name: createdAuth.account.name,
+                      code: createdAuth.account.friendCode,
+                    },
+                    createdAuth
+                  )
+                }
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
               >
-                {error}
+                Continue to Chat
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+              {/* Mode Tabs: New Session vs Log In with 15-Char Code */}
+              <div
+                role="tablist"
+                aria-label="Session mode"
+                className="mb-6 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-950"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'create'}
+                  onClick={() => {
+                    setActiveTab('create');
+                    setError(null);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                    activeTab === 'create'
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  New Session
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'login'}
+                  onClick={() => {
+                    setActiveTab('login');
+                    setError(null);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                    activeTab === 'login'
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Log In with Code
+                </button>
               </div>
-            )}
 
-            <button
-              type="submit"
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-            >
-              Start Chatting
-              <ArrowRight className="h-4 w-4" />
-            </button>
-          </form>
+              {activeTab === 'create' ? (
+                <form onSubmit={handleCreateSubmit} className="space-y-5">
+                  <div>
+                    <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                      Create your session
+                    </h2>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                      Start instantly or optionally protect your account with a password.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label htmlFor="display-name" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
+                      Display Name
+                    </label>
+                    <input
+                      id="display-name"
+                      type="text"
+                      maxLength={32}
+                      autoFocus
+                      value={name}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="e.g. Alex Morgan"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="friend-code-input" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
+                        Your Friend Code
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setIsCustomizingCode((prev) => !prev)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        {isCustomizingCode ? 'Done editing' : 'Customize code'}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                      <input
+                        id="friend-code-input"
+                        type="text"
+                        maxLength={6}
+                        readOnly={!isCustomizingCode}
+                        value={code}
+                        onChange={(e) => {
+                          setCode(normalizeFriendCode(e.target.value));
+                          if (error) setError(null);
+                        }}
+                        aria-label="Your 6-character Friend Code"
+                        className={`min-w-0 flex-1 rounded-xl border px-4 py-3 font-mono text-lg font-semibold tracking-[0.25em] transition-colors focus:outline-none ${
+                          isCustomizingCode
+                            ? 'border-blue-600 bg-white text-slate-900 ring-2 ring-blue-600/15 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900'
+                            : 'border-slate-200 bg-slate-50 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+                        }`}
+                      />
+
+                      <button
+                        type="button"
+                        onClick={handleCopy}
+                        className="inline-flex h-[46px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                      >
+                        {copiedCode ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                            Copy
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleRegenerate}
+                        className="inline-flex h-[46px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        title="Generate a new random Friend Code"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                        New
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Optional Account Password Toggle */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+                    <label className="flex cursor-pointer items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={wantsPassword}
+                        onChange={(e) => {
+                          setWantsPassword(e.target.checked);
+                          setError(null);
+                        }}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 dark:border-slate-600 dark:bg-slate-900"
+                      />
+                      <div className="min-w-0">
+                        <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          Set an account password to log in later
+                        </span>
+                        <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                          Generates a 15-character alphanumeric login code linked to this name and Friend Code.
+                        </span>
+                      </div>
+                    </label>
+
+                    {wantsPassword && (
+                      <div className="mt-3.5 space-y-3 border-t border-slate-200 pt-3.5 dark:border-slate-800">
+                        <div className="relative">
+                          <Lock className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
+                          <input
+                            type={showCreatePassword ? 'text' : 'password'}
+                            value={createPassword}
+                            onChange={(e) => {
+                              setCreatePassword(e.target.value);
+                              if (error) setError(null);
+                            }}
+                            placeholder="Account password (min 8 characters)"
+                            aria-label="Account password"
+                            className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-10 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowCreatePassword((p) => !p)}
+                            aria-label={showCreatePassword ? 'Hide password' : 'Show password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
+                          >
+                            {showCreatePassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
+
+                        <input
+                          type={showCreatePassword ? 'text' : 'password'}
+                          value={confirmPassword}
+                          onChange={(e) => {
+                            setConfirmPassword(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="Confirm password"
+                          aria-label="Confirm account password"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {error && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                    >
+                      {error}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                  >
+                    {isSubmitting
+                      ? 'Creating Account...'
+                      : wantsPassword
+                      ? 'Set Password & Get 15-Char Code'
+                      : 'Start Chatting'}
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleLoginSubmit} className="space-y-5">
+                  <div>
+                    <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                      Log in with your 15-character code
+                    </h2>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                      Enter the 15-character alphanumeric code and password you created earlier.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="account-code-login" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
+                        15-Character Account Code
+                      </label>
+                      <span
+                        className={`font-mono text-xs tabular-nums ${
+                          loginCodeInput.length === 15
+                            ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {loginCodeInput.length}/15
+                      </span>
+                    </div>
+                    <input
+                      id="account-code-login"
+                      type="text"
+                      maxLength={19}
+                      autoFocus
+                      value={loginCodeInput}
+                      onChange={(e) => {
+                        setLoginCodeInput(normalizeAccountCode(e.target.value));
+                        if (error) setError(null);
+                      }}
+                      placeholder="7K4M9P2X8Q1W5Z3"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 font-mono text-base font-semibold tracking-[0.16em] text-slate-900 placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                    />
+                    {loginCodeInput.length > 0 && (
+                      <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                        Formatted: {formatAccountCode(loginCodeInput)}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label htmlFor="account-password-login" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
+                      Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
+                      <input
+                        id="account-password-login"
+                        type={showLoginPassword ? 'text' : 'password'}
+                        value={loginPassword}
+                        onChange={(e) => {
+                          setLoginPassword(e.target.value);
+                          if (error) setError(null);
+                        }}
+                        placeholder="Enter your account password"
+                        className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-10 pr-11 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLoginPassword((p) => !p)}
+                        aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
+                      >
+                        {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {error && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                    >
+                      {error}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                  >
+                    <LogIn className="h-4 w-4" />
+                    {isSubmitting ? 'Signing In...' : 'Log In to Account'}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
         </div>
       </main>
 
       <footer className="mx-auto flex w-full max-w-5xl items-center justify-between text-xs text-slate-500 dark:text-slate-400">
         <span>Chatter Lite · Private 1-on-1 messaging</span>
-        <span>Real-time text &amp; voice</span>
+        <span>Real-time text, voice &amp; video calls</span>
       </footer>
     </div>
   );

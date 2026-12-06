@@ -1,3 +1,6 @@
+import 'dotenv/config';
+import crypto from 'crypto';
+import fs from 'fs/promises';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -14,12 +17,239 @@ interface ClientSocket extends WebSocket {
   isAlive?: boolean;
 }
 
+type MediaProvider = 'klipy' | 'imgflip' | 'giphy';
+
+interface NormalizedMediaItem {
+  id: string;
+  title: string;
+  previewUrl: string;
+  url: string;
+  provider: MediaProvider;
+  width?: number;
+  height?: number;
+}
+
+interface StoredAccountRecord {
+  accountCode: string;
+  name: string;
+  friendCode: string;
+  passwordSalt: string;
+  passwordHash: string;
+  autoMessageConfig?: {
+    enabled: boolean;
+    text: string;
+  };
+  createdAt: number;
+  updatedAt: number;
+}
+
 const CODE_REGEX = /^[A-Z0-9]{6}$/;
+const ACCOUNT_CODE_REGEX = /^[A-Z0-9]{15}$/;
+const ACCOUNT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const IMGFLIP_CACHE_TTL_MS = 10 * 60 * 1000;
+const DATA_DIR = path.resolve(__dirname, '.data');
+const ACCOUNTS_FILE = path.resolve(DATA_DIR, 'accounts.json');
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_SIGNING_KEY =
+  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const DUMMY_SALT = 'chatter_lite_dummy_salt_v1';
+const DUMMY_HASH = crypto.scryptSync('dummy-fallback-password', DUMMY_SALT, 64).toString('hex');
+
+function normalizeAccountCode(raw: unknown): string {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 15);
+}
+
+function generateUniqueAccountCode(existing: Map<string, StoredAccountRecord>): string {
+  for (let attempt = 0; attempt < 25; attempt++) {
+    let code = '';
+    for (let i = 0; i < 15; i++) {
+      code += ACCOUNT_CODE_ALPHABET[crypto.randomInt(0, ACCOUNT_CODE_ALPHABET.length)];
+    }
+    if (!existing.has(code)) {
+      return code;
+    }
+  }
+  throw new Error('Unable to generate unique account code.');
+}
+
+function hashPassword(password: string): { passwordSalt: string; passwordHash: string } {
+  const passwordSalt = crypto.randomBytes(16).toString('hex');
+  const passwordHash = crypto.scryptSync(password, passwordSalt, 64).toString('hex');
+  return { passwordSalt, passwordHash };
+}
+
+function verifyPassword(password: string, salt: string, storedHex: string): boolean {
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const stored = Buffer.from(storedHex, 'hex');
+    if (derived.length !== stored.length) return false;
+    return crypto.timingSafeEqual(derived, stored);
+  } catch {
+    return false;
+  }
+}
+
+function signSessionToken(accountCode: string): string {
+  const payload = {
+    sub: accountCode,
+    iat: Date.now(),
+    exp: Date.now() + SESSION_TTL_MS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sigB64}`;
+}
+
+function verifySessionToken(authHeader: unknown): string | null {
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(payloadB64)
+    .digest('base64url');
+
+  const a = Buffer.from(sigB64, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      sub?: string;
+      exp?: number;
+    };
+    if (
+      typeof parsed?.sub !== 'string' ||
+      !ACCOUNT_CODE_REGEX.test(parsed.sub) ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return parsed.sub;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeAccount(record: StoredAccountRecord) {
+  return {
+    accountCode: record.accountCode,
+    name: record.name,
+    friendCode: record.friendCode,
+    autoMessageConfig: record.autoMessageConfig,
+    createdAt: record.createdAt,
+  };
+}
+
+function sanitizeAutoMessageConfig(raw: unknown): { enabled: boolean; text: string } | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 280) : '';
+  return {
+    enabled: Boolean(obj.enabled),
+    text: text || "I'm currently away and will reply as soon as I'm back.",
+  };
+}
+
+function isSafeHttpUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1024) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isMediaProvider(raw: unknown): raw is MediaProvider {
+  return raw === 'klipy' || raw === 'imgflip' || raw === 'giphy';
+}
+
+function asPositiveNumber(value: unknown): number | undefined {
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.round(num) : undefined;
+}
 
 async function startServer() {
   const app = express();
+  app.use(express.json({ limit: '16kb' }));
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
+
+  const accountsByCode = new Map<string, StoredAccountRecord>();
+  try {
+    const rawAccounts = await fs.readFile(ACCOUNTS_FILE, 'utf8');
+    const parsed = JSON.parse(rawAccounts) as StoredAccountRecord[];
+    if (Array.isArray(parsed)) {
+      for (const acc of parsed) {
+        if (
+          acc &&
+          ACCOUNT_CODE_REGEX.test(acc.accountCode) &&
+          CODE_REGEX.test(acc.friendCode) &&
+          typeof acc.passwordSalt === 'string' &&
+          typeof acc.passwordHash === 'string'
+        ) {
+          accountsByCode.set(acc.accountCode, acc);
+        }
+      }
+    }
+  } catch {
+    // No existing accounts store yet
+  }
+
+  let writeQueue: Promise<void> = Promise.resolve();
+  function persistAccounts(): Promise<void> {
+    const snapshot = JSON.stringify(Array.from(accountsByCode.values()), null, 2);
+    writeQueue = writeQueue.then(async () => {
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      const tmpPath = `${ACCOUNTS_FILE}.tmp`;
+      await fs.writeFile(tmpPath, snapshot, { encoding: 'utf8', mode: 0o600 });
+      await fs.rename(tmpPath, ACCOUNTS_FILE);
+    });
+    return writeQueue;
+  }
+
+  // Sliding-window rate limiter for login attempts
+  const loginFailures = new Map<string, number[]>();
+  const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+  const MAX_LOGIN_FAILURES = 10;
+
+  function isLoginRateLimited(key: string): boolean {
+    const now = Date.now();
+    const recent = (loginFailures.get(key) ?? []).filter((ts) => now - ts < LOGIN_WINDOW_MS);
+    if (recent.length > 0) {
+      loginFailures.set(key, recent);
+    } else {
+      loginFailures.delete(key);
+    }
+    return recent.length >= MAX_LOGIN_FAILURES;
+  }
+
+  function recordLoginFailure(key: string): void {
+    const now = Date.now();
+    const recent = (loginFailures.get(key) ?? []).filter((ts) => now - ts < LOGIN_WINDOW_MS);
+    recent.push(now);
+    loginFailures.set(key, recent);
+  }
 
   // Active users indexed by 6-char Friend Code
   const clientsByCode = new Map<string, ClientSocket>();
@@ -182,15 +412,31 @@ async function startServer() {
 
       if (event.type === 'message') {
         const toCode = String(event.toCode || '').toUpperCase().trim();
-        const kind = event.kind === 'voice' ? 'voice' : 'text';
-        const text = String(event.text || '').trim();
+        const kind =
+          event.kind === 'voice'
+            ? 'voice'
+            : event.kind === 'image'
+            ? 'image'
+            : 'text';
+        const text = String(event.text || '').trim().slice(0, 4000);
         const audioDataUrl =
-          kind === 'voice' && typeof event.audioDataUrl === 'string' && event.audioDataUrl.startsWith('data:audio/')
+          kind === 'voice' &&
+          typeof event.audioDataUrl === 'string' &&
+          event.audioDataUrl.startsWith('data:audio/') &&
+          event.audioDataUrl.length <= 750_000
             ? event.audioDataUrl
             : undefined;
         const audioDurationSec =
           kind === 'voice' && typeof event.audioDurationSec === 'number'
             ? Math.max(0, Math.min(120, Math.round(event.audioDurationSec)))
+            : undefined;
+        const mediaUrl =
+          kind === 'image' && isSafeHttpUrl(event.mediaUrl)
+            ? event.mediaUrl.trim()
+            : undefined;
+        const mediaProvider =
+          kind === 'image' && isMediaProvider(event.mediaProvider)
+            ? event.mediaProvider
             : undefined;
         const id = String(event.id || '');
         const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
@@ -199,6 +445,7 @@ async function startServer() {
         if (!CODE_REGEX.test(toCode) || !id) return;
         if (kind === 'text' && !text) return;
         if (kind === 'voice' && !audioDataUrl) return;
+        if (kind === 'image' && !mediaUrl) return;
 
         subscribePresence(ws.userCode, toCode);
 
@@ -213,9 +460,13 @@ async function startServer() {
             fromName: ws.userName || ws.userCode,
             toCode,
             kind,
-            text: text || 'Voice message',
+            text:
+              text ||
+              (kind === 'voice' ? 'Voice message' : kind === 'image' ? 'GIF / Meme' : ''),
             audioDataUrl,
             audioDurationSec,
+            mediaUrl,
+            mediaProvider,
             timestamp,
             isAutoMessage,
           });
@@ -365,13 +616,42 @@ async function startServer() {
             signal: event.signal,
           });
         }
+        return;
+      }
+
+      if (event.type === 'call_reaction') {
+        const toCode = String(event.toCode || '').toUpperCase().trim();
+        const callId = String(event.callId || '').trim();
+        const emoji = String(event.emoji || '').trim();
+        if (!CODE_REGEX.test(toCode) || !callId || !emoji || emoji.length > 16) {
+          return;
+        }
+
+        const recipient = clientsByCode.get(toCode);
+        if (recipient && recipient.readyState === WebSocket.OPEN) {
+          sendJson(recipient, {
+            type: 'call_reaction',
+            callId,
+            fromCode: ws.userCode,
+            fromName: ws.userName || ws.userCode,
+            toCode,
+            emoji,
+          });
+        }
       }
     });
 
     ws.on('close', () => {
       if (ws.userCode && clientsByCode.get(ws.userCode) === ws) {
-        clientsByCode.delete(ws.userCode);
-        notifyPresence(ws.userCode, false, ws.userName, 'offline');
+        const closedCode = ws.userCode;
+        clientsByCode.delete(closedCode);
+        notifyPresence(closedCode, false, ws.userName, 'offline');
+        for (const [target, subs] of subscribersByTarget.entries()) {
+          subs.delete(closedCode);
+          if (subs.size === 0) {
+            subscribersByTarget.delete(target);
+          }
+        }
       }
     });
   });
@@ -386,14 +666,395 @@ async function startServer() {
       sock.isAlive = false;
       sock.ping();
     });
+
+    // Prune expired login rate-limit windows
+    const now = Date.now();
+    for (const [key, timestamps] of loginFailures.entries()) {
+      const active = timestamps.filter((ts) => now - ts < LOGIN_WINDOW_MS);
+      if (active.length === 0) {
+        loginFailures.delete(key);
+      } else if (active.length !== timestamps.length) {
+        loginFailures.set(key, active);
+      }
+    }
   }, 30000);
 
   wss.on('close', () => {
     clearInterval(heartbeat);
   });
 
+  let imgflipCache: { items: NormalizedMediaItem[]; fetchedAt: number } | null = null;
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, activeUsers: clientsByCode.size });
+  });
+
+  app.post('/api/auth/setup', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 40) : '';
+    const friendCode = String(body.friendCode || '').toUpperCase().trim();
+    const password = typeof body.password === 'string' ? body.password : '';
+    const autoMessageConfig = sanitizeAutoMessageConfig(body.autoMessageConfig);
+
+    if (!name) {
+      res.status(400).json({ error: 'Display name is required.' });
+      return;
+    }
+    if (!CODE_REGEX.test(friendCode)) {
+      res.status(400).json({ error: 'Friend Code must be 6 letters or numbers.' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    try {
+      const accountCode = generateUniqueAccountCode(accountsByCode);
+      const { passwordSalt, passwordHash } = hashPassword(password);
+      const now = Date.now();
+      const record: StoredAccountRecord = {
+        accountCode,
+        name,
+        friendCode,
+        passwordSalt,
+        passwordHash,
+        autoMessageConfig,
+        createdAt: now,
+        updatedAt: now,
+      };
+      accountsByCode.set(accountCode, record);
+      await persistAccounts();
+
+      const token = signSessionToken(accountCode);
+      res.status(201).json({
+        accountCode,
+        token,
+        account: sanitizeAccount(record),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to save your account right now.' });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const accountCode = normalizeAccountCode(body.accountCode);
+    const password = typeof body.password === 'string' ? body.password : '';
+    const clientIp = req.ip || 'unknown';
+    const rateKey = `${clientIp}:${accountCode || 'invalid'}`;
+
+    if (isLoginRateLimited(rateKey)) {
+      res.status(429).json({
+        error: 'Too many failed login attempts. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    if (!ACCOUNT_CODE_REGEX.test(accountCode) || !password || password.length > 128) {
+      recordLoginFailure(rateKey);
+      res.status(401).json({ error: 'Invalid 15-character code or password.' });
+      return;
+    }
+
+    const record = accountsByCode.get(accountCode);
+    if (!record) {
+      // Perform constant-cost scrypt work to avoid timing differences
+      verifyPassword(password, DUMMY_SALT, DUMMY_HASH);
+      recordLoginFailure(rateKey);
+      res.status(401).json({ error: 'Invalid 15-character code or password.' });
+      return;
+    }
+
+    const valid = verifyPassword(password, record.passwordSalt, record.passwordHash);
+    if (!valid) {
+      recordLoginFailure(rateKey);
+      res.status(401).json({ error: 'Invalid 15-character code or password.' });
+      return;
+    }
+
+    loginFailures.delete(rateKey);
+    const token = signSessionToken(record.accountCode);
+    res.json({
+      token,
+      account: sanitizeAccount(record),
+    });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const accountCode = verifySessionToken(req.headers.authorization);
+    if (!accountCode) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const record = accountsByCode.get(accountCode);
+    if (!record) {
+      res.status(401).json({ error: 'Account session is no longer valid.' });
+      return;
+    }
+    res.json({ account: sanitizeAccount(record) });
+  });
+
+  app.patch('/api/auth/account', async (req, res) => {
+    const accountCode = verifySessionToken(req.headers.authorization);
+    if (!accountCode) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const record = accountsByCode.get(accountCode);
+    if (!record) {
+      res.status(401).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof body.name === 'string') {
+      const cleanedName = body.name.trim().slice(0, 40);
+      if (cleanedName) record.name = cleanedName;
+    }
+    if (typeof body.friendCode === 'string') {
+      const cleanedCode = body.friendCode.toUpperCase().trim();
+      if (CODE_REGEX.test(cleanedCode)) record.friendCode = cleanedCode;
+    }
+    if (body.autoMessageConfig !== undefined) {
+      const cleanedAuto = sanitizeAutoMessageConfig(body.autoMessageConfig);
+      if (cleanedAuto) record.autoMessageConfig = cleanedAuto;
+    }
+    record.updatedAt = Date.now();
+
+    try {
+      await persistAccounts();
+      res.json({ account: sanitizeAccount(record) });
+    } catch {
+      res.status(500).json({ error: 'Unable to update account settings.' });
+    }
+  });
+
+  app.post('/api/auth/change-password', async (req, res) => {
+    const accountCode = verifySessionToken(req.headers.authorization);
+    if (!accountCode) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const record = accountsByCode.get(accountCode);
+    if (!record) {
+      res.status(401).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (!verifyPassword(currentPassword, record.passwordSalt, record.passwordHash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const { passwordSalt, passwordHash } = hashPassword(newPassword);
+    record.passwordSalt = passwordSalt;
+    record.passwordHash = passwordHash;
+    record.updatedAt = Date.now();
+
+    try {
+      await persistAccounts();
+      const token = signSessionToken(record.accountCode);
+      res.json({ ok: true, token });
+    } catch {
+      res.status(500).json({ error: 'Unable to update password right now.' });
+    }
+  });
+
+  app.get('/api/media/klipy', async (req, res) => {
+    const apiKey = process.env.KLIPY_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'KLIPY_API_KEY is not configured in server environment secrets.',
+        missingKey: true,
+      });
+      return;
+    }
+
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    const endpoint = q
+      ? `https://api.klipy.com/api/v1/${encodeURIComponent(apiKey)}/gifs/search?q=${encodeURIComponent(q)}&page=1&per_page=18`
+      : `https://api.klipy.com/api/v1/${encodeURIComponent(apiKey)}/gifs/trending?page=1&per_page=18`;
+
+    try {
+      const upstream = await fetch(endpoint, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status === 429 ? 429 : 502).json({
+          error:
+            upstream.status === 429
+              ? 'KLIPY rate limit reached. Please wait a moment and try again.'
+              : 'Unable to fetch GIFs from KLIPY right now.',
+        });
+        return;
+      }
+
+      const payload = (await upstream.json()) as {
+        data?: { data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+      };
+
+      const rawItems = Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload?.data?.data)
+        ? payload.data.data
+        : [];
+
+      const items: NormalizedMediaItem[] = [];
+      for (const item of rawItems) {
+        if (!item || item.type === 'ad') continue;
+        const f = (item.file ?? item.files ?? {}) as Record<string, Record<string, Record<string, unknown>>>;
+        const previewCandidate =
+          (f?.sm?.webp?.url as string | undefined) ||
+          (f?.sm?.gif?.url as string | undefined) ||
+          (f?.xs?.gif?.url as string | undefined) ||
+          (f?.md?.webp?.url as string | undefined) ||
+          (f?.md?.gif?.url as string | undefined) ||
+          (f?.webp?.url as unknown as string | undefined) ||
+          (f?.gif?.url as unknown as string | undefined) ||
+          (f?.hd?.gif?.url as string | undefined);
+        const fullCandidate =
+          (f?.md?.gif?.url as string | undefined) ||
+          (f?.sm?.gif?.url as string | undefined) ||
+          (f?.gif?.url as unknown as string | undefined) ||
+          (f?.hd?.gif?.url as string | undefined) ||
+          previewCandidate;
+
+        if (!isSafeHttpUrl(previewCandidate) || !isSafeHttpUrl(fullCandidate)) continue;
+
+        items.push({
+          id: String(item.id ?? item.slug ?? items.length),
+          title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : 'KLIPY GIF',
+          previewUrl: previewCandidate,
+          url: fullCandidate,
+          provider: 'klipy',
+          width: asPositiveNumber(f?.md?.gif?.width ?? f?.sm?.gif?.width),
+          height: asPositiveNumber(f?.md?.gif?.height ?? f?.sm?.gif?.height),
+        });
+      }
+
+      res.json({ items });
+    } catch {
+      res.status(502).json({ error: 'Network error while reaching KLIPY.' });
+    }
+  });
+
+  app.get('/api/media/imgflip', async (_req, res) => {
+    if (imgflipCache && Date.now() - imgflipCache.fetchedAt < IMGFLIP_CACHE_TTL_MS) {
+      res.json({ items: imgflipCache.items });
+      return;
+    }
+
+    try {
+      const upstream = await fetch('https://api.imgflip.com/get_memes', {
+        headers: { Accept: 'application/json' },
+      });
+      if (!upstream.ok) {
+        res.status(502).json({ error: 'Unable to load memes from Imgflip right now.' });
+        return;
+      }
+
+      const payload = (await upstream.json()) as {
+        success?: boolean;
+        data?: { memes?: Array<Record<string, unknown>> };
+      };
+      const rawMemes = Array.isArray(payload?.data?.memes) ? payload.data.memes : [];
+
+      const items: NormalizedMediaItem[] = [];
+      for (const meme of rawMemes) {
+        if (!meme || !isSafeHttpUrl(meme.url)) continue;
+        items.push({
+          id: String(meme.id ?? items.length),
+          title: typeof meme.name === 'string' && meme.name.trim() ? meme.name.trim() : 'Meme',
+          previewUrl: meme.url,
+          url: meme.url,
+          provider: 'imgflip',
+          width: asPositiveNumber(meme.width),
+          height: asPositiveNumber(meme.height),
+        });
+      }
+
+      imgflipCache = { items, fetchedAt: Date.now() };
+      res.json({ items });
+    } catch {
+      res.status(502).json({ error: 'Network error while reaching Imgflip.' });
+    }
+  });
+
+  app.get('/api/media/giphy', async (req, res) => {
+    const apiKey = process.env.GIPHY_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'GIPHY_API_KEY is not configured in server environment secrets.',
+        missingKey: true,
+      });
+      return;
+    }
+
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    const endpoint = q
+      ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(q)}&limit=18&rating=pg-13`
+      : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(apiKey)}&limit=18&rating=pg-13`;
+
+    try {
+      const upstream = await fetch(endpoint, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status === 429 ? 429 : 502).json({
+          error:
+            upstream.status === 429
+              ? 'GIPHY hourly rate limit reached. Try KLIPY or Memes, or check back shortly.'
+              : 'Unable to fetch GIFs from GIPHY right now.',
+        });
+        return;
+      }
+
+      const payload = (await upstream.json()) as {
+        data?: Array<Record<string, unknown>>;
+      };
+      const rawItems = Array.isArray(payload?.data) ? payload.data : [];
+
+      const items: NormalizedMediaItem[] = [];
+      for (const item of rawItems) {
+        if (!item || item.type === 'ad') continue;
+        const images = (item.images ?? {}) as Record<string, Record<string, unknown>>;
+        const previewCandidate =
+          (images?.fixed_width_small?.url as string | undefined) ||
+          (images?.fixed_width?.url as string | undefined) ||
+          (images?.downsized?.url as string | undefined) ||
+          (images?.original?.url as string | undefined);
+        const fullCandidate =
+          (images?.downsized?.url as string | undefined) ||
+          (images?.fixed_width?.url as string | undefined) ||
+          (images?.original?.url as string | undefined) ||
+          previewCandidate;
+
+        if (!isSafeHttpUrl(previewCandidate) || !isSafeHttpUrl(fullCandidate)) continue;
+
+        items.push({
+          id: String(item.id ?? items.length),
+          title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : 'GIPHY GIF',
+          previewUrl: previewCandidate,
+          url: fullCandidate,
+          provider: 'giphy',
+          width: asPositiveNumber(images?.fixed_width?.width ?? images?.downsized?.width),
+          height: asPositiveNumber(images?.fixed_width?.height ?? images?.downsized?.height),
+        });
+      }
+
+      res.json({ items });
+    } catch {
+      res.status(502).json({ error: 'Network error while reaching GIPHY.' });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

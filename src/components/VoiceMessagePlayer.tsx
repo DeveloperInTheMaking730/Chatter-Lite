@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Pause, Play } from 'lucide-react';
 
 interface VoiceMessagePlayerProps {
@@ -14,7 +14,7 @@ function formatDuration(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-export function VoiceMessagePlayer({
+export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
   audioDataUrl,
   durationSec = 0,
   isMine,
@@ -25,40 +25,49 @@ export function VoiceMessagePlayer({
   const [totalDuration, setTotalDuration] = useState(durationSec);
 
   useEffect(() => {
-    const audio = new Audio(audioDataUrl);
-    audioRef.current = audio;
+    setTotalDuration(durationSec);
+    setCurrentTime(0);
+    setIsPlaying(false);
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = '';
+      audioRef.current = null;
+    }
+  }, [audioDataUrl, durationSec]);
 
-    const handleLoadedMetadata = () => {
+  useEffect(() => {
+    return () => {
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.src = '';
+        audioRef.current = null;
+      }
+    };
+  }, []);
+
+  const ensureAudio = (): HTMLAudioElement => {
+    if (audioRef.current) return audioRef.current;
+
+    const audio = new Audio(audioDataUrl);
+    audio.addEventListener('loadedmetadata', () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setTotalDuration(audio.duration);
       }
-    };
-
-    const handleTimeUpdate = () => {
+    });
+    audio.addEventListener('timeupdate', () => {
       setCurrentTime(audio.currentTime);
-    };
-
-    const handleEnded = () => {
+    });
+    audio.addEventListener('ended', () => {
       setIsPlaying(false);
       setCurrentTime(0);
-    };
-
-    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    audio.addEventListener('ended', handleEnded);
-
-    return () => {
-      audio.pause();
-      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
-      audio.removeEventListener('ended', handleEnded);
-      audioRef.current = null;
-    };
-  }, [audioDataUrl]);
+    });
+    audioRef.current = audio;
+    return audio;
+  };
 
   const togglePlay = async () => {
-    const audio = audioRef.current;
-    if (!audio) return;
+    const audio = ensureAudio();
 
     if (isPlaying) {
       audio.pause();
@@ -77,10 +86,10 @@ export function VoiceMessagePlayer({
     totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0;
 
   return (
-    <div className="flex min-w-[210px] items-center gap-3 sm:min-w-[240px]">
+    <div className="flex w-52 max-w-full min-w-0 items-center gap-3 sm:w-64">
       <button
         type="button"
-        onClick={togglePlay}
+        onClick={() => void togglePlay()}
         aria-label={isPlaying ? 'Pause voice message' : 'Play voice message'}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
           isMine
@@ -95,7 +104,7 @@ export function VoiceMessagePlayer({
         )}
       </button>
 
-      <div className="min-w-0 flex-1 space-y-1.5">
+      <div className="min-w-0 flex-1 space-y-1.5 overflow-hidden">
         <div
           className={`h-1.5 w-full overflow-hidden rounded-full ${
             isMine ? 'bg-white/25' : 'bg-slate-200 dark:bg-slate-700'
@@ -109,16 +118,16 @@ export function VoiceMessagePlayer({
           />
         </div>
         <div
-          className={`flex items-center justify-between font-mono text-[11px] tabular-nums ${
+          className={`flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums ${
             isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
           }`}
         >
-          <span>Voice message</span>
-          <span>
+          <span className="truncate">Voice message</span>
+          <span className="shrink-0">
             {isPlaying ? formatDuration(currentTime) : formatDuration(totalDuration)}
           </span>
         </div>
       </div>
     </div>
   );
-}
+});

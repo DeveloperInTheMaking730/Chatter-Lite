@@ -3,6 +3,22 @@ import { WebSocketServer, WebSocket } from 'ws';
 const PORT = Number(process.env.PORT) || 8080;
 const CODE_REGEX = /^[A-Z0-9]{6}$/;
 
+function isSafeHttpUrl(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1024) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isMediaProvider(raw) {
+  return raw === 'klipy' || raw === 'imgflip' || raw === 'giphy';
+}
+
 const wss = new WebSocketServer({ port: PORT });
 
 // Active clients mapped by their 6-character Friend Code
@@ -165,7 +181,12 @@ wss.on('connection', (ws) => {
     // 5. Route 1-on-1 message to target Friend Code
     if (event.type === 'message') {
       const toCode = String(event.toCode || '').toUpperCase().trim();
-      const kind = event.kind === 'voice' ? 'voice' : 'text';
+      const kind =
+        event.kind === 'voice'
+          ? 'voice'
+          : event.kind === 'image'
+          ? 'image'
+          : 'text';
       const text = String(event.text || '').trim();
       const audioDataUrl =
         kind === 'voice' && typeof event.audioDataUrl === 'string' && event.audioDataUrl.startsWith('data:audio/')
@@ -175,6 +196,14 @@ wss.on('connection', (ws) => {
         kind === 'voice' && typeof event.audioDurationSec === 'number'
           ? Math.max(0, Math.min(120, Math.round(event.audioDurationSec)))
           : undefined;
+      const mediaUrl =
+        kind === 'image' && isSafeHttpUrl(event.mediaUrl)
+          ? event.mediaUrl.trim()
+          : undefined;
+      const mediaProvider =
+        kind === 'image' && isMediaProvider(event.mediaProvider)
+          ? event.mediaProvider
+          : undefined;
       const id = String(event.id || '');
       const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
       const isAutoMessage = Boolean(event.isAutoMessage);
@@ -182,6 +211,7 @@ wss.on('connection', (ws) => {
       if (!CODE_REGEX.test(toCode) || !id) return;
       if (kind === 'text' && !text) return;
       if (kind === 'voice' && !audioDataUrl) return;
+      if (kind === 'image' && !mediaUrl) return;
 
       subscribePresence(ws.userCode, toCode);
 
@@ -196,9 +226,13 @@ wss.on('connection', (ws) => {
           fromName: ws.userName || ws.userCode,
           toCode,
           kind,
-          text: text || 'Voice message',
+          text:
+            text ||
+            (kind === 'voice' ? 'Voice message' : kind === 'image' ? 'GIF / Meme' : ''),
           audioDataUrl,
           audioDurationSec,
+          mediaUrl,
+          mediaProvider,
           timestamp,
           isAutoMessage,
         });

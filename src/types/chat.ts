@@ -1,16 +1,36 @@
-export type TransportMode = 'websocket' | 'demo';
-
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 export type ThreadConnectionStatus = 'pending_outgoing' | 'accepted' | 'declined' | 'offline';
 
-export type MessageKind = 'text' | 'voice';
+export type MessageKind = 'text' | 'voice' | 'image';
+
+export type MediaProvider = 'klipy' | 'imgflip' | 'giphy';
+
+export interface MediaItem {
+  id: string;
+  title: string;
+  previewUrl: string;
+  url: string;
+  provider: MediaProvider;
+  width?: number;
+  height?: number;
+}
 
 export type ReactionAction = 'add' | 'remove';
 
 export type PresenceStatus = 'online' | 'away' | 'offline';
 
+export type PerformanceMode = 'standard' | 'feather';
+
 export type CallType = 'voice' | 'video';
+
+export interface CallReaction {
+  id: string;
+  emoji: string;
+  senderName: string;
+  isSelf: boolean;
+  lane: number;
+}
 
 export type CallStatus = 'idle' | 'outgoing' | 'incoming' | 'connecting' | 'connected';
 
@@ -39,6 +59,14 @@ export interface UserProfile {
   code: string;
 }
 
+export interface AuthenticatedAccount {
+  accountCode: string;
+  name: string;
+  friendCode: string;
+  autoMessageConfig?: AutoMessageConfig;
+  createdAt: number;
+}
+
 export interface IncomingConnectionRequest {
   fromCode: string;
   fromName: string;
@@ -54,6 +82,8 @@ export interface ChatMessage {
   text: string;
   audioDataUrl?: string;
   audioDurationSec?: number;
+  mediaUrl?: string;
+  mediaProvider?: MediaProvider;
   reactions?: Record<string, string[]>;
   timestamp: number;
   status?: 'sending' | 'sent' | 'offline';
@@ -111,6 +141,8 @@ export type ServerOutboundEvent =
       text: string;
       audioDataUrl?: string;
       audioDurationSec?: number;
+      mediaUrl?: string;
+      mediaProvider?: MediaProvider;
       timestamp: number;
       isAutoMessage?: boolean;
     }
@@ -172,6 +204,14 @@ export type ServerOutboundEvent =
       fromCode: string;
       toCode: string;
       signal: CallSignalPayload;
+    }
+  | {
+      type: 'call_reaction';
+      callId: string;
+      fromCode: string;
+      fromName?: string;
+      toCode: string;
+      emoji: string;
     };
 
 export type ClientInboundEvent =
@@ -202,6 +242,8 @@ export type ClientInboundEvent =
       text: string;
       audioDataUrl?: string;
       audioDurationSec?: number;
+      mediaUrl?: string;
+      mediaProvider?: MediaProvider;
       timestamp: number;
       isAutoMessage?: boolean;
     }
@@ -251,4 +293,11 @@ export type ClientInboundEvent =
       fromCode: string;
       toCode: string;
       signal: CallSignalPayload;
+    }
+  | {
+      type: 'call_reaction';
+      callId: string;
+      fromCode: string;
+      toCode: string;
+      emoji: string;
     };

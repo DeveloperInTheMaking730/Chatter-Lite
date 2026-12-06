@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { createMessageId } from '../lib/friendCode';
 import type { ChatTransport } from '../lib/transport';
 import type {
+  CallReaction,
   CallSession,
   CallType,
+  PerformanceMode,
   ServerOutboundEvent,
   UserProfile,
 } from '../types/chat';
@@ -15,30 +17,81 @@ const RTC_CONFIGURATION: RTCConfiguration = {
   ],
 };
 
+const OUTGOING_RING_TIMEOUT_MS = 45000;
+
+function buildVideoConstraints(
+  perfMode: PerformanceMode,
+  deviceId?: string
+): MediaTrackConstraints {
+  const base: MediaTrackConstraints =
+    perfMode === 'feather'
+      ? { width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 15, max: 20 } }
+      : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } };
+  if (deviceId) {
+    base.deviceId = { exact: deviceId };
+  }
+  return base;
+}
+
 interface UseCallManagerOptions {
   profile: UserProfile | null;
   transportRef: MutableRefObject<ChatTransport | null>;
+  perfMode: PerformanceMode;
 }
 
-export function useCallManager({ profile, transportRef }: UseCallManagerOptions) {
+export function useCallManager({
+  profile,
+  transportRef,
+  perfMode,
+}: UseCallManagerOptions) {
   const [callSession, setCallSession] = useState<CallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
   const [callNotice, setCallNotice] = useState<string | null>(null);
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
+  const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedAudioDeviceId, setSelectedAudioDeviceId] = useState('');
+  const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState('');
+  const [callReactions, setCallReactions] = useState<CallReaction[]>([]);
 
   const profileRef = useRef<UserProfile | null>(profile);
+  const perfModeRef = useRef<PerformanceMode>(perfMode);
   const callSessionRef = useRef<CallSession | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
+  const isMutedRef = useRef(false);
+  const isCameraOffRef = useRef(false);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const noticeTimerRef = useRef<number | null>(null);
+  const ringTimerRef = useRef<number | null>(null);
+  const reactionTimersRef = useRef<Record<string, number>>({});
+  const reactionLaneRef = useRef(0);
 
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
+
+  useEffect(() => {
+    perfModeRef.current = perfMode;
+  }, [perfMode]);
+
+  const clearRingTimer = useCallback(() => {
+    if (ringTimerRef.current !== null) {
+      window.clearTimeout(ringTimerRef.current);
+      ringTimerRef.current = null;
+    }
+  }, []);
+
+  const clearAllReactions = useCallback(() => {
+    Object.values(reactionTimersRef.current).forEach((timerId) => {
+      window.clearTimeout(timerId);
+    });
+    reactionTimersRef.current = {};
+    setCallReactions([]);
+  }, []);
 
   const showNotice = useCallback((message: string) => {
     setCallNotice(message);
@@ -48,7 +101,7 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     noticeTimerRef.current = window.setTimeout(() => {
       setCallNotice(null);
       noticeTimerRef.current = null;
-    }, 4500);
+    }, 5000);
   }, []);
 
   const dismissNotice = useCallback(() => {
@@ -59,12 +112,68 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     setCallNotice(null);
   }, []);
 
-  const updateSession = useCallback((next: CallSession | null) => {
-    callSessionRef.current = next;
-    setCallSession(next);
+  const updateSession = useCallback(
+    (next: CallSession | null) => {
+      callSessionRef.current = next;
+      setCallSession(next);
+      if (!next || next.status !== 'outgoing') {
+        clearRingTimer();
+      }
+    },
+    [clearRingTimer]
+  );
+
+  const refreshMediaDevices = useCallback(async (streamOverride?: MediaStream | null) => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const mics = devices.filter((d) => d.kind === 'audioinput');
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      setAudioInputs(mics);
+      setVideoInputs(cams);
+
+      const stream = streamOverride ?? localStreamRef.current;
+      const activeAudioId = stream?.getAudioTracks()[0]?.getSettings().deviceId;
+      const activeVideoId = stream?.getVideoTracks()[0]?.getSettings().deviceId;
+
+      if (activeAudioId) {
+        setSelectedAudioDeviceId(activeAudioId);
+      } else if (mics.length > 0) {
+        setSelectedAudioDeviceId((prev) =>
+          prev && mics.some((m) => m.deviceId === prev) ? prev : mics[0].deviceId
+        );
+      }
+
+      if (activeVideoId) {
+        setSelectedVideoDeviceId(activeVideoId);
+      } else if (cams.length > 0) {
+        setSelectedVideoDeviceId((prev) =>
+          prev && cams.some((c) => c.deviceId === prev) ? prev : cams[0].deviceId
+        );
+      }
+    } catch {
+      // Ignore enumeration failures
+    }
   }, []);
 
+  useEffect(() => {
+    if (!callSession) return;
+    void refreshMediaDevices();
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.addEventListener) return;
+    const handleDeviceChange = () => {
+      void refreshMediaDevices();
+    };
+    mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    return () => {
+      mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+    };
+  }, [callSession, refreshMediaDevices]);
+
   const cleanupCallResources = useCallback(() => {
+    clearRingTimer();
+    clearAllReactions();
+
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
@@ -85,15 +194,35 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     }
 
     pendingIceRef.current = [];
+    isMutedRef.current = false;
+    isCameraOffRef.current = false;
     setLocalStream(null);
     setRemoteStream(null);
     setIsMuted(false);
     setIsCameraOff(false);
     updateSession(null);
-  }, [updateSession]);
+  }, [clearAllReactions, clearRingTimer, updateSession]);
+
+  const pushReaction = useCallback((emoji: string, senderName: string, isSelf: boolean) => {
+    const id = createMessageId();
+    const lane = reactionLaneRef.current % 5;
+    reactionLaneRef.current += 1;
+    const maxReactions = perfModeRef.current === 'feather' ? 4 : 10;
+    const lifetimeMs = perfModeRef.current === 'feather' ? 1400 : 2200;
+
+    setCallReactions((prev) => {
+      const next = [...prev, { id, emoji, senderName, isSelf, lane }];
+      return next.length > maxReactions ? next.slice(next.length - maxReactions) : next;
+    });
+
+    reactionTimersRef.current[id] = window.setTimeout(() => {
+      delete reactionTimersRef.current[id];
+      setCallReactions((prev) => prev.filter((item) => item.id !== id));
+    }, lifetimeMs);
+  }, []);
 
   const createPeerConnection = useCallback(
-    (callId: string, peerCode: string, stream: MediaStream) => {
+    (callId: string, peerCode: string, callType: CallType, stream: MediaStream) => {
       const pc = new RTCPeerConnection(RTC_CONFIGURATION);
       pcRef.current = pc;
 
@@ -101,24 +230,72 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
         pc.addTrack(track, stream);
       });
 
+      if (callType === 'video' && stream.getVideoTracks().length === 0) {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+      }
+
       const inbound = new MediaStream();
       remoteStreamRef.current = inbound;
       setRemoteStream(inbound);
 
+      const markConnectedIfReady = (forceMediaReady = false) => {
+        const active = callSessionRef.current;
+        if (!active || active.callId !== callId) return;
+
+        const isIceReady =
+          pc.connectionState === 'connected' ||
+          pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed';
+
+        if (isIceReady || (forceMediaReady && pc.iceConnectionState !== 'failed')) {
+          if (active.status !== 'connected') {
+            updateSession({
+              ...active,
+              status: 'connected',
+              startedAt: active.startedAt ?? Date.now(),
+            });
+          }
+        } else if (
+          pc.connectionState === 'failed' ||
+          pc.connectionState === 'closed' ||
+          pc.iceConnectionState === 'failed'
+        ) {
+          if (pc.connectionState !== 'closed') {
+            showNotice('Call connection failed. Please try again.');
+          }
+          cleanupCallResources();
+        }
+      };
+
       pc.ontrack = (ev) => {
         const targetStream = remoteStreamRef.current ?? new MediaStream();
+        let added = false;
         if (ev.streams && ev.streams[0]) {
           ev.streams[0].getTracks().forEach((track) => {
             if (!targetStream.getTracks().some((t) => t.id === track.id)) {
               targetStream.addTrack(track);
+              added = true;
             }
           });
         } else if (!targetStream.getTracks().some((t) => t.id === ev.track.id)) {
           targetStream.addTrack(ev.track);
+          added = true;
         }
-        const refreshed = new MediaStream(targetStream.getTracks());
-        remoteStreamRef.current = refreshed;
-        setRemoteStream(refreshed);
+
+        if (added) {
+          const refreshed = new MediaStream(targetStream.getTracks());
+          remoteStreamRef.current = refreshed;
+          setRemoteStream(refreshed);
+        }
+
+        ev.track.onunmute = () => {
+          markConnectedIfReady(true);
+        };
+        if (!ev.track.muted) {
+          markConnectedIfReady(true);
+        } else {
+          markConnectedIfReady(false);
+        }
       };
 
       pc.onicecandidate = (ev) => {
@@ -136,30 +313,8 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
         });
       };
 
-      const markConnectedIfReady = () => {
-        const active = callSessionRef.current;
-        if (!active || active.callId !== callId) return;
-
-        if (
-          pc.connectionState === 'connected' ||
-          pc.iceConnectionState === 'connected' ||
-          pc.iceConnectionState === 'completed'
-        ) {
-          if (active.status !== 'connected') {
-            updateSession({
-              ...active,
-              status: 'connected',
-              startedAt: active.startedAt ?? Date.now(),
-            });
-          }
-        } else if (pc.connectionState === 'failed') {
-          showNotice('Call connection failed. Please try again.');
-          cleanupCallResources();
-        }
-      };
-
-      pc.onconnectionstatechange = markConnectedIfReady;
-      pc.oniceconnectionstatechange = markConnectedIfReady;
+      pc.onconnectionstatechange = () => markConnectedIfReady(false);
+      pc.oniceconnectionstatechange = () => markConnectedIfReady(false);
 
       return pc;
     },
@@ -178,34 +333,83 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     }
   }, []);
 
-  const acquireMedia = useCallback(async (callType: CallType): Promise<MediaStream | null> => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      showNotice('Voice and video calls are not supported in this browser.');
-      return null;
-    }
+  const acquireMedia = useCallback(
+    async (callType: CallType): Promise<MediaStream | null> => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        showNotice('Voice and video calls are not supported in this browser.');
+        return null;
+      }
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video:
-          callType === 'video'
-            ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
-            : false,
-      });
-      localStreamRef.current = stream;
-      setLocalStream(stream);
-      setIsMuted(false);
-      setIsCameraOff(false);
-      return stream;
-    } catch {
-      showNotice(
-        callType === 'video'
-          ? 'Camera or microphone access was denied or unavailable.'
-          : 'Microphone access was denied or unavailable.'
-      );
-      return null;
-    }
-  }, [showNotice]);
+      if (callType === 'voice') {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          localStreamRef.current = stream;
+          isMutedRef.current = false;
+          isCameraOffRef.current = false;
+          setLocalStream(stream);
+          setIsMuted(false);
+          setIsCameraOff(false);
+          void refreshMediaDevices(stream);
+          return stream;
+        } catch {
+          showNotice('Microphone access was denied or unavailable.');
+          return null;
+        }
+      }
+
+      const videoConstraints = buildVideoConstraints(perfModeRef.current);
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: videoConstraints,
+        });
+        localStreamRef.current = stream;
+        isMutedRef.current = false;
+        isCameraOffRef.current = false;
+        setLocalStream(stream);
+        setIsMuted(false);
+        setIsCameraOff(false);
+        void refreshMediaDevices(stream);
+        return stream;
+      } catch {
+        try {
+          const fallbackVideoStream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: true,
+          });
+          localStreamRef.current = fallbackVideoStream;
+          isMutedRef.current = false;
+          isCameraOffRef.current = false;
+          setLocalStream(fallbackVideoStream);
+          setIsMuted(false);
+          setIsCameraOff(false);
+          void refreshMediaDevices(fallbackVideoStream);
+          return fallbackVideoStream;
+        } catch {
+          try {
+            const audioOnlyStream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: false,
+            });
+            localStreamRef.current = audioOnlyStream;
+            isMutedRef.current = false;
+            isCameraOffRef.current = true;
+            setLocalStream(audioOnlyStream);
+            setIsMuted(false);
+            setIsCameraOff(true);
+            void refreshMediaDevices(audioOnlyStream);
+            showNotice('Camera is unavailable or in use — joined with audio only.');
+            return audioOnlyStream;
+          } catch {
+            showNotice('Camera and microphone access were denied or unavailable.');
+            return null;
+          }
+        }
+      }
+    },
+    [refreshMediaDevices, showNotice]
+  );
 
   const startCall = useCallback(
     async (peerCode: string, peerName: string, callType: CallType) => {
@@ -220,6 +424,15 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
       const stream = await acquireMedia(callType);
       if (!stream) return;
 
+      if (!profileRef.current || callSessionRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (localStreamRef.current === stream) {
+          localStreamRef.current = null;
+          setLocalStream(null);
+        }
+        return;
+      }
+
       const callId = createMessageId();
       const session: CallSession = {
         callId,
@@ -232,6 +445,22 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
       };
       updateSession(session);
 
+      ringTimerRef.current = window.setTimeout(() => {
+        const current = callSessionRef.current;
+        const currentMe = profileRef.current;
+        if (current && current.callId === callId && current.status === 'outgoing' && currentMe) {
+          transportRef.current?.send({
+            type: 'call_end',
+            callId,
+            fromCode: currentMe.code,
+            toCode: current.peerCode,
+            reason: 'cancel',
+          });
+          cleanupCallResources();
+          showNotice(`No answer from ${current.peerName}.`);
+        }
+      }, OUTGOING_RING_TIMEOUT_MS);
+
       transportRef.current?.send({
         type: 'call_invite',
         callId,
@@ -242,7 +471,7 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
         timestamp: Date.now(),
       });
     },
-    [acquireMedia, dismissNotice, showNotice, transportRef, updateSession]
+    [acquireMedia, cleanupCallResources, dismissNotice, showNotice, transportRef, updateSession]
   );
 
   const acceptIncomingCall = useCallback(async () => {
@@ -251,6 +480,15 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     if (!me || !active || active.status !== 'incoming') return;
 
     const stream = await acquireMedia(active.callType);
+    if (callSessionRef.current?.callId !== active.callId || !profileRef.current) {
+      stream?.getTracks().forEach((track) => track.stop());
+      if (stream && localStreamRef.current === stream) {
+        localStreamRef.current = null;
+        setLocalStream(null);
+      }
+      return;
+    }
+
     if (!stream) {
       transportRef.current?.send({
         type: 'call_response',
@@ -265,7 +503,7 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
       return;
     }
 
-    createPeerConnection(active.callId, active.peerCode, stream);
+    createPeerConnection(active.callId, active.peerCode, active.callType, stream);
     updateSession({
       ...active,
       status: 'connecting',
@@ -325,6 +563,7 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     audioTracks.forEach((t) => {
       t.enabled = !nextMuted;
     });
+    isMutedRef.current = nextMuted;
     setIsMuted(nextMuted);
   }, []);
 
@@ -332,13 +571,201 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     const stream = localStreamRef.current;
     if (!stream) return;
     const videoTracks = stream.getVideoTracks();
-    if (videoTracks.length === 0) return;
+    if (videoTracks.length === 0) {
+      showNotice('No camera stream is active on this device.');
+      return;
+    }
     const nextOff = videoTracks.every((t) => t.enabled);
     videoTracks.forEach((t) => {
       t.enabled = !nextOff;
     });
+    isCameraOffRef.current = nextOff;
     setIsCameraOff(nextOff);
-  }, []);
+  }, [showNotice]);
+
+  const switchAudioDevice = useCallback(
+    async (deviceId: string) => {
+      const currentStream = localStreamRef.current;
+      const active = callSessionRef.current;
+      if (!currentStream || !active || !navigator.mediaDevices?.getUserMedia) return;
+
+      let nextAudioStream: MediaStream;
+      try {
+        nextAudioStream = await navigator.mediaDevices.getUserMedia({
+          audio: deviceId ? { deviceId: { exact: deviceId } } : true,
+          video: false,
+        });
+      } catch {
+        try {
+          nextAudioStream = await navigator.mediaDevices.getUserMedia({
+            audio: deviceId ? { deviceId: { ideal: deviceId } } : true,
+            video: false,
+          });
+        } catch {
+          showNotice('Could not switch to the selected microphone.');
+          return;
+        }
+      }
+
+      if (callSessionRef.current?.callId !== active.callId) {
+        nextAudioStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      const newAudioTrack = nextAudioStream.getAudioTracks()[0];
+      if (!newAudioTrack) {
+        nextAudioStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      newAudioTrack.enabled = !isMutedRef.current;
+
+      const pc = pcRef.current;
+      if (pc) {
+        const audioSender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+        if (audioSender) {
+          await audioSender.replaceTrack(newAudioTrack).catch(() => {});
+        } else {
+          pc.addTrack(newAudioTrack, currentStream);
+        }
+      }
+
+      const oldAudioTracks = currentStream.getAudioTracks();
+      const preservedVideoTracks = currentStream.getVideoTracks();
+      oldAudioTracks.forEach((track) => track.stop());
+
+      const updatedStream = new MediaStream([...preservedVideoTracks, newAudioTrack]);
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+      setSelectedAudioDeviceId(newAudioTrack.getSettings().deviceId || deviceId);
+      void refreshMediaDevices(updatedStream);
+    },
+    [refreshMediaDevices, showNotice]
+  );
+
+  const switchVideoDevice = useCallback(
+    async (deviceId: string) => {
+      const currentStream = localStreamRef.current;
+      const active = callSessionRef.current;
+      const me = profileRef.current;
+      if (!currentStream || !active || active.callType !== 'video' || !navigator.mediaDevices?.getUserMedia) {
+        return;
+      }
+
+      let nextVideoStream: MediaStream;
+      try {
+        nextVideoStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: buildVideoConstraints(perfModeRef.current, deviceId),
+        });
+      } catch {
+        try {
+          nextVideoStream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: deviceId ? { deviceId: { ideal: deviceId } } : true,
+          });
+        } catch {
+          showNotice('Could not switch to the selected webcam.');
+          return;
+        }
+      }
+
+      if (callSessionRef.current?.callId !== active.callId) {
+        nextVideoStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      const newVideoTrack = nextVideoStream.getVideoTracks()[0];
+      if (!newVideoTrack) {
+        nextVideoStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      const hadVideoTrack = currentStream.getVideoTracks().length > 0;
+      if (!hadVideoTrack) {
+        isCameraOffRef.current = false;
+        setIsCameraOff(false);
+      }
+      newVideoTrack.enabled = !isCameraOffRef.current;
+
+      const oldVideoTracks = currentStream.getVideoTracks();
+      const preservedAudioTracks = currentStream.getAudioTracks();
+      oldVideoTracks.forEach((track) => track.stop());
+
+      const updatedStream = new MediaStream([...preservedAudioTracks, newVideoTrack]);
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+      setSelectedVideoDeviceId(newVideoTrack.getSettings().deviceId || deviceId);
+      void refreshMediaDevices(updatedStream);
+
+      const pc = pcRef.current;
+      if (pc) {
+        const videoTransceiver = pc
+          .getTransceivers()
+          .find(
+            (t) => t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video'
+          );
+
+        if (videoTransceiver) {
+          const needsRenegotiation = videoTransceiver.direction === 'recvonly';
+          if (needsRenegotiation) {
+            videoTransceiver.direction = 'sendrecv';
+          }
+          await videoTransceiver.sender.replaceTrack(newVideoTrack).catch(() => {});
+          if (needsRenegotiation && me && pc.signalingState === 'stable') {
+            try {
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              const sdpPayload = pc.localDescription
+                ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
+                : { type: offer.type, sdp: offer.sdp };
+              transportRef.current?.send({
+                type: 'call_signal',
+                callId: active.callId,
+                fromCode: me.code,
+                toCode: active.peerCode,
+                signal: { kind: 'offer', sdp: sdpPayload },
+              });
+            } catch {
+              // Ignore transient renegotiation failures
+            }
+          }
+        } else {
+          pc.addTrack(newVideoTrack, updatedStream);
+        }
+      }
+    },
+    [refreshMediaDevices, showNotice, transportRef]
+  );
+
+  const sendCallReaction = useCallback(
+    (emoji: string) => {
+      const me = profileRef.current;
+      const active = callSessionRef.current;
+      if (!me || !active) return;
+
+      pushReaction(emoji, 'You', true);
+      transportRef.current?.send({
+        type: 'call_reaction',
+        callId: active.callId,
+        fromCode: me.code,
+        toCode: active.peerCode,
+        emoji,
+      });
+    },
+    [pushReaction, transportRef]
+  );
+
+  const handlePeerStatusChange = useCallback(
+    (peerCode: string, online: boolean) => {
+      if (online) return;
+      const active = callSessionRef.current;
+      if (!active || active.peerCode !== peerCode) return;
+      cleanupCallResources();
+      showNotice(`${active.peerName} went offline.`);
+    },
+    [cleanupCallResources, showNotice]
+  );
 
   const handleCallEvent = useCallback(
     async (event: ServerOutboundEvent) => {
@@ -402,7 +829,7 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
           return;
         }
 
-        const pc = createPeerConnection(active.callId, active.peerCode, stream);
+        const pc = createPeerConnection(active.callId, active.peerCode, active.callType, stream);
         updateSession({
           ...active,
           status: 'connecting',
@@ -411,12 +838,16 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
         try {
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
+          const sdpPayload = pc.localDescription
+            ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
+            : { type: offer.type, sdp: offer.sdp };
+
           transportRef.current?.send({
             type: 'call_signal',
             callId: active.callId,
             fromCode: me.code,
             toCode: active.peerCode,
-            signal: { kind: 'offer', sdp: offer },
+            signal: { kind: 'offer', sdp: sdpPayload },
           });
         } catch {
           endCall(true);
@@ -440,6 +871,13 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
         return;
       }
 
+      if (event.type === 'call_reaction') {
+        const active = callSessionRef.current;
+        if (!active || active.callId !== event.callId) return;
+        pushReaction(event.emoji, event.fromName || active.peerName, false);
+        return;
+      }
+
       if (event.type === 'call_signal') {
         const active = callSessionRef.current;
         const pc = pcRef.current;
@@ -451,12 +889,16 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
             await flushPendingIce(pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
+            const sdpPayload = pc.localDescription
+              ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
+              : { type: answer.type, sdp: answer.sdp };
+
             transportRef.current?.send({
               type: 'call_signal',
               callId: active.callId,
               fromCode: me.code,
               toCode: active.peerCode,
-              signal: { kind: 'answer', sdp: answer },
+              signal: { kind: 'answer', sdp: sdpPayload },
             });
           } else if (event.signal.kind === 'answer') {
             await pc.setRemoteDescription(new RTCSessionDescription(event.signal.sdp));
@@ -480,6 +922,7 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
       dismissNotice,
       endCall,
       flushPendingIce,
+      pushReaction,
       showNotice,
       transportRef,
       updateSession,
@@ -518,6 +961,11 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     isMuted,
     isCameraOff,
     callNotice,
+    audioInputs,
+    videoInputs,
+    selectedAudioDeviceId,
+    selectedVideoDeviceId,
+    callReactions,
     dismissNotice,
     startCall,
     acceptIncomingCall,
@@ -525,6 +973,10 @@ export function useCallManager({ profile, transportRef }: UseCallManagerOptions)
     endCall,
     toggleMute,
     toggleCamera,
+    switchAudioDevice,
+    switchVideoDevice,
+    sendCallReaction,
     handleCallEvent,
+    handlePeerStatusChange,
   };
 }
