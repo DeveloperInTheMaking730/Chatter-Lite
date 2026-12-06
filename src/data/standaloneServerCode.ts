@@ -146,11 +146,22 @@ wss.on('connection', (ws) => {
 
     if (event.type === 'message') {
       const toCode = String(event.toCode || '').toUpperCase().trim();
+      const kind = event.kind === 'voice' ? 'voice' : 'text';
       const text = String(event.text || '').trim();
+      const audioDataUrl =
+        kind === 'voice' && typeof event.audioDataUrl === 'string' && event.audioDataUrl.startsWith('data:audio/')
+          ? event.audioDataUrl
+          : undefined;
+      const audioDurationSec =
+        kind === 'voice' && typeof event.audioDurationSec === 'number'
+          ? Math.max(0, Math.min(120, Math.round(event.audioDurationSec)))
+          : undefined;
       const id = String(event.id || '');
       const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
 
-      if (!CODE_REGEX.test(toCode) || !text || !id) return;
+      if (!CODE_REGEX.test(toCode) || !id) return;
+      if (kind === 'text' && !text) return;
+      if (kind === 'voice' && !audioDataUrl) return;
 
       subscribePresence(ws.userCode, toCode);
 
@@ -164,7 +175,10 @@ wss.on('connection', (ws) => {
           fromCode: ws.userCode,
           fromName: ws.userName || ws.userCode,
           toCode,
-          text,
+          kind,
+          text: text || 'Voice message',
+          audioDataUrl,
+          audioDurationSec,
           timestamp,
         });
       }

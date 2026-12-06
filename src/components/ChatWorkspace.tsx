@@ -6,11 +6,13 @@ import {
   Link2,
   LogOut,
   MessageSquarePlus,
+  Mic,
   Moon,
   RefreshCw,
   Search,
   Send,
   Sun,
+  Trash2,
   UserCheck,
   UserPlus,
   X,
@@ -27,6 +29,7 @@ import type {
   TransportMode,
   UserProfile,
 } from '../types/chat';
+import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
 interface ChatWorkspaceProps {
   profile: UserProfile;
@@ -43,6 +46,7 @@ interface ChatWorkspaceProps {
   onStartChatWithCode: (targetCode: string) => void;
   onRespondToConnection: (fromCode: string, accepted: boolean) => void;
   onSendMessage: (targetCode: string, text: string) => void;
+  onSendVoiceMessage: (targetCode: string, audioDataUrl: string, durationSec: number) => void;
   onTypingChange: (targetCode: string, isTyping: boolean) => void;
   onModeChange: (mode: TransportMode) => void;
   onWsUrlChange: (url: string) => void;
@@ -64,6 +68,7 @@ export function ChatWorkspace({
   onStartChatWithCode,
   onRespondToConnection,
   onSendMessage,
+  onSendVoiceMessage,
   onTypingChange,
   onLeaveSession,
 }: ChatWorkspaceProps) {
@@ -73,10 +78,19 @@ export function ChatWorkspace({
   const [draft, setDraft] = useState('');
   const [copiedMyCode, setCopiedMyCode] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [micError, setMicError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingStopTimerRef = useRef<number | null>(null);
   const isTypingSentRef = useRef(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+  const recordingStartRef = useRef<number>(0);
+  const discardRecordingRef = useRef(false);
 
   const sortedThreads = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -95,6 +109,21 @@ export function ChatWorkspace({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeThread?.messages.length, activeThread?.isTyping]);
 
+  const cleanupRecordingResources = () => {
+    if (recordingTimerRef.current !== null) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  };
+
   useEffect(() => {
     isTypingSentRef.current = false;
     if (typingStopTimerRef.current !== null) {
@@ -102,7 +131,24 @@ export function ChatWorkspace({
       typingStopTimerRef.current = null;
     }
     setDraft('');
+    setMicError(null);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      discardRecordingRef.current = true;
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupRecordingResources();
+    }
   }, [activeChatCode]);
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        discardRecordingRef.current = true;
+        mediaRecorderRef.current.stop();
+      }
+      cleanupRecordingResources();
+    };
+  }, []);
 
   const handleCopyMyCode = async () => {
     try {
@@ -179,6 +225,97 @@ export function ChatWorkspace({
     emitTyping(false);
     onSendMessage(activeThread.code, trimmed);
     setDraft('');
+  };
+
+  const startVoiceRecording = async () => {
+    if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setMicError('Voice recording is not supported in this browser.');
+      return;
+    }
+
+    setMicError(null);
+    discardRecordingRef.current = false;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
+      const recorder = supportedType
+        ? new MediaRecorder(stream, { mimeType: supportedType })
+        : new MediaRecorder(stream);
+
+      const targetCode = activeThread.code;
+      audioChunksRef.current = [];
+      recordingStartRef.current = Date.now();
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const shouldDiscard = discardRecordingRef.current;
+        const durationSec = Math.max(
+          1,
+          Math.round((Date.now() - recordingStartRef.current) / 1000)
+        );
+        const chunks = [...audioChunksRef.current];
+        const mime = recorder.mimeType || 'audio/webm';
+        cleanupRecordingResources();
+
+        if (shouldDiscard || chunks.length === 0) return;
+
+        const blob = new Blob(chunks, { type: mime });
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          if (typeof reader.result === 'string' && reader.result.startsWith('data:audio/')) {
+            onSendVoiceMessage(targetCode, reader.result, durationSec);
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+
+      recorder.start(250);
+      setIsRecording(true);
+      setRecordingSeconds(0);
+
+      recordingTimerRef.current = window.setInterval(() => {
+        const elapsed = Math.floor((Date.now() - recordingStartRef.current) / 1000);
+        setRecordingSeconds(elapsed);
+        if (elapsed >= 60 && mediaRecorderRef.current?.state === 'recording') {
+          mediaRecorderRef.current.stop();
+        }
+      }, 250);
+    } catch {
+      cleanupRecordingResources();
+      setMicError('Microphone access was denied or unavailable.');
+    }
+  };
+
+  const stopAndSendVoiceRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      discardRecordingRef.current = false;
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const cancelVoiceRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      discardRecordingRef.current = true;
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupRecordingResources();
+    }
   };
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -702,7 +839,15 @@ export function ChatWorkspace({
                                     : 'rounded-tl-sm border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100'
                                 }`}
                               >
-                                {msg.text}
+                                {msg.kind === 'voice' && msg.audioDataUrl ? (
+                                  <VoiceMessagePlayer
+                                    audioDataUrl={msg.audioDataUrl}
+                                    durationSec={msg.audioDurationSec}
+                                    isMine={isMine}
+                                  />
+                                ) : (
+                                  msg.text
+                                )}
                               </div>
                               {isMine && msg.status === 'offline' && (
                                 <span className="mt-1 px-1 text-[11px] text-amber-700 dark:text-amber-400">
@@ -737,37 +882,95 @@ export function ChatWorkspace({
                 )}
               </div>
 
-              {/* Enter-to-Send Composer */}
+              {/* Enter-to-Send Composer + Voice Recording */}
               <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3.5 dark:border-slate-800 dark:bg-slate-900 sm:px-6">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    submitCurrentMessage();
-                  }}
-                  className="mx-auto flex max-w-3xl items-end gap-3"
-                >
-                  <textarea
-                    rows={1}
-                    value={draft}
-                    disabled={!canMessageActiveThread}
-                    onChange={(e) => handleDraftChange(e.target.value)}
-                    onKeyDown={handleComposerKeyDown}
-                    placeholder={
-                      canMessageActiveThread
-                        ? 'Type a message (Enter to send, Shift+Enter for new line)...'
-                        : 'Waiting for connection acceptance...'
-                    }
-                    className="max-h-36 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!canMessageActiveThread || !draft.trim()}
-                    className="inline-flex h-[44px] items-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 whitespace-nowrap shrink-0"
+                {micError && (
+                  <div className="mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+                    <span>{micError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setMicError(null)}
+                      className="rounded p-0.5 hover:bg-red-100 dark:hover:bg-red-900/50"
+                      aria-label="Dismiss microphone error"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {isRecording ? (
+                  <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-2 dark:border-red-900/70 dark:bg-red-950/30">
+                    <div className="flex items-center gap-2.5 text-sm">
+                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" aria-hidden="true" />
+                      <span className="font-medium text-slate-900 dark:text-slate-100">
+                        Recording voice message
+                      </span>
+                      <span className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                        {Math.floor(recordingSeconds / 60)}:
+                        {(recordingSeconds % 60).toString().padStart(2, '0')}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={cancelVoiceRecording}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={stopAndSendVoiceRecording}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        Send Voice
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      submitCurrentMessage();
+                    }}
+                    className="mx-auto flex max-w-3xl items-end gap-2.5"
                   >
-                    <Send className="h-4 w-4" />
-                    <span>Send</span>
-                  </button>
-                </form>
+                    <textarea
+                      rows={1}
+                      value={draft}
+                      disabled={!canMessageActiveThread}
+                      onChange={(e) => handleDraftChange(e.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      placeholder={
+                        canMessageActiveThread
+                          ? 'Type a message (Enter to send, Shift+Enter for new line)...'
+                          : 'Waiting for connection acceptance...'
+                      }
+                      className="max-h-36 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={!canMessageActiveThread}
+                      onClick={startVoiceRecording}
+                      aria-label="Record voice message"
+                      title="Record voice message"
+                      className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shrink-0"
+                    >
+                      <Mic className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!canMessageActiveThread || !draft.trim()}
+                      className="inline-flex h-[44px] items-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 whitespace-nowrap shrink-0"
+                    >
+                      <Send className="h-4 w-4" />
+                      <span>Send</span>
+                    </button>
+                  </form>
+                )}
               </div>
             </>
           )}

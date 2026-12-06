@@ -248,7 +248,10 @@ export default function App() {
                 chatCode: peerCode,
                 senderCode: peerCode,
                 senderName: event.fromName || peerCode,
+                kind: event.kind ?? 'text',
                 text: event.text,
+                audioDataUrl: event.audioDataUrl,
+                audioDurationSec: event.audioDurationSec,
                 timestamp: event.timestamp,
               },
             ],
@@ -497,6 +500,7 @@ export default function App() {
               chatCode: targetCode,
               senderCode: profile.code,
               senderName: profile.name,
+              kind: 'text',
               text,
               timestamp,
               status: 'sending',
@@ -512,7 +516,70 @@ export default function App() {
       fromCode: profile.code,
       fromName: profile.name,
       toCode: targetCode,
+      kind: 'text',
       text,
+      timestamp,
+    });
+  };
+
+  const handleSendVoiceMessage = (
+    targetCode: string,
+    audioDataUrl: string,
+    durationSec: number
+  ) => {
+    if (!profile) return;
+    const id = createMessageId();
+    const timestamp = Date.now();
+    const mins = Math.floor(durationSec / 60);
+    const secs = Math.max(1, durationSec) % 60;
+    const summaryText = `Voice message (${mins}:${secs.toString().padStart(2, '0')})`;
+
+    setThreads((prev) => {
+      const existing = prev[targetCode] ?? {
+        code: targetCode,
+        name: targetCode,
+        online: false,
+        isTyping: false,
+        connectionStatus: 'accepted' as const,
+        unreadCount: 0,
+        lastActivity: timestamp,
+        messages: [],
+      };
+
+      return {
+        ...prev,
+        [targetCode]: {
+          ...existing,
+          lastActivity: timestamp,
+          messages: [
+            ...existing.messages,
+            {
+              id,
+              chatCode: targetCode,
+              senderCode: profile.code,
+              senderName: profile.name,
+              kind: 'voice',
+              text: summaryText,
+              audioDataUrl,
+              audioDurationSec: Math.max(1, durationSec),
+              timestamp,
+              status: 'sending',
+            },
+          ],
+        },
+      };
+    });
+
+    transportRef.current?.send({
+      type: 'message',
+      id,
+      fromCode: profile.code,
+      fromName: profile.name,
+      toCode: targetCode,
+      kind: 'voice',
+      text: summaryText,
+      audioDataUrl,
+      audioDurationSec: Math.max(1, durationSec),
       timestamp,
     });
   };
@@ -533,14 +600,9 @@ export default function App() {
       {!profile ? (
         <WelcomeScreen
           initialProfile={null}
-          mode={mode}
-          wsUrl={wsUrl}
           isDark={isDark}
           onToggleDark={handleToggleDark}
-          onModeChange={handleModeChange}
-          onWsUrlChange={handleWsUrlChange}
           onEnter={handleEnterWorkspace}
-          onOpenServerGuide={() => setIsServerGuideOpen(true)}
         />
       ) : (
         <ChatWorkspace
@@ -558,6 +620,7 @@ export default function App() {
           onStartChatWithCode={handleStartChatWithCode}
           onRespondToConnection={handleRespondToConnection}
           onSendMessage={handleSendMessage}
+          onSendVoiceMessage={handleSendVoiceMessage}
           onTypingChange={handleTypingChange}
           onModeChange={handleModeChange}
           onWsUrlChange={handleWsUrlChange}

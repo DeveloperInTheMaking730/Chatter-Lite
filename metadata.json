@@ -1,6 +1,6 @@
 {
   "name": "RelayChat",
   "description": "Private 1-on-1 real-time chat with instant 6-character Friend Codes.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

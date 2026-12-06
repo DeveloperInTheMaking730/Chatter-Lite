@@ -4,6 +4,8 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export type ThreadConnectionStatus = 'pending_outgoing' | 'accepted' | 'declined' | 'offline';
 
+export type MessageKind = 'text' | 'voice';
+
 export interface UserProfile {
   name: string;
   code: string;
@@ -20,7 +22,10 @@ export interface ChatMessage {
   chatCode: string;
   senderCode: string;
   senderName: string;
+  kind?: MessageKind;
   text: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
   timestamp: number;
   status?: 'sending' | 'sent' | 'offline';
 }
@@ -65,7 +70,10 @@ export type ServerOutboundEvent =
       fromCode: string;
       fromName: string;
       toCode: string;
+      kind?: MessageKind;
       text: string;
+      audioDataUrl?: string;
+      audioDurationSec?: number;
       timestamp: number;
     }
   | {
@@ -105,7 +113,10 @@ export type ClientInboundEvent =
       fromCode: string;
       fromName: string;
       toCode: string;
+      kind?: MessageKind;
       text: string;
+      audioDataUrl?: string;
+      audioDurationSec?: number;
       timestamp: number;
     }
   | {

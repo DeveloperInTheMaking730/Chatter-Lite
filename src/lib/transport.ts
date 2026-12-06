@@ -430,7 +430,10 @@ export class BroadcastDemoTransport implements ChatTransport {
           fromCode: payload.fromCode,
           fromName: payload.fromName,
           toCode: payload.toCode,
+          kind: payload.kind,
           text: payload.text,
+          audioDataUrl: payload.audioDataUrl,
+          audioDurationSec: payload.audioDurationSec,
           timestamp: payload.timestamp,
         });
       } else if (payload.type === 'typing' && payload.toCode === this.profile.code) {
