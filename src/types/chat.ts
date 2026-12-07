@@ -86,7 +86,9 @@ export interface ChatMessage {
   mediaProvider?: MediaProvider;
   reactions?: Record<string, string[]>;
   timestamp: number;
-  status?: 'sending' | 'sent' | 'offline';
+  status?: 'sending' | 'sent' | 'offline' | 'read';
+  readAt?: number;
+  readReceiptSent?: boolean;
   isAutoMessage?: boolean;
 }
 
@@ -166,6 +168,13 @@ export type ServerOutboundEvent =
       fromName: string;
       toCode: string;
       isTyping: boolean;
+    }
+  | {
+      type: 'read_receipt';
+      fromCode: string;
+      toCode: string;
+      messageIds: string[];
+      readAt: number;
     }
   | {
       type: 'call_invite';
@@ -261,6 +270,13 @@ export type ClientInboundEvent =
       fromName: string;
       toCode: string;
       isTyping: boolean;
+    }
+  | {
+      type: 'read_receipt';
+      fromCode: string;
+      toCode: string;
+      messageIds: string[];
+      readAt: number;
     }
   | {
       type: 'call_invite';

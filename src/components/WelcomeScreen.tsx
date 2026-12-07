@@ -16,6 +16,7 @@ import {
   Sun,
 } from 'lucide-react';
 import {
+  copyTextToClipboard,
   formatAccountCode,
   generateFriendCode,
   isValidAccountCode,
@@ -80,23 +81,17 @@ export function WelcomeScreen({
   };
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 1800);
-    } catch {
-      // Ignore clipboard failures
-    }
+    const copied = await copyTextToClipboard(code);
+    if (!copied) return;
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1800);
   };
 
   const handleCopyAccountCode = async (rawCode: string) => {
-    try {
-      await navigator.clipboard.writeText(rawCode);
-      setCopiedLoginCode(true);
-      window.setTimeout(() => setCopiedLoginCode(false), 2000);
-    } catch {
-      // Ignore clipboard failures
-    }
+    const copied = await copyTextToClipboard(rawCode);
+    if (!copied) return;
+    setCopiedLoginCode(true);
+    window.setTimeout(() => setCopiedLoginCode(false), 2000);
   };
 
   const handleCreateSubmit = async (e: FormEvent) => {

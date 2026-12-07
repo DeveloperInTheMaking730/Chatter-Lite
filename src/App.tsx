@@ -131,6 +131,9 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [autoMessageConfig, setAutoMessageConfig] =
     useState<AutoMessageConfig>(readStoredAutoMessage);
+  const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.visibilityState === 'visible' : true
+  );
 
   const transportRef = useRef<ChatTransport | null>(null);
   const authTokenRef = useRef<string | null>(null);
@@ -140,6 +143,7 @@ export default function App() {
   const typingClearTimersRef = useRef<Record<string, number>>({});
   const autoMessageConfigRef = useRef<AutoMessageConfig>(autoMessageConfig);
   const autoRepliedPeersRef = useRef<Set<string>>(new Set());
+  const sentReadReceiptIdsRef = useRef<Set<string>>(new Set());
 
   const {
     callSession,
@@ -230,6 +234,16 @@ export default function App() {
       window.removeEventListener('keydown', handleGlobalKeyDown);
     };
   }, [toggleFullscreen]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      setIsPageVisible(document.visibilityState === 'visible');
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     profileRef.current = profile;
@@ -441,7 +455,9 @@ export default function App() {
           return prev;
         }
 
-        const isViewing = activeChatCodeRef.current === peerCode;
+        const isViewing =
+          activeChatCodeRef.current === peerCode &&
+          (typeof document === 'undefined' || document.visibilityState === 'visible');
         return {
           ...prev,
           [peerCode]: {
@@ -534,8 +550,52 @@ export default function App() {
             ...thread,
             online: event.delivered,
             messages: thread.messages.map((m) =>
-              m.id === event.id ? { ...m, status: event.delivered ? 'sent' : 'offline' } : m
+              m.id === event.id && m.status !== 'read'
+                ? { ...m, status: event.delivered ? 'sent' : 'offline' }
+                : m
             ),
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'read_receipt') {
+      const peerCode = event.fromCode;
+      const currentProfile = profileRef.current;
+      if (!currentProfile || !Array.isArray(event.messageIds) || event.messageIds.length === 0) {
+        return;
+      }
+      const idSet = new Set(event.messageIds);
+      const readAt =
+        typeof event.readAt === 'number' && Number.isFinite(event.readAt)
+          ? event.readAt
+          : Date.now();
+      setThreads((prev) => {
+        const thread = prev[peerCode];
+        if (!thread) return prev;
+        let changed = false;
+        const nextMessages = thread.messages.map((m) => {
+          if (
+            m.senderCode === currentProfile.code &&
+            idSet.has(m.id) &&
+            (m.status !== 'read' || !m.readAt)
+          ) {
+            changed = true;
+            return {
+              ...m,
+              status: 'read' as const,
+              readAt: m.readAt ?? readAt,
+            };
+          }
+          return m;
+        });
+        if (!changed) return prev;
+        return {
+          ...prev,
+          [peerCode]: {
+            ...thread,
+            messages: nextMessages,
           },
         };
       });
@@ -659,6 +719,53 @@ export default function App() {
     };
   }, [profile, handleServerEvent]);
 
+  // Send read receipts once the recipient opens and views a specific chat thread
+  useEffect(() => {
+    if (!profile || !activeChatCode || connectionState !== 'connected' || !isPageVisible) {
+      return;
+    }
+    const thread = threads[activeChatCode];
+    if (!thread || thread.connectionStatus !== 'accepted') return;
+
+    const unreadIncomingIds = thread.messages
+      .filter(
+        (m) =>
+          m.senderCode === activeChatCode &&
+          !m.readReceiptSent &&
+          !sentReadReceiptIdsRef.current.has(m.id)
+      )
+      .map((m) => m.id);
+
+    if (unreadIncomingIds.length === 0) return;
+
+    unreadIncomingIds.forEach((id) => sentReadReceiptIdsRef.current.add(id));
+    const readAt = Date.now();
+
+    transportRef.current?.send({
+      type: 'read_receipt',
+      fromCode: profile.code,
+      toCode: activeChatCode,
+      messageIds: unreadIncomingIds,
+      readAt,
+    });
+
+    const idSet = new Set(unreadIncomingIds);
+    setThreads((prev) => {
+      const current = prev[activeChatCode];
+      if (!current) return prev;
+      return {
+        ...prev,
+        [activeChatCode]: {
+          ...current,
+          unreadCount: 0,
+          messages: current.messages.map((m) =>
+            idSet.has(m.id) ? { ...m, readReceiptSent: true } : m
+          ),
+        },
+      };
+    });
+  }, [profile, activeChatCode, connectionState, isPageVisible, threads]);
+
   const handleEnterWorkspace = (
     nextProfile: UserProfile,
     authSession?: { account: AuthenticatedAccount; token: string }
@@ -699,6 +806,7 @@ export default function App() {
     transportRef.current?.disconnect();
     transportRef.current = null;
     autoRepliedPeersRef.current.clear();
+    sentReadReceiptIdsRef.current.clear();
     const resetAuto: AutoMessageConfig = {
       enabled: false,
       text: autoMessageConfigRef.current.text || DEFAULT_AUTO_MESSAGE_TEXT,

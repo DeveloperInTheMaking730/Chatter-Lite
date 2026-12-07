@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Expand,
@@ -8,6 +8,7 @@ import {
   Minimize2,
   Phone,
   PhoneOff,
+  PictureInPicture2,
   Shrink,
   SlidersHorizontal,
   SmilePlus,
@@ -17,6 +18,19 @@ import {
 import type { CallReaction, CallSession, PerformanceMode } from '../types/chat';
 
 const CALL_REACTIONS = ['👍', '❤️', '😂', '👏', '🎉', '🔥', '😮', '🙌'];
+const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
+
+interface PiPVideoElement extends HTMLVideoElement {
+  autoPictureInPicture?: boolean;
+}
+
+function readInitialAutoMinimize(): boolean {
+  try {
+    return localStorage.getItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 interface CallOverlayProps {
   session: CallSession;
@@ -74,18 +88,36 @@ export function CallOverlay({
   onSendReaction,
 }: CallOverlayProps) {
   const [isMinimized, setIsMinimized] = useState(false);
+  const [isVideoSwapped, setIsVideoSwapped] = useState(false);
+  const [isImmersiveVideoFullscreen, setIsImmersiveVideoFullscreen] = useState(false);
+  const [autoMinimizeOnSwitch, setAutoMinimizeOnSwitch] = useState<boolean>(
+    readInitialAutoMinimize
+  );
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [isDeviceMenuOpen, setIsDeviceMenuOpen] = useState(false);
   const [isReactionTrayOpen, setIsReactionTrayOpen] = useState(false);
 
+  const callDialogRef = useRef<HTMLDivElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const blurMinimizeTimerRef = useRef<number | null>(null);
 
   const isFeather = perfMode === 'feather';
+  const isVideoCall = session.callType === 'video';
+  const isVideoFullscreen = isVideoCall && !isMinimized && (isImmersiveVideoFullscreen || isFullscreen);
+
+  const hasRemoteVideoTrack = Boolean(
+    remoteStream && remoteStream.getVideoTracks().some((t) => t.readyState === 'live')
+  );
+  const hasLocalVideoTrack = Boolean(
+    localStream && localStream.getVideoTracks().some((t) => t.readyState === 'live')
+  );
 
   useEffect(() => {
     setIsMinimized(false);
+    setIsVideoSwapped(false);
+    setIsImmersiveVideoFullscreen(false);
     setElapsedSeconds(0);
     setIsDeviceMenuOpen(false);
     setIsReactionTrayOpen(false);
@@ -94,11 +126,43 @@ export function CallOverlay({
   useEffect(() => {
     if (expandSignal > 0) {
       setIsMinimized(false);
+      if (isVideoCall && !document.fullscreenEnabled) {
+        setIsImmersiveVideoFullscreen((prev) => !prev);
+      }
     }
-  }, [expandSignal]);
+  }, [expandSignal, isVideoCall]);
 
   useEffect(() => {
-    if (!isDeviceMenuOpen && !isReactionTrayOpen) return;
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setIsImmersiveVideoFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (blurMinimizeTimerRef.current !== null) {
+        window.clearTimeout(blurMinimizeTimerRef.current);
+      }
+      if (document.pictureInPictureElement) {
+        document.exitPictureInPicture().catch(() => {});
+      }
+      if (
+        callDialogRef.current &&
+        document.fullscreenElement === callDialogRef.current
+      ) {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDeviceMenuOpen && !isReactionTrayOpen && !isImmersiveVideoFullscreen) return;
     const handlePointerDown = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
       if (isDeviceMenuOpen && !target?.closest('[data-call-devices-popover]')) {
@@ -110,8 +174,12 @@ export function CallOverlay({
     };
     const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
       if (ev.key === 'Escape') {
-        setIsDeviceMenuOpen(false);
-        setIsReactionTrayOpen(false);
+        if (isDeviceMenuOpen || isReactionTrayOpen) {
+          setIsDeviceMenuOpen(false);
+          setIsReactionTrayOpen(false);
+        } else if (isImmersiveVideoFullscreen) {
+          setIsImmersiveVideoFullscreen(false);
+        }
       }
     };
     window.addEventListener('mousedown', handlePointerDown);
@@ -120,7 +188,7 @@ export function CallOverlay({
       window.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isDeviceMenuOpen, isReactionTrayOpen]);
+  }, [isDeviceMenuOpen, isReactionTrayOpen, isImmersiveVideoFullscreen]);
 
   useEffect(() => {
     if (session.status !== 'connected' || !session.startedAt) {
@@ -150,7 +218,7 @@ export function CallOverlay({
         remoteVideoRef.current.play().catch(() => {});
       }
     }
-  }, [remoteStream, isMinimized, session.callType, session.status]);
+  }, [remoteStream, isMinimized, isVideoSwapped, session.callType, session.status]);
 
   useEffect(() => {
     if (localVideoRef.current) {
@@ -159,7 +227,172 @@ export function CallOverlay({
         localVideoRef.current.play().catch(() => {});
       }
     }
-  }, [localStream, isMinimized, session.callType, session.status]);
+  }, [localStream, isMinimized, isVideoSwapped, session.callType, session.status]);
+
+  const handleToggleAutoMinimize = useCallback(() => {
+    setAutoMinimizeOnSwitch((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      if (!next && document.pictureInPictureElement) {
+        document.exitPictureInPicture().catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleVideoFullscreen = useCallback(async () => {
+    const currentlyFullscreen =
+      isImmersiveVideoFullscreen || Boolean(document.fullscreenElement);
+
+    if (currentlyFullscreen) {
+      setIsImmersiveVideoFullscreen(false);
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // Ignore exit errors
+        }
+      }
+      return;
+    }
+
+    setIsMinimized(false);
+    setIsImmersiveVideoFullscreen(true);
+    const target = callDialogRef.current ?? document.documentElement;
+    if (target.requestFullscreen) {
+      try {
+        await target.requestFullscreen();
+      } catch {
+        // Fallback immersive edge-to-edge fullscreen remains active inside viewport
+      }
+    }
+  }, [isImmersiveVideoFullscreen]);
+
+  const handleExpandFromMini = useCallback(() => {
+    setIsMinimized(false);
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+  }, []);
+
+  // Opt-in background mini-window & Picture-in-Picture when switching applications (Video Calls ONLY)
+  useEffect(() => {
+    const remoteEl = remoteVideoRef.current as PiPVideoElement | null;
+    const localEl = localVideoRef.current as PiPVideoElement | null;
+
+    if (!isVideoCall || session.status === 'incoming' || !autoMinimizeOnSwitch) {
+      if (remoteEl) remoteEl.autoPictureInPicture = false;
+      if (localEl) localEl.autoPictureInPicture = false;
+      return;
+    }
+
+    const activePiPTarget: PiPVideoElement | null = hasRemoteVideoTrack
+      ? remoteEl
+      : hasLocalVideoTrack
+      ? localEl
+      : null;
+
+    if (remoteEl) remoteEl.autoPictureInPicture = activePiPTarget === remoteEl;
+    if (localEl) localEl.autoPictureInPicture = activePiPTarget === localEl;
+
+    const triggerBackgroundMini = async () => {
+      setIsImmersiveVideoFullscreen(false);
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+      setIsMinimized(true);
+
+      const videoTarget = hasRemoteVideoTrack
+        ? (remoteVideoRef.current as PiPVideoElement | null)
+        : hasLocalVideoTrack
+        ? (localVideoRef.current as PiPVideoElement | null)
+        : null;
+
+      if (
+        videoTarget &&
+        document.pictureInPictureEnabled &&
+        !document.pictureInPictureElement &&
+        typeof videoTarget.requestPictureInPicture === 'function' &&
+        videoTarget.readyState >= 1
+      ) {
+        try {
+          await videoTarget.requestPictureInPicture();
+        } catch {
+          // Browser may require gesture or use autoPictureInPicture; corner mini-window stays active
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void triggerBackgroundMini();
+      }
+    };
+
+    const handleWindowBlur = () => {
+      if (blurMinimizeTimerRef.current !== null) {
+        window.clearTimeout(blurMinimizeTimerRef.current);
+      }
+      blurMinimizeTimerRef.current = window.setTimeout(() => {
+        blurMinimizeTimerRef.current = null;
+        if (!document.hasFocus()) {
+          void triggerBackgroundMini();
+        }
+      }, 120);
+    };
+
+    const handleWindowFocus = () => {
+      if (blurMinimizeTimerRef.current !== null) {
+        window.clearTimeout(blurMinimizeTimerRef.current);
+        blurMinimizeTimerRef.current = null;
+      }
+    };
+
+    const mediaSession =
+      typeof navigator !== 'undefined' && 'mediaSession' in navigator
+        ? (navigator.mediaSession as MediaSession & {
+            setActionHandler?: (
+              action: MediaSessionAction | 'enterpictureinpicture',
+              handler: (() => void) | null
+            ) => void;
+          })
+        : null;
+
+    if (mediaSession?.setActionHandler) {
+      try {
+        mediaSession.setActionHandler('enterpictureinpicture', () => {
+          void triggerBackgroundMini();
+        });
+      } catch {
+        // Unsupported MediaSession action in this browser
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
+
+    return () => {
+      if (blurMinimizeTimerRef.current !== null) {
+        window.clearTimeout(blurMinimizeTimerRef.current);
+        blurMinimizeTimerRef.current = null;
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleWindowFocus);
+      if (mediaSession?.setActionHandler) {
+        try {
+          mediaSession.setActionHandler('enterpictureinpicture', null);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    };
+  }, [autoMinimizeOnSwitch, hasLocalVideoTrack, hasRemoteVideoTrack, isVideoCall, session.status]);
 
   // Incoming Call Top Notification Banner
   if (session.status === 'incoming') {
@@ -216,13 +449,6 @@ export function CallOverlay({
     );
   }
 
-  const isVideoCall = session.callType === 'video';
-  const hasRemoteVideoTrack = Boolean(
-    remoteStream && remoteStream.getVideoTracks().some((t) => t.readyState === 'live')
-  );
-  const hasLocalVideoTrack = Boolean(
-    localStream && localStream.getVideoTracks().some((t) => t.readyState === 'live')
-  );
   const statusLabel =
     session.status === 'outgoing'
       ? 'Calling...'
@@ -231,95 +457,48 @@ export function CallOverlay({
       : formatDuration(elapsedSeconds);
   const initials = session.peerName.slice(0, 2).toUpperCase();
 
+  const toggleVideoSwap = () => {
+    setIsVideoSwapped((prev) => !prev);
+  };
+
   return (
     <>
       <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only pointer-events-none" />
 
-      {isMinimized ? (
-        <div
-          role="region"
-          aria-label="Active call bar"
-          className="fixed bottom-5 right-5 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
-        >
-          {isVideoCall && (
-            <div className="relative aspect-video w-full bg-slate-950">
-              <video
-                ref={remoteVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className="h-full w-full object-cover"
-              />
-              {!hasRemoteVideoTrack && (
-                <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-400">
-                  {statusLabel}
-                </div>
-              )}
-            </div>
-          )}
+      <div
+        ref={callDialogRef}
+        role={isMinimized ? 'region' : 'dialog'}
+        aria-modal={isMinimized ? undefined : true}
+        aria-label={
+          isMinimized
+            ? 'Active call bar'
+            : `${isVideoCall ? 'Video' : 'Voice'} call with ${session.peerName}`
+        }
+        className={
+          isMinimized
+            ? 'fixed bottom-5 right-5 z-50 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-80'
+            : `fixed inset-0 z-50 flex flex-col overflow-hidden bg-slate-950 text-white ${
+                isFeather ? '' : 'animate-overlay-enter'
+              }`
+        }
+      >
+        {/* Ambient radial glow only in Smooth/Standard non-fullscreen mode */}
+        {!isMinimized && !isFeather && !isVideoFullscreen && (
+          <div
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_30%,rgba(37,99,235,0.2),transparent_60%)]"
+            aria-hidden="true"
+          />
+        )}
 
-          <div className="flex items-center justify-between gap-3 px-3.5 py-3">
-            <div className="min-w-0">
-              <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                {session.peerName}
-              </p>
-              <p className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
-                {isVideoCall ? 'Video' : 'Voice'} · {statusLabel}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onToggleMute}
-                aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
-                  isMuted
-                    ? 'border-red-300 bg-red-50 text-red-600 dark:border-red-800 dark:bg-red-950/60 dark:text-red-400'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                {isMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsMinimized(false)}
-                aria-label="Expand call view"
-                title="Expand call view (F11 for fullscreen)"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={onEndCall}
-                aria-label="End call"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-red-600 text-white transition-colors hover:bg-red-700"
-              >
-                <PhoneOff className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${isVideoCall ? 'Video' : 'Voice'} call with ${session.peerName}`}
-          className={`fixed inset-0 z-50 flex flex-col overflow-hidden bg-slate-950 text-white ${
-            isFeather ? '' : 'animate-overlay-enter'
-          }`}
-        >
-          {/* Ambient radial glow only in Smooth/Standard mode */}
-          {!isFeather && (
-            <div
-              className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_30%,rgba(37,99,235,0.2),transparent_60%)]"
-              aria-hidden="true"
-            />
-          )}
-
-          {/* Top Call HUD */}
-          <header className="relative z-10 flex shrink-0 items-center justify-between gap-4 px-5 py-4 sm:px-8">
+        {/* Top Call HUD */}
+        {!isMinimized && (
+          <header
+            className={
+              isVideoFullscreen
+                ? 'absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-4 bg-gradient-to-b from-black/80 via-black/40 to-transparent px-5 pb-6 pt-4 sm:px-8'
+                : 'relative z-10 flex shrink-0 items-center justify-between gap-4 px-5 py-4 sm:px-8'
+            }
+          >
             <div className="flex min-w-0 items-center gap-3.5">
               <div
                 className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/15 text-xs font-semibold tracking-wide text-white ${
@@ -354,24 +533,60 @@ export function CallOverlay({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {isVideoCall && (
+                <button
+                  type="button"
+                  onClick={handleToggleAutoMinimize}
+                  aria-pressed={autoMinimizeOnSwitch}
+                  aria-label={
+                    autoMinimizeOnSwitch
+                      ? 'Disable auto-minimize when switching apps'
+                      : 'Minimize video automatically when switching apps'
+                  }
+                  title="Minimize video to a small corner window when switching to another application"
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                    autoMinimizeOnSwitch
+                      ? 'border-blue-400/70 bg-blue-500/25 text-white hover:bg-blue-500/35'
+                      : isFeather
+                      ? 'border-white/15 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                      : 'border-white/15 bg-white/10 text-slate-200 backdrop-blur-md hover:bg-white/20'
+                  }`}
+                >
+                  <PictureInPicture2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden md:inline">
+                    Mini on Switch{autoMinimizeOnSwitch ? ' · On' : ''}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={onToggleFullscreen}
-                aria-label={isFullscreen ? 'Exit fullscreen (F11)' : 'Enter fullscreen (F11)'}
-                title={isFullscreen ? 'Exit fullscreen (F11)' : 'Enter fullscreen (F11)'}
+                onClick={isVideoCall ? () => void handleToggleVideoFullscreen() : onToggleFullscreen}
+                aria-label={
+                  (isVideoCall ? isVideoFullscreen : isFullscreen)
+                    ? 'Exit fullscreen (F11)'
+                    : 'Enter fullscreen (F11)'
+                }
+                title={
+                  (isVideoCall ? isVideoFullscreen : isFullscreen)
+                    ? 'Exit fullscreen (F11)'
+                    : 'Enter fullscreen (F11)'
+                }
                 className={`inline-flex items-center gap-1.5 rounded-xl border border-white/15 px-3 py-2 text-xs font-medium text-white transition-colors whitespace-nowrap ${
                   isFeather
                     ? 'bg-slate-900 hover:bg-slate-800'
                     : 'bg-white/10 backdrop-blur-md hover:bg-white/20'
                 }`}
               >
-                {isFullscreen ? (
+                {(isVideoCall ? isVideoFullscreen : isFullscreen) ? (
                   <Shrink className="h-3.5 w-3.5" />
                 ) : (
                   <Expand className="h-3.5 w-3.5" />
                 )}
                 <span className="hidden sm:inline">
-                  {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  {(isVideoCall ? isVideoFullscreen : isFullscreen)
+                    ? 'Exit Fullscreen'
+                    : 'Fullscreen'}
                 </span>
                 <kbd className="hidden rounded border border-white/20 bg-black/30 px-1 py-0.5 font-mono text-[10px] text-slate-300 md:inline">
                   F11
@@ -380,24 +595,82 @@ export function CallOverlay({
 
               <button
                 type="button"
-                onClick={() => setIsMinimized(true)}
+                onClick={() => {
+                  setIsImmersiveVideoFullscreen(false);
+                  if (document.fullscreenElement) {
+                    document.exitFullscreen().catch(() => {});
+                  }
+                  setIsMinimized(true);
+                }}
                 className={`inline-flex items-center gap-2 rounded-xl border border-white/15 px-3.5 py-2 text-xs font-medium text-white transition-colors whitespace-nowrap ${
                   isFeather
                     ? 'bg-slate-900 hover:bg-slate-800'
                     : 'bg-white/10 backdrop-blur-md hover:bg-white/20'
                 }`}
-                title="Minimize call to continue chatting"
+                title="Minimize call to a small window"
               >
                 <Minimize2 className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Minimize</span>
               </button>
             </div>
           </header>
+        )}
 
-          {/* Main Stage */}
-          <main className="relative z-10 flex min-h-0 flex-1 items-center justify-center px-4 pb-2 pt-1 sm:px-8">
-            {isVideoCall ? (
-              <div className="relative h-full w-full max-w-6xl overflow-hidden rounded-3xl border border-white/10 bg-slate-900 shadow-2xl">
+        {/* Main Stage (video stage stays mounted across minimize/swap so streams & PiP stay active) */}
+        <main
+          className={
+            isMinimized
+              ? isVideoCall
+                ? 'relative aspect-video w-full overflow-hidden bg-slate-950'
+                : 'hidden'
+              : isVideoFullscreen
+              ? 'relative z-10 flex min-h-0 flex-1 items-stretch justify-center overflow-hidden p-0'
+              : 'relative z-10 flex min-h-0 flex-1 items-center justify-center px-4 pb-2 pt-1 sm:px-8'
+          }
+        >
+          {isVideoCall ? (
+            <div
+              className={
+                isMinimized || isVideoFullscreen
+                  ? 'relative h-full w-full overflow-hidden bg-slate-950'
+                  : 'relative h-full w-full max-w-6xl overflow-hidden rounded-3xl border border-white/10 bg-slate-900 shadow-2xl'
+              }
+            >
+              {/* Remote Person's Video Tile */}
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleVideoSwap();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toggleVideoSwap();
+                  }
+                }}
+                aria-label={
+                  isVideoSwapped
+                    ? `Switch ${session.peerName}'s video back to main view`
+                    : `Replace ${session.peerName}'s video with your video`
+                }
+                title={
+                  isVideoSwapped
+                    ? `Click to bring ${session.peerName}'s video back to main view`
+                    : 'Click to replace with your video'
+                }
+                className={
+                  isVideoSwapped
+                    ? isMinimized
+                      ? 'group absolute bottom-2 right-2 z-20 aspect-video w-20 cursor-pointer overflow-hidden rounded-lg border border-white/25 bg-slate-950 shadow-xl hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400'
+                      : `group absolute right-4 z-20 aspect-video w-36 cursor-pointer overflow-hidden rounded-2xl border border-white/25 bg-slate-950 shadow-2xl hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400 sm:right-5 sm:w-52 ${
+                          isVideoFullscreen ? 'bottom-24 sm:bottom-24' : 'bottom-4 sm:bottom-5'
+                        } ${isFeather ? '' : 'transition-transform hover:scale-[1.02]'}`
+                    : 'group absolute inset-0 z-0 cursor-pointer overflow-hidden bg-slate-950 focus-visible:outline-2 focus-visible:outline-blue-400'
+                }
+              >
                 <video
                   ref={remoteVideoRef}
                   autoPlay
@@ -407,9 +680,15 @@ export function CallOverlay({
                 />
 
                 {!hasRemoteVideoTrack && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/85 px-6 text-center">
-                    <div className="relative flex h-24 w-24 items-center justify-center rounded-3xl border border-white/15 bg-white/5 text-2xl font-bold text-white">
-                      {session.status !== 'connected' && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/85 px-3 text-center">
+                    <div
+                      className={`relative flex items-center justify-center border border-white/15 bg-white/5 font-bold text-white ${
+                        isVideoSwapped || isMinimized
+                          ? 'h-9 w-9 rounded-xl text-xs'
+                          : 'h-24 w-24 rounded-3xl text-2xl'
+                      }`}
+                    >
+                      {!isVideoSwapped && !isMinimized && session.status !== 'connected' && (
                         <span
                           className={`absolute -inset-3 rounded-3xl border border-blue-500/35 ${
                             isFeather ? '' : 'animate-ping'
@@ -419,117 +698,237 @@ export function CallOverlay({
                       )}
                       {initials}
                     </div>
-                    <p className="mt-5 text-lg font-semibold text-white">{session.peerName}</p>
-                    <p className="mt-1.5 font-mono text-xs text-slate-400 tabular-nums">
-                      {session.status === 'connected'
-                        ? 'Peer camera is off or audio-only'
-                        : statusLabel}
-                    </p>
+                    {!isVideoSwapped && !isMinimized && (
+                      <>
+                        <p className="mt-5 text-lg font-semibold text-white">{session.peerName}</p>
+                        <p className="mt-1.5 font-mono text-xs text-slate-400 tabular-nums">
+                          {session.status === 'connected'
+                            ? 'Peer camera is off or audio-only'
+                            : statusLabel}
+                        </p>
+                      </>
+                    )}
                   </div>
                 )}
 
-                {/* Corner Picture-in-Picture Local Video Preview */}
-                <div className="absolute bottom-4 right-4 aspect-video w-36 overflow-hidden rounded-2xl border border-white/20 bg-slate-950 shadow-2xl sm:bottom-5 sm:right-5 sm:w-52">
-                  <video
-                    ref={localVideoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className={`h-full w-full -scale-x-100 object-cover ${
-                      isCameraOff || !hasLocalVideoTrack ? 'opacity-0' : 'opacity-100'
-                    }`}
-                  />
-                  {(isCameraOff || !hasLocalVideoTrack) && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-slate-900 text-slate-400">
-                      <VideoOff className="h-4 w-4" />
-                      <span className="text-[11px] font-medium">Camera off</span>
-                    </div>
-                  )}
-                  <span className="absolute bottom-2 left-2.5 text-[11px] font-medium text-white/80 drop-shadow">
-                    You
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center px-6 text-center">
-                <div className="relative flex items-center justify-center">
-                  {session.status === 'outgoing' && (
-                    <span
-                      className={`absolute -inset-5 rounded-full border border-emerald-400/35 ${
-                        isFeather ? '' : 'animate-ping'
-                      }`}
-                      aria-hidden="true"
-                    />
-                  )}
-                  {session.status === 'connected' && (
-                    <span
-                      className="absolute -inset-4 rounded-full border border-emerald-400/25 bg-emerald-500/5"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div
-                    className={`relative flex h-32 w-32 items-center justify-center rounded-full border border-white/15 text-3xl font-bold tracking-tight text-white shadow-2xl ${
-                      isFeather ? 'bg-slate-900' : 'bg-white/10 backdrop-blur-md'
+                {(!isMinimized || isVideoSwapped) && (
+                  <span
+                    className={`pointer-events-none absolute font-medium text-white/85 drop-shadow ${
+                      isVideoSwapped
+                        ? 'bottom-1.5 left-2 text-[10px]'
+                        : isVideoFullscreen
+                        ? 'bottom-24 left-6 text-xs'
+                        : 'bottom-4 left-4 text-xs'
                     }`}
                   >
-                    {initials}
-                  </div>
-                </div>
-
-                <h3 className="mt-7 text-2xl font-bold tracking-tight text-white">
-                  {session.peerName}
-                </h3>
-                <p className="mt-1 font-mono text-xs tracking-wider text-slate-400">
-                  {session.peerCode}
-                </p>
-                <p className="mt-4 font-mono text-base font-medium text-emerald-400 tabular-nums">
-                  {statusLabel}
-                </p>
+                    {session.peerName}
+                  </span>
+                )}
               </div>
-            )}
 
-            {/* Live In-Call Reactions Overlay */}
-            {callReactions.length > 0 && (
+              {/* Local Self Video Tile */}
               <div
-                aria-live="polite"
-                className="pointer-events-none absolute inset-0 overflow-hidden"
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleVideoSwap();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toggleVideoSwap();
+                  }
+                }}
+                aria-label={
+                  isVideoSwapped
+                    ? `Click to switch back to ${session.peerName}'s video`
+                    : 'Click to view your video in the main frame'
+                }
+                title={
+                  isVideoSwapped
+                    ? `Click to switch back to ${session.peerName}'s video`
+                    : 'Click to expand your video to main view'
+                }
+                className={
+                  isVideoSwapped
+                    ? 'group absolute inset-0 z-0 cursor-pointer overflow-hidden bg-slate-950 focus-visible:outline-2 focus-visible:outline-blue-400'
+                    : isMinimized
+                    ? 'group absolute bottom-2 right-2 z-20 aspect-video w-20 cursor-pointer overflow-hidden rounded-lg border border-white/25 bg-slate-950 shadow-xl hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400'
+                    : `group absolute right-4 z-20 aspect-video w-36 cursor-pointer overflow-hidden rounded-2xl border border-white/25 bg-slate-950 shadow-2xl hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400 sm:right-5 sm:w-52 ${
+                        isVideoFullscreen ? 'bottom-24 sm:bottom-24' : 'bottom-4 sm:bottom-5'
+                      } ${isFeather ? '' : 'transition-transform hover:scale-[1.02]'}`
+                }
               >
-                {isFeather ? (
-                  <div className="absolute bottom-4 left-4 flex flex-wrap gap-2">
-                    {callReactions.map((reaction) => (
-                      <div
-                        key={reaction.id}
-                        className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-900 px-3 py-1.5 text-sm text-white"
-                      >
-                        <span className="text-lg leading-none">{reaction.emoji}</span>
-                        <span className="text-xs font-medium text-slate-200">
-                          {reaction.senderName}
-                        </span>
-                      </div>
-                    ))}
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`h-full w-full -scale-x-100 object-cover ${
+                    isCameraOff || !hasLocalVideoTrack ? 'opacity-0' : 'opacity-100'
+                  }`}
+                />
+                {(isCameraOff || !hasLocalVideoTrack) && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-slate-900 text-slate-400">
+                    <VideoOff className={isVideoSwapped ? 'h-8 w-8' : 'h-4 w-4'} />
+                    {(!isMinimized || isVideoSwapped) && (
+                      <span className={isVideoSwapped ? 'text-sm font-medium' : 'text-[11px] font-medium'}>
+                        Camera off
+                      </span>
+                    )}
                   </div>
-                ) : (
-                  callReactions.map((reaction) => (
+                )}
+                {(!isMinimized || !isVideoSwapped) && (
+                  <span
+                    className={`pointer-events-none absolute font-medium text-white/85 drop-shadow ${
+                      isVideoSwapped
+                        ? isVideoFullscreen
+                          ? 'bottom-24 left-6 text-xs'
+                          : 'bottom-4 left-4 text-xs'
+                        : 'bottom-1.5 left-2 text-[10px] sm:bottom-2 sm:left-2.5 sm:text-[11px]'
+                    }`}
+                  >
+                    You
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center px-6 text-center">
+              <div className="relative flex items-center justify-center">
+                {session.status === 'outgoing' && (
+                  <span
+                    className={`absolute -inset-5 rounded-full border border-emerald-400/35 ${
+                      isFeather ? '' : 'animate-ping'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+                {session.status === 'connected' && (
+                  <span
+                    className="absolute -inset-4 rounded-full border border-emerald-400/25 bg-emerald-500/5"
+                    aria-hidden="true"
+                  />
+                )}
+                <div
+                  className={`relative flex h-32 w-32 items-center justify-center rounded-full border border-white/15 text-3xl font-bold tracking-tight text-white shadow-2xl ${
+                    isFeather ? 'bg-slate-900' : 'bg-white/10 backdrop-blur-md'
+                  }`}
+                >
+                  {initials}
+                </div>
+              </div>
+
+              <h3 className="mt-7 text-2xl font-bold tracking-tight text-white">
+                {session.peerName}
+              </h3>
+              <p className="mt-1 font-mono text-xs tracking-wider text-slate-400">
+                {session.peerCode}
+              </p>
+              <p className="mt-4 font-mono text-base font-medium text-emerald-400 tabular-nums">
+                {statusLabel}
+              </p>
+            </div>
+          )}
+
+          {/* Live In-Call Reactions Overlay */}
+          {!isMinimized && callReactions.length > 0 && (
+            <div
+              aria-live="polite"
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+            >
+              {isFeather ? (
+                <div
+                  className={`absolute left-4 flex flex-wrap gap-2 ${
+                    isVideoFullscreen ? 'bottom-24' : 'bottom-4'
+                  }`}
+                >
+                  {callReactions.map((reaction) => (
                     <div
                       key={reaction.id}
-                      style={{ left: `${18 + reaction.lane * 15}%` }}
-                      className="animate-call-reaction absolute bottom-8 flex flex-col items-center gap-1"
+                      className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-900 px-3 py-1.5 text-sm text-white"
                     >
-                      <span className="text-4xl drop-shadow-lg">{reaction.emoji}</span>
-                      <span className="rounded-lg bg-slate-950/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
+                      <span className="text-lg leading-none">{reaction.emoji}</span>
+                      <span className="text-xs font-medium text-slate-200">
                         {reaction.senderName}
                       </span>
                     </div>
-                  ))
-                )}
-              </div>
-            )}
-          </main>
+                  ))}
+                </div>
+              ) : (
+                callReactions.map((reaction) => (
+                  <div
+                    key={reaction.id}
+                    style={{ left: `${18 + reaction.lane * 15}%` }}
+                    className="animate-call-reaction absolute bottom-8 flex flex-col items-center gap-1"
+                  >
+                    <span className="text-4xl drop-shadow-lg">{reaction.emoji}</span>
+                    <span className="rounded-lg bg-slate-950/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
+                      {reaction.senderName}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </main>
 
-          {/* Bottom Controls Dock */}
-          <footer className="relative z-20 flex shrink-0 justify-center px-4 pb-6 pt-3">
+        {/* Minimized Call Bar OR Bottom Controls Dock */}
+        {isMinimized ? (
+          <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                {session.peerName}
+              </p>
+              <p className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
+                {isVideoCall ? 'Video' : 'Voice'} · {statusLabel}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onToggleMute}
+                aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
+                  isMuted
+                    ? 'border-red-300 bg-red-50 text-red-600 dark:border-red-800 dark:bg-red-950/60 dark:text-red-400'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {isMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleExpandFromMini}
+                aria-label="Expand call view"
+                title="Expand call view"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onEndCall}
+                aria-label="End call"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-red-600 text-white transition-colors hover:bg-red-700"
+              >
+                <PhoneOff className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <footer
+            className={
+              isVideoFullscreen
+                ? 'pointer-events-none absolute inset-x-0 bottom-0 z-30 flex justify-center bg-gradient-to-t from-black/80 via-black/40 to-transparent px-4 pb-6 pt-10'
+                : 'relative z-20 flex shrink-0 justify-center px-4 pb-6 pt-3'
+            }
+          >
             <div
-              className={`relative flex flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-white/15 px-3.5 py-2.5 shadow-2xl sm:gap-3 sm:px-4 sm:py-3 ${
+              className={`pointer-events-auto relative flex flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-white/15 px-3.5 py-2.5 shadow-2xl sm:gap-3 sm:px-4 sm:py-3 ${
                 isFeather ? 'bg-slate-900' : 'bg-slate-900/80 backdrop-blur-xl'
               }`}
             >
@@ -738,8 +1137,8 @@ export function CallOverlay({
               </button>
             </div>
           </footer>
-        </div>
-      )}
+        )}
+      </div>
     </>
   );
 }

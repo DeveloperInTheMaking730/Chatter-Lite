@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  copyTextToClipboard,
   formatAccountCode,
   isValidFriendCode,
   normalizeFriendCode,
@@ -187,8 +188,12 @@ export function ChatWorkspace({
   const [copiedMediaMessageId, setCopiedMediaMessageId] = useState<string | null>(null);
   const [autoDraftText, setAutoDraftText] = useState(autoMessageConfig.text);
   const [autoSavedNotice, setAutoSavedNotice] = useState(false);
+  const [mobileShowChats, setMobileShowChats] = useState(false);
+  const [isRetryingConnect, setIsRetryingConnect] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const friendCodeInputRef = useRef<HTMLInputElement | null>(null);
   const prevActiveChatRef = useRef<string | null>(activeChatCode);
   const typingStopTimerRef = useRef<number | null>(null);
   const isTypingSentRef = useRef(false);
@@ -203,6 +208,7 @@ export function ChatWorkspace({
   const copiedUrlTimerRef = useRef<number | null>(null);
   const copiedMediaTimerRef = useRef<number | null>(null);
   const autoSavedTimerRef = useRef<number | null>(null);
+  const retryConnectTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setAutoDraftText(autoMessageConfig.text);
@@ -283,6 +289,12 @@ export function ChatWorkspace({
     setMicError(null);
     setIsGifPickerOpen(false);
     setOpenReactionMessageId(null);
+    setIsRetryingConnect(false);
+    setRetryFeedback(null);
+    if (retryConnectTimerRef.current !== null) {
+      window.clearTimeout(retryConnectTimerRef.current);
+      retryConnectTimerRef.current = null;
+    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       discardRecordingRef.current = true;
       mediaRecorderRef.current.stop();
@@ -299,6 +311,7 @@ export function ChatWorkspace({
       if (copiedUrlTimerRef.current !== null) window.clearTimeout(copiedUrlTimerRef.current);
       if (copiedMediaTimerRef.current !== null) window.clearTimeout(copiedMediaTimerRef.current);
       if (autoSavedTimerRef.current !== null) window.clearTimeout(autoSavedTimerRef.current);
+      if (retryConnectTimerRef.current !== null) window.clearTimeout(retryConnectTimerRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         discardRecordingRef.current = true;
         mediaRecorderRef.current.stop();
@@ -308,29 +321,32 @@ export function ChatWorkspace({
   }, []);
 
   const handleCopyMyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(profile.code);
-      setCopiedMyCode(true);
-      if (copiedMyCodeTimerRef.current !== null) {
-        window.clearTimeout(copiedMyCodeTimerRef.current);
-      }
-      copiedMyCodeTimerRef.current = window.setTimeout(() => setCopiedMyCode(false), 1800);
-    } catch {
-      // Ignore clipboard failures
+    const copied = await copyTextToClipboard(profile.code);
+    if (!copied) return;
+    setCopiedMyCode(true);
+    if (copiedMyCodeTimerRef.current !== null) {
+      window.clearTimeout(copiedMyCodeTimerRef.current);
     }
+    copiedMyCodeTimerRef.current = window.setTimeout(() => setCopiedMyCode(false), 1800);
   };
 
   const handleCopyPreviewUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopiedUrl(true);
-      if (copiedUrlTimerRef.current !== null) {
-        window.clearTimeout(copiedUrlTimerRef.current);
-      }
-      copiedUrlTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1800);
-    } catch {
-      // Ignore clipboard failures
+    const copied = await copyTextToClipboard(window.location.href);
+    if (!copied) return;
+    setCopiedUrl(true);
+    if (copiedUrlTimerRef.current !== null) {
+      window.clearTimeout(copiedUrlTimerRef.current);
     }
+    copiedUrlTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1800);
+  };
+
+  const handleOpenNewChat = () => {
+    setMobileShowChats(false);
+    setConnectError(null);
+    onSelectChat(null);
+    window.requestAnimationFrame(() => {
+      friendCodeInputRef.current?.focus();
+    });
   };
 
   const handleConnectSubmit = (e: FormEvent) => {
@@ -339,16 +355,35 @@ export function ChatWorkspace({
 
     if (!isValidFriendCode(cleaned)) {
       setConnectError('Enter a valid 6-character Friend Code (letters and numbers).');
+      friendCodeInputRef.current?.focus();
       return;
     }
     if (cleaned === profile.code) {
       setConnectError('You entered your own Friend Code. Open another tab or ask a friend for theirs.');
+      friendCodeInputRef.current?.focus();
       return;
     }
 
     setConnectError(null);
     setFriendCodeInput('');
+    setMobileShowChats(false);
     onStartChatWithCode(cleaned);
+  };
+
+  const handleRetryConnectionRequest = (targetCode: string) => {
+    setIsRetryingConnect(true);
+    setRetryFeedback(null);
+    onStartChatWithCode(targetCode);
+    if (retryConnectTimerRef.current !== null) {
+      window.clearTimeout(retryConnectTimerRef.current);
+    }
+    retryConnectTimerRef.current = window.setTimeout(() => {
+      setIsRetryingConnect(false);
+      setRetryFeedback('Connection request sent');
+      retryConnectTimerRef.current = window.setTimeout(() => {
+        setRetryFeedback(null);
+      }, 2500);
+    }, 300);
   };
 
   const emitTyping = (isTyping: boolean) => {
@@ -395,13 +430,7 @@ export function ChatWorkspace({
     onSendMediaMessage(activeThread.code, item);
     setIsGifPickerOpen(false);
 
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(item.url);
-      copied = true;
-    } catch {
-      copied = false;
-    }
+    const copied = await copyTextToClipboard(item.url);
 
     if (mediaNoticeTimerRef.current !== null) {
       window.clearTimeout(mediaNoticeTimerRef.current);
@@ -426,24 +455,22 @@ export function ChatWorkspace({
 
   const handleSelectThread = useCallback(
     (code: string) => {
+      setMobileShowChats(false);
       onSelectChat(code);
     },
     [onSelectChat]
   );
 
   const handleCopyMessageMediaUrl = useCallback(async (messageId: string, url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedMediaMessageId(messageId);
-      if (copiedMediaTimerRef.current !== null) {
-        window.clearTimeout(copiedMediaTimerRef.current);
-      }
-      copiedMediaTimerRef.current = window.setTimeout(() => {
-        setCopiedMediaMessageId((prev) => (prev === messageId ? null : prev));
-      }, 1800);
-    } catch {
-      // Ignore clipboard failures
+    const copied = await copyTextToClipboard(url);
+    if (!copied) return;
+    setCopiedMediaMessageId(messageId);
+    if (copiedMediaTimerRef.current !== null) {
+      window.clearTimeout(copiedMediaTimerRef.current);
     }
+    copiedMediaTimerRef.current = window.setTimeout(() => {
+      setCopiedMediaMessageId((prev) => (prev === messageId ? null : prev));
+    }, 1800);
   }, []);
 
   const startVoiceRecording = async () => {
@@ -966,8 +993,11 @@ export function ChatWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => onRespondToConnection(activeIncomingRequest.fromCode, true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+                onClick={() => {
+                  setMobileShowChats(false);
+                  onRespondToConnection(activeIncomingRequest.fromCode, true);
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
               >
                 <Check className="h-3.5 w-3.5" />
                 Accept
@@ -982,15 +1012,15 @@ export function ChatWorkspace({
         {/* Sidebar of Active Chats */}
         <aside
           className={`${
-            activeThread ? 'hidden md:flex' : 'flex'
+            !activeThread && mobileShowChats ? 'flex' : 'hidden md:flex'
           } w-full shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:w-80`}
         >
           <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3.5 dark:border-slate-800">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Active Chats</h2>
             <button
               type="button"
-              onClick={() => onSelectChat(null)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap shrink-0"
+              onClick={handleOpenNewChat}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap shrink-0"
             >
               <MessageSquarePlus className="h-3.5 w-3.5" />
               New Chat
@@ -1063,10 +1093,27 @@ export function ChatWorkspace({
         </aside>
 
         {/* Main Viewport: Connect Screen or Active Chat */}
-        <main className="flex min-w-0 flex-1 flex-col bg-slate-50 dark:bg-slate-950">
+        <main
+          className={`${
+            !activeThread && mobileShowChats ? 'hidden md:flex' : 'flex'
+          } min-w-0 flex-1 flex-col bg-slate-50 dark:bg-slate-950`}
+        >
           {!activeThread ? (
             <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
               <div className="w-full max-w-xl space-y-6">
+                {sortedThreads.length > 0 && (
+                  <div className="flex items-center justify-between md:hidden">
+                    <button
+                      type="button"
+                      onClick={() => setMobileShowChats(true)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      Back to Chats ({sortedThreads.length})
+                    </button>
+                  </div>
+                )}
+
                 {/* Own Friend Code Banner */}
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
                   <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1080,7 +1127,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         onClick={handleCopyMyCode}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
                       >
                         {copiedMyCode ? (
                           <>
@@ -1097,7 +1144,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         onClick={handleCopyPreviewUrl}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
                         title="Copy page URL to open a second browser tab"
                       >
                         {copiedUrl ? (
@@ -1129,6 +1176,7 @@ export function ChatWorkspace({
                   <form onSubmit={handleConnectSubmit} className="mt-5 space-y-4">
                     <div className="flex flex-col gap-3 sm:flex-row">
                       <input
+                        ref={friendCodeInputRef}
                         type="text"
                         maxLength={6}
                         value={friendCodeInput}
@@ -1142,7 +1190,7 @@ export function ChatWorkspace({
                       />
                       <button
                         type="submit"
-                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+                        className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
                       >
                         Connect
                       </button>
@@ -1165,7 +1213,10 @@ export function ChatWorkspace({
                 <div className="flex min-w-0 items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => onSelectChat(null)}
+                    onClick={() => {
+                      setMobileShowChats(true);
+                      onSelectChat(null);
+                    }}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 md:hidden"
                     aria-label="Back to chats"
                   >
@@ -1336,12 +1387,19 @@ export function ChatWorkspace({
 
                       <button
                         type="button"
-                        onClick={() => onStartChatWithCode(activeThread.code)}
-                        className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        disabled={isRetryingConnect}
+                        onClick={() => handleRetryConnectionRequest(activeThread.code)}
+                        className="mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                       >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Send Request Again
+                        <RefreshCw className={`h-3.5 w-3.5 ${isRetryingConnect && !isFeather ? 'animate-spin' : ''}`} />
+                        {isRetryingConnect ? 'Sending Request...' : 'Send Request Again'}
                       </button>
+
+                      {retryFeedback && (
+                        <p role="status" className="mt-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                          {retryFeedback}
+                        </p>
+                      )}
                     </div>
                   </div>
                 ) : (

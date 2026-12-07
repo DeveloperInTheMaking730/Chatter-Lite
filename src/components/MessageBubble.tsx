@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Check, Copy, SmilePlus } from 'lucide-react';
+import { Check, CheckCheck, Copy, SmilePlus } from 'lucide-react';
 import { formatTime } from '../lib/friendCode';
 import type { ChatMessage, PerformanceMode } from '../types/chat';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
@@ -78,7 +78,7 @@ export const MessageBubble = memo(function MessageBubble({
       </div>
 
       <div
-        className={`flex w-full items-center gap-1.5 ${
+        className={`flex w-full items-end gap-1.5 ${
           isMine ? 'flex-row-reverse' : 'flex-row'
         }`}
       >
@@ -141,8 +141,18 @@ export const MessageBubble = memo(function MessageBubble({
           )}
         </div>
 
+        {isMine && message.status === 'read' && (
+          <span
+            title={message.readAt ? `Read · ${formatTime(message.readAt)}` : 'Read'}
+            aria-label="Read"
+            className="inline-flex shrink-0 items-center pb-1 text-blue-600 dark:text-blue-400"
+          >
+            <CheckCheck className="h-4 w-4" />
+          </span>
+        )}
+
         {/* Emoji Reaction Trigger & Quick Picker */}
-        <div className="relative shrink-0" data-reaction-picker>
+        <div className="relative shrink-0 self-center" data-reaction-picker>
           <button
             type="button"
             onClick={() => onTogglePicker(message.id)}

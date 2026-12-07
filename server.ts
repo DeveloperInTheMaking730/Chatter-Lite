@@ -520,6 +520,41 @@ async function startServer() {
         return;
       }
 
+      if (event.type === 'read_receipt') {
+        const toCode = String(event.toCode || '').toUpperCase().trim();
+        if (!CODE_REGEX.test(toCode) || toCode === ws.userCode) return;
+
+        const rawIds = Array.isArray(event.messageIds) ? event.messageIds : [];
+        const messageIds: string[] = [];
+        const seen = new Set<string>();
+        for (const rawId of rawIds) {
+          if (typeof rawId !== 'string') continue;
+          const trimmed = rawId.trim();
+          if (!trimmed || trimmed.length > 80 || seen.has(trimmed)) continue;
+          seen.add(trimmed);
+          messageIds.push(trimmed);
+          if (messageIds.length >= 150) break;
+        }
+        if (messageIds.length === 0) return;
+
+        const readAt =
+          typeof event.readAt === 'number' && Number.isFinite(event.readAt) && event.readAt > 0
+            ? event.readAt
+            : Date.now();
+
+        const recipient = clientsByCode.get(toCode);
+        if (recipient && recipient.readyState === WebSocket.OPEN) {
+          sendJson(recipient, {
+            type: 'read_receipt',
+            fromCode: ws.userCode,
+            toCode,
+            messageIds,
+            readAt,
+          });
+        }
+        return;
+      }
+
       if (event.type === 'call_invite') {
         const toCode = String(event.toCode || '').toUpperCase().trim();
         const callId = String(event.callId || '').trim();

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Check, Copy, Eye, EyeOff, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
-import { formatAccountCode } from '../lib/friendCode';
+import { copyTextToClipboard, formatAccountCode } from '../lib/friendCode';
 import type {
   AuthenticatedAccount,
   AutoMessageConfig,
@@ -79,13 +79,10 @@ export function AccountPasswordModal({
   const isProtected = Boolean(activeCode && authToken);
 
   const handleCopyAccountCode = async (rawCode: string) => {
-    try {
-      await navigator.clipboard.writeText(rawCode);
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 2000);
-    } catch {
-      // Ignore clipboard failures
-    }
+    const copied = await copyTextToClipboard(rawCode);
+    if (!copied) return;
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 2000);
   };
 
   const handleSetupPassword = async (e: FormEvent) => {
