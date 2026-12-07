@@ -14,10 +14,12 @@ import {
   Copy,
   Expand,
   Feather,
+  Grid3X3,
   ImagePlus,
   KeyRound,
   Link2,
   LogOut,
+  Menu,
   MessageSquarePlus,
   Mic,
   Moon,
@@ -27,6 +29,7 @@ import {
   Send,
   ShieldCheck,
   Shrink,
+  Smile,
   Sun,
   Trash2,
   UserCheck,
@@ -48,16 +51,20 @@ import type {
   CallType,
   ChatThread,
   ConnectionState,
+  EmojiItem,
   IncomingConnectionRequest,
   MediaItem,
   PerformanceMode,
   PresenceStatus,
+  ThreadConnectionStatus,
   UserProfile,
 } from '../types/chat';
 import { AccountPasswordModal } from './AccountPasswordModal';
 import { CallOverlay } from './CallOverlay';
+import { EmojiPicker } from './EmojiPicker';
 import { GifMemePicker } from './GifMemePicker';
 import { MessageBubble } from './MessageBubble';
+import { NumericKeypad } from './NumericKeypad';
 import { ThreadSidebarItem } from './ThreadSidebarItem';
 
 function getThreadPresence(thread: ChatThread): PresenceStatus {
@@ -104,11 +111,12 @@ interface ChatWorkspaceProps {
   onChangePerfMode: (mode: PerformanceMode) => void;
   onUpdateAutoMessage: (config: AutoMessageConfig) => void;
   onSelectChat: (code: string | null) => void;
-  onStartChatWithCode: (targetCode: string) => void;
+  onStartChatWithCode: (targetCode: string, targetName?: string) => void;
   onRespondToConnection: (fromCode: string, accepted: boolean) => void;
   onSendMessage: (targetCode: string, text: string) => void;
   onSendVoiceMessage: (targetCode: string, audioDataUrl: string, durationSec: number) => void;
   onSendMediaMessage: (targetCode: string, item: MediaItem) => void;
+  onSendContactMessage: (targetCode: string, sharedCode: string, sharedName?: string) => void;
   onToggleReaction: (targetCode: string, messageId: string, emoji: string) => void;
   onTypingChange: (targetCode: string, isTyping: boolean) => void;
   onLeaveSession: () => void;
@@ -162,6 +170,7 @@ export function ChatWorkspace({
   onSendMessage,
   onSendVoiceMessage,
   onSendMediaMessage,
+  onSendContactMessage,
   onToggleReaction,
   onTypingChange,
   onLeaveSession,
@@ -181,19 +190,30 @@ export function ChatWorkspace({
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
   const [openReactionMessageId, setOpenReactionMessageId] = useState<string | null>(null);
+  const [fullReactionTargetMessageId, setFullReactionTargetMessageId] = useState<string | null>(null);
   const [isAutoPopoverOpen, setIsAutoPopoverOpen] = useState(false);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [isGifPickerOpen, setIsGifPickerOpen] = useState(false);
+  const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const [copiedMediaMessageId, setCopiedMediaMessageId] = useState<string | null>(null);
   const [autoDraftText, setAutoDraftText] = useState(autoMessageConfig.text);
   const [autoSavedNotice, setAutoSavedNotice] = useState(false);
   const [mobileShowChats, setMobileShowChats] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isMobileAutoEditorOpen, setIsMobileAutoEditorOpen] = useState(false);
+  const [isKeypadMode, setIsKeypadMode] = useState(false);
+  const [isShareContactOpen, setIsShareContactOpen] = useState(false);
+  const [shareCodeInput, setShareCodeInput] = useState('');
+  const [shareNameInput, setShareNameInput] = useState('');
+  const [shareCodeError, setShareCodeError] = useState<string | null>(null);
+  const [shareKeypadOpen, setShareKeypadOpen] = useState(false);
   const [isRetryingConnect, setIsRetryingConnect] = useState(false);
   const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const friendCodeInputRef = useRef<HTMLInputElement | null>(null);
+  const draftInputRef = useRef<HTMLTextAreaElement | null>(null);
   const prevActiveChatRef = useRef<string | null>(activeChatCode);
   const typingStopTimerRef = useRef<number | null>(null);
   const isTypingSentRef = useRef(false);
@@ -215,11 +235,24 @@ export function ChatWorkspace({
   }, [autoMessageConfig.text]);
 
   useEffect(() => {
-    if (!openReactionMessageId && !isAutoPopoverOpen && !isGifPickerOpen) return;
-    const handlePointerDown = (ev: MouseEvent) => {
+    if (
+      !openReactionMessageId &&
+      !fullReactionTargetMessageId &&
+      !isAutoPopoverOpen &&
+      !isGifPickerOpen &&
+      !isEmojiPickerOpen &&
+      !isMobileMenuOpen &&
+      !isShareContactOpen
+    ) {
+      return;
+    }
+    const handlePointerDown = (ev: PointerEvent) => {
       const target = ev.target as HTMLElement | null;
       if (openReactionMessageId && !target?.closest('[data-reaction-picker]')) {
         setOpenReactionMessageId(null);
+      }
+      if (fullReactionTargetMessageId && !target?.closest('[data-emoji-picker]')) {
+        setFullReactionTargetMessageId(null);
       }
       if (isAutoPopoverOpen && !target?.closest('[data-auto-message-popover]')) {
         setIsAutoPopoverOpen(false);
@@ -227,21 +260,42 @@ export function ChatWorkspace({
       if (isGifPickerOpen && !target?.closest('[data-gif-picker]')) {
         setIsGifPickerOpen(false);
       }
+      if (isEmojiPickerOpen && !target?.closest('[data-emoji-picker]')) {
+        setIsEmojiPickerOpen(false);
+      }
+      if (isMobileMenuOpen && !target?.closest('[data-mobile-menu]')) {
+        setIsMobileMenuOpen(false);
+      }
+      if (isShareContactOpen && !target?.closest('[data-share-contact-popover]')) {
+        setIsShareContactOpen(false);
+      }
     };
     const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setOpenReactionMessageId(null);
+        setFullReactionTargetMessageId(null);
         setIsAutoPopoverOpen(false);
         setIsGifPickerOpen(false);
+        setIsEmojiPickerOpen(false);
+        setIsMobileMenuOpen(false);
+        setIsShareContactOpen(false);
       }
     };
-    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [openReactionMessageId, isAutoPopoverOpen, isGifPickerOpen]);
+  }, [
+    openReactionMessageId,
+    fullReactionTargetMessageId,
+    isAutoPopoverOpen,
+    isGifPickerOpen,
+    isEmojiPickerOpen,
+    isMobileMenuOpen,
+    isShareContactOpen,
+  ]);
 
   const sortedThreads = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -253,6 +307,20 @@ export function ChatWorkspace({
       .sort((a, b) => b.lastActivity - a.lastActivity);
   }, [threads, searchQuery]);
 
+  const contactStatuses = useMemo(() => {
+    const map: Record<string, ThreadConnectionStatus> = {};
+    for (const t of Object.values(threads)) {
+      map[t.code] = t.connectionStatus;
+    }
+    return map;
+  }, [threads]);
+
+  const shareableContacts = useMemo(() => {
+    return Object.values(threads)
+      .filter((t) => t.connectionStatus === 'accepted' && t.code !== activeChatCode)
+      .sort((a, b) => b.lastActivity - a.lastActivity);
+  }, [threads, activeChatCode]);
+
   const activeThread = activeChatCode ? threads[activeChatCode] ?? null : null;
   const activeIncomingRequest = incomingRequests[0] ?? null;
 
@@ -262,7 +330,7 @@ export function ChatWorkspace({
     messagesEndRef.current?.scrollIntoView({
       behavior: isFeather || isThreadSwitch ? 'auto' : 'smooth',
     });
-  }, [activeChatCode, activeThread?.messages.length, activeThread?.isTyping, isFeather]);
+  }, [activeChatCode, activeThread?.messages.length, isFeather]);
 
   const cleanupRecordingResources = () => {
     if (recordingTimerRef.current !== null) {
@@ -288,7 +356,14 @@ export function ChatWorkspace({
     setDraft('');
     setMicError(null);
     setIsGifPickerOpen(false);
+    setIsEmojiPickerOpen(false);
+    setIsShareContactOpen(false);
+    setShareCodeInput('');
+    setShareNameInput('');
+    setShareCodeError(null);
+    setShareKeypadOpen(false);
     setOpenReactionMessageId(null);
+    setFullReactionTargetMessageId(null);
     setIsRetryingConnect(false);
     setRetryFeedback(null);
     if (retryConnectTimerRef.current !== null) {
@@ -342,6 +417,7 @@ export function ChatWorkspace({
 
   const handleOpenNewChat = () => {
     setMobileShowChats(false);
+    setIsMobileMenuOpen(false);
     setConnectError(null);
     onSelectChat(null);
     window.requestAnimationFrame(() => {
@@ -354,7 +430,7 @@ export function ChatWorkspace({
     const cleaned = normalizeFriendCode(friendCodeInput);
 
     if (!isValidFriendCode(cleaned)) {
-      setConnectError('Enter a valid 6-character Friend Code (letters and numbers).');
+      setConnectError('Enter a valid 6-digit Friend Code (numbers 0-9 only).');
       friendCodeInputRef.current?.focus();
       return;
     }
@@ -366,6 +442,7 @@ export function ChatWorkspace({
 
     setConnectError(null);
     setFriendCodeInput('');
+    setIsKeypadMode(false);
     setMobileShowChats(false);
     onStartChatWithCode(cleaned);
   };
@@ -379,11 +456,11 @@ export function ChatWorkspace({
     }
     retryConnectTimerRef.current = window.setTimeout(() => {
       setIsRetryingConnect(false);
-      setRetryFeedback('Connection request sent');
+      setRetryFeedback('checked');
       retryConnectTimerRef.current = window.setTimeout(() => {
         setRetryFeedback(null);
-      }, 2500);
-    }, 300);
+      }, 2800);
+    }, 350);
   };
 
   const emitTyping = (isTyping: boolean) => {
@@ -445,12 +522,35 @@ export function ChatWorkspace({
     }, 2800);
   };
 
+  const handleInsertEmojiIntoDraft = (emoji: EmojiItem) => {
+    const el = draftInputRef.current;
+    if (el) {
+      const start = el.selectionStart ?? draft.length;
+      const end = el.selectionEnd ?? draft.length;
+      const nextDraft = `${draft.slice(0, start)}${emoji.character}${draft.slice(end)}`;
+      handleDraftChange(nextDraft);
+      const nextCaret = start + emoji.character.length;
+      window.requestAnimationFrame(() => {
+        if (draftInputRef.current) {
+          draftInputRef.current.focus();
+          draftInputRef.current.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    } else {
+      handleDraftChange(`${draft}${emoji.character}`);
+    }
+  };
+
   const handleToggleReactionPicker = useCallback((messageId: string) => {
     setOpenReactionMessageId((prev) => (prev === messageId ? null : messageId));
   }, []);
 
   const handleCloseReactionPicker = useCallback(() => {
     setOpenReactionMessageId(null);
+  }, []);
+
+  const handleOpenFullReactionPicker = useCallback((messageId: string) => {
+    setFullReactionTargetMessageId(messageId);
   }, []);
 
   const handleSelectThread = useCallback(
@@ -460,6 +560,31 @@ export function ChatWorkspace({
     },
     [onSelectChat]
   );
+
+  const handleAddContactFromMessage = useCallback(
+    (code: string, name?: string) => {
+      if (!isValidFriendCode(code) || code === profile.code) return;
+      setMobileShowChats(false);
+      setIsShareContactOpen(false);
+      onStartChatWithCode(code, name);
+    },
+    [onStartChatWithCode, profile.code]
+  );
+
+  const handleSendSharedContact = (sharedCode: string, sharedName?: string) => {
+    if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
+    const cleaned = normalizeFriendCode(sharedCode);
+    if (!isValidFriendCode(cleaned)) {
+      setShareCodeError('Enter a valid 6-digit Friend Code (numbers 0-9 only).');
+      return;
+    }
+    onSendContactMessage(activeThread.code, cleaned, sharedName);
+    setShareCodeInput('');
+    setShareNameInput('');
+    setShareCodeError(null);
+    setShareKeypadOpen(false);
+    setIsShareContactOpen(false);
+  };
 
   const handleCopyMessageMediaUrl = useCallback(async (messageId: string, url: string) => {
     const copied = await copyTextToClipboard(url);
@@ -476,6 +601,8 @@ export function ChatWorkspace({
   const startVoiceRecording = async () => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
     setIsGifPickerOpen(false);
+    setIsEmojiPickerOpen(false);
+    setIsShareContactOpen(false);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setMicError('Voice recording is not supported in this browser.');
       return;
@@ -544,6 +671,10 @@ export function ChatWorkspace({
         const reader = new FileReader();
         reader.onloadend = () => {
           if (typeof reader.result === 'string' && reader.result.startsWith('data:audio/')) {
+            if (reader.result.length > 740_000) {
+              setMicError('Voice recording is too large to send. Please keep voice notes under ~45 seconds.');
+              return;
+            }
             onSendVoiceMessage(targetCode, reader.result, durationSec);
           }
         };
@@ -635,10 +766,10 @@ export function ChatWorkspace({
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+    <div className="flex h-dvh flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
       {/* Top Workspace Header */}
-      <header className="relative z-20 flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6">
-        <div className="flex min-w-0 items-center gap-4">
+      <header className="relative z-40 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900 sm:px-6 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-4">
           <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
             Chatter Lite
           </span>
@@ -653,8 +784,8 @@ export function ChatWorkspace({
             <button
               type="button"
               onClick={handleCopyMyCode}
-              title="Copy your Friend Code"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tracking-wider text-slate-900 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+              title="Copy your 6-digit Friend Code"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tracking-wider text-slate-900 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 tabular-nums"
             >
               <span>{profile.code}</span>
               {copiedMyCode ? (
@@ -666,10 +797,11 @@ export function ChatWorkspace({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Desktop Toolbar (hidden on phone to eliminate overlap) */}
+        <div className="hidden md:flex items-center gap-2 shrink-0">
           {/* Live Connection Status */}
           <div
-            className="hidden items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 md:flex whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0"
             title={connectionDetail || connectionLabel}
           >
             <span className={`h-2 w-2 rounded-full ${connectionDotClass}`} aria-hidden="true" />
@@ -697,7 +829,7 @@ export function ChatWorkspace({
               )}
               <span>Auto Message</span>
               {autoMessageConfig.enabled && (
-                <span className="hidden text-[11px] font-semibold text-amber-700 dark:text-amber-400 sm:inline">
+                <span className="hidden text-[11px] font-semibold text-amber-700 dark:text-amber-400 lg:inline">
                   · Away
                 </span>
               )}
@@ -834,9 +966,7 @@ export function ChatWorkspace({
             ) : (
               <KeyRound className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
             )}
-            <span className="hidden sm:inline">
-              {accountCode && authToken ? 'Login Code' : 'Set Password'}
-            </span>
+            <span>{accountCode && authToken ? 'Login Code' : 'Set Password'}</span>
           </button>
 
           {/* Smooth vs Feather Performance Mode Toggle */}
@@ -865,7 +995,7 @@ export function ChatWorkspace({
             onClick={onToggleFullscreen}
             aria-label={isFullscreen ? 'Exit fullscreen (F11)' : 'Enter fullscreen (F11)'}
             title={isFullscreen ? 'Exit fullscreen (F11)' : 'Enter fullscreen (F11)'}
-            className="hidden h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:inline-flex shrink-0"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shrink-0"
           >
             {isFullscreen ? <Shrink className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
           </button>
@@ -888,10 +1018,279 @@ export function ChatWorkspace({
             title="Switch name or Friend Code"
           >
             <LogOut className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-            <span className="hidden md:inline">Switch</span>
+            <span>Switch</span>
           </button>
         </div>
+
+        {/* Phone Menu Trigger */}
+        <div className="flex items-center gap-2 md:hidden shrink-0" data-mobile-menu>
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen((prev) => !prev)}
+            aria-expanded={isMobileMenuOpen}
+            aria-controls="mobile-workspace-menu"
+            aria-label={isMobileMenuOpen ? 'Close phone menu' : 'Open phone menu'}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+              isMobileMenuOpen
+                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            {isMobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            <span>Menu</span>
+          </button>
+        </div>
+
+        {/* Phone Slide-Down Menu Drawer (anchored seamlessly to header bottom) */}
+        {isMobileMenuOpen && (
+          <nav
+            id="mobile-workspace-menu"
+            data-mobile-menu
+            aria-label="Phone navigation menu"
+            className="absolute inset-x-0 top-full z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto border-b border-slate-200 bg-white px-4 py-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:hidden"
+          >
+            <div className="space-y-4">
+              {/* Session Identity & Connection Status */}
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-800 dark:bg-slate-950/70">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {profile.name}
+                  </p>
+                  <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <span className={`h-2 w-2 rounded-full ${connectionDotClass}`} aria-hidden="true" />
+                    <span>{connectionLabel}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                      {profile.code}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyMyCode}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                >
+                  {copiedMyCode ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy Code
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Primary Phone Views */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileShowChats(true);
+                    onSelectChat(null);
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <UserCheck className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  Chats ({sortedThreads.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenNewChat}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  <MessageSquarePlus className="h-4 w-4" />
+                  Add Friend
+                </button>
+              </div>
+
+              {/* Away / Auto Message Section */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Auto Message (Away)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {autoMessageConfig.enabled ? 'Away auto-reply is active' : 'You appear Online'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoMessageConfig.enabled}
+                    aria-label="Toggle Away status and Auto Message"
+                    onClick={handleToggleAwayMode}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      autoMessageConfig.enabled
+                        ? 'bg-amber-500'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        autoMessageConfig.enabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsMobileAutoEditorOpen((prev) => !prev)}
+                  className="mt-2.5 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  {isMobileAutoEditorOpen ? 'Hide auto-reply message' : 'Edit auto-reply message'}
+                </button>
+
+                {isMobileAutoEditorOpen && (
+                  <form onSubmit={handleSaveAutoMessage} className="mt-2.5 space-y-2">
+                    <textarea
+                      rows={2}
+                      maxLength={280}
+                      value={autoDraftText}
+                      onChange={(e) => {
+                        setAutoDraftText(e.target.value);
+                        if (autoSavedNotice) setAutoSavedNotice(false);
+                      }}
+                      placeholder={defaultAutoMessageText}
+                      className="w-full resize-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoDraftText(defaultAutoMessageText);
+                          setAutoSavedNotice(false);
+                        }}
+                        className="text-xs font-medium text-slate-500 dark:text-slate-400"
+                      >
+                        Reset default
+                      </button>
+                      <button
+                        type="submit"
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700"
+                      >
+                        {autoSavedNotice ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" />
+                            Saved
+                          </>
+                        ) : (
+                          'Save Message'
+                        )}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Account, Performance & Theme Controls */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsAccountModalOpen(true);
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <span className="flex items-center gap-2">
+                    {accountCode && authToken ? (
+                      <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <KeyRound className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                    )}
+                    {accountCode && authToken ? 'View 15-Char Login Code' : 'Set Account Password'}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                    {accountCode && authToken ? 'Protected' : 'Optional'}
+                  </span>
+                </button>
+
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2 dark:border-slate-700 dark:bg-slate-800">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Performance Mode
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-900">
+                    <button
+                      type="button"
+                      onClick={() => onChangePerfMode('standard')}
+                      aria-pressed={!isFeather}
+                      className={`min-h-[32px] rounded-md px-2.5 text-xs font-semibold transition-colors ${
+                        !isFeather
+                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Smooth
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangePerfMode('feather')}
+                      aria-pressed={isFeather}
+                      className={`inline-flex min-h-[32px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors ${
+                        isFeather
+                          ? 'bg-white text-amber-700 shadow-sm dark:bg-slate-800 dark:text-amber-300'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <Feather className="h-3 w-3" />
+                      Feather
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onToggleDark}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                    {isDark ? 'Light Mode' : 'Dark Mode'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleFullscreen();
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    {isFullscreen ? <Shrink className="h-4 w-4" /> : <Expand className="h-4 w-4" />}
+                    {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    onLeaveSession();
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 px-3.5 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                >
+                  <LogOut className="h-4 w-4" />
+                  Switch Name or Friend Code
+                </button>
+              </div>
+            </div>
+          </nav>
+        )}
       </header>
+
+      {isMobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-950/45 md:hidden"
+          aria-hidden="true"
+          onClick={() => setIsMobileMenuOpen(false)}
+        />
+      )}
 
       <AccountPasswordModal
         isOpen={isAccountModalOpen}
@@ -1075,8 +1474,16 @@ export function ChatWorkspace({
                   <UserPlus className="h-7 w-7 text-slate-300 dark:text-slate-600" />
                   <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">No active chats yet</p>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    Enter a friend&apos;s 6-character code to send a connection request.
+                    Enter a friend&apos;s 6-digit numeric code to send a connection request.
                   </p>
+                  <button
+                    type="button"
+                    onClick={handleOpenNewChat}
+                    className="mt-4 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    <MessageSquarePlus className="h-3.5 w-3.5" />
+                    Add Friend Code
+                  </button>
                 </div>
               )
             ) : (
@@ -1115,19 +1522,19 @@ export function ChatWorkspace({
                 )}
 
                 {/* Own Friend Code Banner */}
-                <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+                <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Your Friend Code</p>
-                      <p className="mt-1 font-mono text-3xl font-bold tracking-[0.22em] text-slate-900 dark:text-slate-100">
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Your 6-Digit Friend Code</p>
+                      <p className="mt-1 font-mono text-3xl font-bold tracking-[0.22em] text-slate-900 dark:text-slate-100 tabular-nums">
                         {profile.code}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={handleCopyMyCode}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
                       >
                         {copiedMyCode ? (
                           <>
@@ -1144,7 +1551,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         onClick={handleCopyPreviewUrl}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
                         title="Copy page URL to open a second browser tab"
                       >
                         {copiedUrl ? (
@@ -1162,15 +1569,15 @@ export function ChatWorkspace({
                     </div>
                   </div>
                   <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    Share this code with someone else, or open this URL in a second browser tab with a different display name to test connection requests and live typing indicators right away.
+                    Share this 6-digit code with someone else, or open this URL in a second browser tab with a different display name to test connection requests and live typing indicators right away.
                   </p>
                 </section>
 
                 {/* Connect to Peer Form */}
-                <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+                <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
                   <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Start a private chat</h2>
                   <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                    Enter another person&apos;s 6-character Friend Code to send them a connection request.
+                    Enter another person&apos;s 6-digit Friend Code (numbers 0–9 only) to send them a connection request.
                   </p>
 
                   <form onSubmit={handleConnectSubmit} className="mt-5 space-y-4">
@@ -1178,23 +1585,54 @@ export function ChatWorkspace({
                       <input
                         ref={friendCodeInputRef}
                         type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
                         maxLength={6}
                         value={friendCodeInput}
                         onChange={(e) => {
                           setFriendCodeInput(normalizeFriendCode(e.target.value));
                           if (connectError) setConnectError(null);
                         }}
-                        placeholder="X9K4M2"
-                        aria-label="Friend's 6-character code"
-                        className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 font-mono text-lg font-semibold tracking-[0.25em] text-slate-900 placeholder:text-slate-300 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-600 dark:focus:bg-slate-900"
+                        placeholder="482910"
+                        aria-label="Friend's 6-digit numeric code"
+                        className="min-w-0 w-full flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 font-mono text-lg font-semibold tracking-[0.25em] text-slate-900 placeholder:text-slate-300 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-600 dark:focus:bg-slate-900 tabular-nums"
                       />
-                      <button
-                        type="submit"
-                        className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
-                      >
-                        Connect
-                      </button>
+                      <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setIsKeypadMode((prev) => !prev)}
+                          aria-pressed={isKeypadMode}
+                          className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-3.5 py-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                            isKeypadMode
+                              ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <Grid3X3 className="h-4 w-4 shrink-0" />
+                          <span>Keypad Mode</span>
+                        </button>
+                        <button
+                          type="submit"
+                          className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
+                        >
+                          Connect
+                        </button>
+                      </div>
                     </div>
+
+                    {isKeypadMode && (
+                      <NumericKeypad
+                        value={friendCodeInput}
+                        onChange={(nextVal) => {
+                          setFriendCodeInput(nextVal);
+                          if (connectError) setConnectError(null);
+                        }}
+                        perfMode={perfMode}
+                        label="Friend Code Keypad"
+                        onDone={() => setIsKeypadMode(false)}
+                        doneLabel="Hide Keypad"
+                      />
+                    )}
 
                     {connectError && (
                       <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
@@ -1209,15 +1647,15 @@ export function ChatWorkspace({
             /* Active 1-on-1 Chat Interface */
             <>
               {/* Chat Header */}
-              <div className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3.5 dark:border-slate-800 dark:bg-slate-900 sm:px-6">
-                <div className="flex min-w-0 items-center gap-3">
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6 sm:py-3.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
                   <button
                     type="button"
                     onClick={() => {
                       setMobileShowChats(true);
                       onSelectChat(null);
                     }}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 md:hidden"
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 md:hidden"
                     aria-label="Back to chats"
                   >
                     <ArrowLeft className="h-4 w-4" />
@@ -1241,18 +1679,20 @@ export function ChatWorkspace({
                     />
                   </div>
 
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                         {activeThread.name !== activeThread.code
                           ? activeThread.name
                           : `Peer ${activeThread.code}`}
                       </h2>
-                      <span className="font-mono text-xs text-slate-400 dark:text-slate-500">{activeThread.code}</span>
+                      <span className="shrink-0 font-mono text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+                        {activeThread.code}
+                      </span>
                     </div>
                     <p className="mt-0.5 flex items-center gap-1.5 text-xs">
                       <span
-                        className={`h-1.5 w-1.5 rounded-full ${
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                           activePresence === 'online'
                             ? 'bg-emerald-600 dark:bg-emerald-500'
                             : activePresence === 'away'
@@ -1262,7 +1702,7 @@ export function ChatWorkspace({
                         aria-hidden="true"
                       />
                       <span
-                        className={
+                        className={`truncate ${
                           activeThread.isTyping
                             ? 'font-medium text-blue-600 dark:text-blue-400'
                             : activePresence === 'online'
@@ -1270,7 +1710,7 @@ export function ChatWorkspace({
                             : activePresence === 'away'
                             ? 'font-medium text-amber-700 dark:text-amber-400'
                             : 'text-slate-500 dark:text-slate-400'
-                        }
+                        }`}
                       >
                         {activeThread.isTyping
                           ? `${activeThread.name !== activeThread.code ? activeThread.name : activeThread.code} is typing...`
@@ -1285,7 +1725,7 @@ export function ChatWorkspace({
                 </div>
 
                 {canMessageActiveThread && (
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                     <button
                       type="button"
                       disabled={!activeThread.online || Boolean(callSession)}
@@ -1306,9 +1746,9 @@ export function ChatWorkspace({
                           ? 'Call already active'
                           : 'Start voice call'
                       }
-                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                      className="inline-flex h-10 w-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-9 sm:w-auto sm:px-3 whitespace-nowrap"
                     >
-                      <Phone className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <Phone className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
                       <span className="hidden sm:inline">Voice</span>
                     </button>
                     <button
@@ -1331,9 +1771,9 @@ export function ChatWorkspace({
                           ? 'Call already active'
                           : 'Start video call'
                       }
-                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                      className="inline-flex h-10 w-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-9 sm:w-auto sm:px-3 whitespace-nowrap"
                     >
-                      <Video className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <Video className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-blue-600 dark:text-blue-400" />
                       <span className="hidden sm:inline">Video</span>
                     </button>
                   </div>
@@ -1396,8 +1836,17 @@ export function ChatWorkspace({
                       </button>
 
                       {retryFeedback && (
-                        <p role="status" className="mt-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                          {retryFeedback}
+                        <p
+                          role="status"
+                          className={`mt-2 text-xs font-medium ${
+                            activeThread.connectionStatus === 'offline'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {activeThread.connectionStatus === 'offline'
+                            ? 'Peer is still offline'
+                            : 'Connection request sent'}
                         </p>
                       )}
                     </div>
@@ -1429,12 +1878,15 @@ export function ChatWorkspace({
                             myCode={profile.code}
                             threadCode={activeThread.code}
                             perfMode={perfMode}
+                            contactStatuses={contactStatuses}
                             isPickerOpen={openReactionMessageId === msg.id}
                             isUrlCopied={copiedMediaMessageId === msg.id}
                             onTogglePicker={handleToggleReactionPicker}
                             onClosePicker={handleCloseReactionPicker}
+                            onOpenFullReactionPicker={handleOpenFullReactionPicker}
                             onToggleReaction={onToggleReaction}
                             onCopyMediaUrl={handleCopyMessageMediaUrl}
+                            onAddContact={handleAddContactFromMessage}
                           />
                         ))}
                       </div>
@@ -1511,10 +1963,10 @@ export function ChatWorkspace({
                 )}
 
                 {isRecording ? (
-                  <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-2 dark:border-red-900/70 dark:bg-red-950/30">
+                  <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2.5 rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 dark:border-red-900/70 dark:bg-red-950/30 sm:flex-nowrap sm:px-4 sm:py-2">
                     <div className="flex items-center gap-2.5 text-sm">
                       <span
-                        className={`h-2.5 w-2.5 rounded-full bg-red-600 ${
+                        className={`h-2.5 w-2.5 shrink-0 rounded-full bg-red-600 ${
                           isFeather ? '' : 'animate-pulse'
                         }`}
                         aria-hidden="true"
@@ -1532,7 +1984,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         onClick={cancelVoiceRecording}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+                        className="inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         Cancel
@@ -1540,7 +1992,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         onClick={stopAndSendVoiceRecording}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
+                        className="inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
                       >
                         <Send className="h-3.5 w-3.5" />
                         Send Voice
@@ -1549,6 +2001,15 @@ export function ChatWorkspace({
                   </div>
                 ) : (
                   <div className="relative mx-auto max-w-3xl">
+                    <EmojiPicker
+                      isOpen={isEmojiPickerOpen && canMessageActiveThread}
+                      perfMode={perfMode}
+                      variant="composer"
+                      title="Emoji Library"
+                      onClose={() => setIsEmojiPickerOpen(false)}
+                      onSelectEmoji={handleInsertEmojiIntoDraft}
+                    />
+
                     <GifMemePicker
                       isOpen={isGifPickerOpen && canMessageActiveThread}
                       perfMode={perfMode}
@@ -1556,14 +2017,153 @@ export function ChatWorkspace({
                       onSelectMedia={(item) => void handleSelectGifOrMeme(item)}
                     />
 
+                    {/* Share Friend Code Popover */}
+                    {isShareContactOpen && canMessageActiveThread && (
+                      <div
+                        data-share-contact-popover
+                        role="dialog"
+                        aria-label="Share a Friend Code"
+                        className="absolute bottom-14 right-0 z-40 max-h-[70dvh] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <UserPlus className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              Share a Friend Code
+                            </h3>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsShareContactOpen(false)}
+                            aria-label="Close share friend code menu"
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+
+                        {shareableContacts.length > 0 && (
+                          <div className="mt-3 space-y-1.5">
+                            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              Quick pick from your contacts
+                            </p>
+                            <div className="max-h-32 space-y-1 overflow-y-auto">
+                              {shareableContacts.map((contact) => (
+                                <button
+                                  key={contact.code}
+                                  type="button"
+                                  onClick={() =>
+                                    handleSendSharedContact(
+                                      contact.code,
+                                      contact.name !== contact.code ? contact.name : undefined
+                                    )
+                                  }
+                                  className="flex min-h-[38px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs transition-colors hover:bg-blue-50 hover:border-blue-300 dark:border-slate-800 dark:bg-slate-950/70 dark:hover:bg-blue-950/40"
+                                >
+                                  <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                                    {contact.name !== contact.code ? contact.name : `Peer ${contact.code}`}
+                                  </span>
+                                  <span className="shrink-0 font-mono font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+                                    {contact.code}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleSendSharedContact(shareCodeInput, shareNameInput);
+                          }}
+                          className="mt-3 space-y-2.5 border-t border-slate-100 pt-3 dark:border-slate-800"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor="share-friend-code-input"
+                              className="text-xs font-medium text-slate-700 dark:text-slate-200"
+                            >
+                              6-Digit Friend Code
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setShareKeypadOpen((prev) => !prev)}
+                              aria-pressed={shareKeypadOpen}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                shareKeypadOpen
+                                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              <Grid3X3 className="h-3 w-3" />
+                              Keypad Mode
+                            </button>
+                          </div>
+
+                          <input
+                            id="share-friend-code-input"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            maxLength={6}
+                            value={shareCodeInput}
+                            onChange={(e) => {
+                              setShareCodeInput(normalizeFriendCode(e.target.value));
+                              if (shareCodeError) setShareCodeError(null);
+                            }}
+                            placeholder="482910"
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm font-semibold tracking-[0.2em] text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 tabular-nums"
+                          />
+
+                          {shareKeypadOpen && (
+                            <NumericKeypad
+                              value={shareCodeInput}
+                              onChange={(val) => {
+                                setShareCodeInput(val);
+                                if (shareCodeError) setShareCodeError(null);
+                              }}
+                              perfMode={perfMode}
+                              label="Friend Code Keypad"
+                            />
+                          )}
+
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={shareNameInput}
+                            onChange={(e) => setShareNameInput(e.target.value)}
+                            placeholder="Friend's name (optional)"
+                            aria-label="Friend's name (optional)"
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                          />
+
+                          {shareCodeError && (
+                            <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+                              {shareCodeError}
+                            </p>
+                          )}
+
+                          <button
+                            type="submit"
+                            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            Send Friend Code
+                          </button>
+                        </form>
+                      </div>
+                    )}
+
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
                         submitCurrentMessage();
                       }}
-                      className="flex items-end gap-2.5"
+                      className="flex flex-col gap-2 sm:flex-row sm:items-end"
                     >
                       <textarea
+                        ref={draftInputRef}
                         rows={1}
                         value={draft}
                         disabled={!canMessageActiveThread}
@@ -1571,51 +2171,135 @@ export function ChatWorkspace({
                         onKeyDown={handleComposerKeyDown}
                         placeholder={
                           canMessageActiveThread
-                            ? 'Type a message (Enter to send, Shift+Enter for new line)...'
+                            ? 'Type a message, link, or 6-digit code...'
                             : 'Waiting for connection acceptance...'
                         }
-                        className="max-h-36 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                        className="w-full min-w-0 max-h-36 min-h-[44px] resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900 sm:flex-1 sm:px-4"
                       />
-                      <div className="shrink-0" data-gif-picker>
+
+                      <div className="flex items-center justify-between gap-1.5 sm:justify-end sm:gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 sm:gap-2">
+                          <div className="shrink-0" data-emoji-picker>
+                            <button
+                              type="button"
+                              disabled={!canMessageActiveThread}
+                              onClick={() => {
+                                setIsEmojiPickerOpen((prev) => !prev);
+                                setIsGifPickerOpen(false);
+                                setIsShareContactOpen(false);
+                              }}
+                              aria-label="Open Emoji library"
+                              aria-expanded={isEmojiPickerOpen}
+                              aria-haspopup="dialog"
+                              title="Insert an emoji"
+                              className={`inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-3 whitespace-nowrap ${
+                                isEmojiPickerOpen
+                                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <Smile className="h-4 w-4" />
+                              <span className="hidden md:inline">Emoji</span>
+                            </button>
+                          </div>
+
+                          <div className="shrink-0" data-share-contact-popover>
+                            <button
+                              type="button"
+                              disabled={!canMessageActiveThread}
+                              onClick={() => {
+                                setIsShareContactOpen((prev) => !prev);
+                                setIsGifPickerOpen(false);
+                                setIsEmojiPickerOpen(false);
+                              }}
+                              aria-label="Share a Friend Code"
+                              aria-expanded={isShareContactOpen}
+                              aria-haspopup="dialog"
+                              title="Share someone's 6-digit Friend Code"
+                              className={`inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-3 whitespace-nowrap ${
+                                isShareContactOpen
+                                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <UserPlus className="h-4 w-4" />
+                              <span className="hidden md:inline">Contact</span>
+                            </button>
+                          </div>
+
+                          <div className="shrink-0" data-gif-picker>
+                            <button
+                              type="button"
+                              disabled={!canMessageActiveThread}
+                              onClick={() => {
+                                setIsGifPickerOpen((prev) => !prev);
+                                setIsShareContactOpen(false);
+                                setIsEmojiPickerOpen(false);
+                              }}
+                              aria-label="Open GIF and Meme picker"
+                              aria-expanded={isGifPickerOpen}
+                              aria-haspopup="dialog"
+                              title="Send a GIF or Meme"
+                              className={`inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-3 whitespace-nowrap ${
+                                isGifPickerOpen
+                                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <ImagePlus className="h-4 w-4" />
+                              <span className="hidden md:inline">GIF</span>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={!canMessageActiveThread}
+                            onClick={startVoiceRecording}
+                            aria-label="Record voice message"
+                            title="Record voice message"
+                            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shrink-0"
+                          >
+                            <Mic className="h-4 w-4" />
+                          </button>
+                        </div>
+
                         <button
-                          type="button"
-                          disabled={!canMessageActiveThread}
-                          onClick={() => setIsGifPickerOpen((prev) => !prev)}
-                          aria-label="Open GIF and Meme picker"
-                          aria-expanded={isGifPickerOpen}
-                          aria-haspopup="dialog"
-                          title="Send a GIF or Meme"
-                          className={`inline-flex h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap ${
-                            isGifPickerOpen
-                              ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                          }`}
+                          type="submit"
+                          disabled={!canMessageActiveThread || !draft.trim()}
+                          aria-label="Send message"
+                          className="inline-flex h-[44px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 sm:px-5 whitespace-nowrap shrink-0"
                         >
-                          <ImagePlus className="h-4 w-4" />
-                          <span>GIF</span>
+                          <Send className="h-4 w-4" />
+                          <span>Send</span>
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        disabled={!canMessageActiveThread}
-                        onClick={startVoiceRecording}
-                        aria-label="Record voice message"
-                        title="Record voice message"
-                        className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shrink-0"
-                      >
-                        <Mic className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={!canMessageActiveThread || !draft.trim()}
-                        className="inline-flex h-[44px] items-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 whitespace-nowrap shrink-0"
-                      >
-                        <Send className="h-4 w-4" />
-                        <span>Send</span>
-                      </button>
                     </form>
                   </div>
                 )}
+
+                {fullReactionTargetMessageId && activeThread && (
+                  <div
+                    className="fixed inset-0 z-40 bg-slate-950/35"
+                    aria-hidden="true"
+                  />
+                )}
+                <EmojiPicker
+                  isOpen={Boolean(fullReactionTargetMessageId && activeThread)}
+                  perfMode={perfMode}
+                  variant="modal"
+                  title="React with Emoji"
+                  onClose={() => setFullReactionTargetMessageId(null)}
+                  onSelectEmoji={(item) => {
+                    if (activeThread && fullReactionTargetMessageId) {
+                      onToggleReaction(
+                        activeThread.code,
+                        fullReactionTargetMessageId,
+                        item.character
+                      );
+                    }
+                    setFullReactionTargetMessageId(null);
+                  }}
+                />
               </div>
             </>
           )}

@@ -21,6 +21,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
 }: VoiceMessagePlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [hasError, setHasError] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [totalDuration, setTotalDuration] = useState(durationSec);
 
@@ -28,6 +29,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
     setTotalDuration(durationSec);
     setCurrentTime(0);
     setIsPlaying(false);
+    setHasError(false);
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.src = '';
@@ -62,11 +64,16 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
       setIsPlaying(false);
       setCurrentTime(0);
     });
+    audio.addEventListener('error', () => {
+      setIsPlaying(false);
+      setHasError(true);
+    });
     audioRef.current = audio;
     return audio;
   };
 
   const togglePlay = async () => {
+    setHasError(false);
     const audio = ensureAudio();
 
     if (isPlaying) {
@@ -78,6 +85,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
         setIsPlaying(true);
       } catch {
         setIsPlaying(false);
+        setHasError(true);
       }
     }
   };
@@ -122,7 +130,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
             isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
           }`}
         >
-          <span className="truncate">Voice message</span>
+          <span className="truncate">{hasError ? 'Playback unavailable' : 'Voice message'}</span>
           <span className="shrink-0">
             {isPlaying ? formatDuration(currentTime) : formatDuration(totalDuration)}
           </span>

@@ -6,6 +6,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
+import { BUILTIN_EMOJI_CATALOG, EMOJI_GROUP_SET } from './src/lib/emojiData';
+import type { EmojiGroupId, EmojiItem } from './src/types/chat';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -43,10 +45,12 @@ interface StoredAccountRecord {
   updatedAt: number;
 }
 
-const CODE_REGEX = /^[A-Z0-9]{6}$/;
+const CODE_REGEX = /^\d{6}$/;
+const LEGACY_CODE_REGEX = /^[A-Z0-9]{6}$/;
 const ACCOUNT_CODE_REGEX = /^[A-Z0-9]{15}$/;
 const ACCOUNT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const IMGFLIP_CACHE_TTL_MS = 10 * 60 * 1000;
+const EMOJI_CACHE_TTL_MS = 60 * 60 * 1000;
 const DATA_DIR = path.resolve(__dirname, '.data');
 const ACCOUNTS_FILE = path.resolve(DATA_DIR, 'accounts.json');
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -204,10 +208,15 @@ async function startServer() {
         if (
           acc &&
           ACCOUNT_CODE_REGEX.test(acc.accountCode) &&
-          CODE_REGEX.test(acc.friendCode) &&
+          LEGACY_CODE_REGEX.test(acc.friendCode) &&
           typeof acc.passwordSalt === 'string' &&
           typeof acc.passwordHash === 'string'
         ) {
+          if (!CODE_REGEX.test(acc.friendCode)) {
+            const digest = crypto.createHash('sha256').update(acc.friendCode).digest();
+            const numericNum = digest.readUInt32BE(0) % 1000000;
+            acc.friendCode = numericNum.toString().padStart(6, '0');
+          }
           accountsByCode.set(acc.accountCode, acc);
         }
       }
@@ -417,6 +426,8 @@ async function startServer() {
             ? 'voice'
             : event.kind === 'image'
             ? 'image'
+            : event.kind === 'contact'
+            ? 'contact'
             : 'text';
         const text = String(event.text || '').trim().slice(0, 4000);
         const audioDataUrl =
@@ -438,14 +449,34 @@ async function startServer() {
           kind === 'image' && isMediaProvider(event.mediaProvider)
             ? event.mediaProvider
             : undefined;
+        const rawSharedCode =
+          kind === 'contact' ? String(event.sharedCode || '').trim() : '';
+        const sharedCode =
+          kind === 'contact' && CODE_REGEX.test(rawSharedCode) ? rawSharedCode : undefined;
+        const sharedName =
+          kind === 'contact' && typeof event.sharedName === 'string'
+            ? event.sharedName.trim().slice(0, 40) || undefined
+            : undefined;
         const id = String(event.id || '');
         const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
         const isAutoMessage = Boolean(event.isAutoMessage);
 
         if (!CODE_REGEX.test(toCode) || !id) return;
-        if (kind === 'text' && !text) return;
-        if (kind === 'voice' && !audioDataUrl) return;
-        if (kind === 'image' && !mediaUrl) return;
+        const isPayloadValid =
+          (kind === 'text' && Boolean(text)) ||
+          (kind === 'voice' && Boolean(audioDataUrl)) ||
+          (kind === 'image' && Boolean(mediaUrl)) ||
+          (kind === 'contact' && Boolean(sharedCode));
+
+        if (!isPayloadValid) {
+          sendJson(ws, {
+            type: 'message_ack',
+            id,
+            toCode,
+            delivered: false,
+          });
+          return;
+        }
 
         subscribePresence(ws.userCode, toCode);
 
@@ -462,11 +493,19 @@ async function startServer() {
             kind,
             text:
               text ||
-              (kind === 'voice' ? 'Voice message' : kind === 'image' ? 'GIF / Meme' : ''),
+              (kind === 'voice'
+                ? 'Voice message'
+                : kind === 'image'
+                ? 'GIF / Meme'
+                : kind === 'contact'
+                ? `Friend Code: ${sharedCode}`
+                : ''),
             audioDataUrl,
             audioDurationSec,
             mediaUrl,
             mediaProvider,
+            sharedCode,
+            sharedName,
             timestamp,
             isAutoMessage,
           });
@@ -487,7 +526,7 @@ async function startServer() {
         const emoji = String(event.emoji || '').trim();
         const action = event.action === 'remove' ? 'remove' : 'add';
 
-        if (!CODE_REGEX.test(toCode) || !messageId || !emoji || emoji.length > 16) return;
+        if (!CODE_REGEX.test(toCode) || !messageId || !emoji || emoji.length > 32) return;
 
         const recipient = clientsByCode.get(toCode);
         if (recipient && recipient.readyState === WebSocket.OPEN) {
@@ -658,7 +697,7 @@ async function startServer() {
         const toCode = String(event.toCode || '').toUpperCase().trim();
         const callId = String(event.callId || '').trim();
         const emoji = String(event.emoji || '').trim();
-        if (!CODE_REGEX.test(toCode) || !callId || !emoji || emoji.length > 16) {
+        if (!CODE_REGEX.test(toCode) || !callId || !emoji || emoji.length > 32) {
           return;
         }
 
@@ -719,6 +758,98 @@ async function startServer() {
   });
 
   let imgflipCache: { items: NormalizedMediaItem[]; fetchedAt: number } | null = null;
+  let emojiCatalogCache: { items: EmojiItem[]; fetchedAt: number } | null = null;
+  let emojiFetchInFlight: Promise<EmojiItem[]> | null = null;
+
+  function cleanEmojiName(raw: unknown): string {
+    const str = typeof raw === 'string' ? raw.trim() : '';
+    return str.replace(/^E\d+\.\d+\s+/i, '').slice(0, 80);
+  }
+
+  async function loadUpstreamEmojis(apiKey: string): Promise<EmojiItem[]> {
+    if (emojiCatalogCache && Date.now() - emojiCatalogCache.fetchedAt < EMOJI_CACHE_TTL_MS) {
+      return emojiCatalogCache.items;
+    }
+    if (emojiFetchInFlight) {
+      return emojiFetchInFlight;
+    }
+
+    emojiFetchInFlight = (async () => {
+      const endpoint = `https://emoji-api.com/emojis?access_key=${encodeURIComponent(apiKey)}`;
+      const upstream = await fetch(endpoint, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (!upstream.ok) {
+        if (emojiCatalogCache) {
+          return emojiCatalogCache.items;
+        }
+        const statusErr = new Error(
+          upstream.status === 429
+            ? 'Emoji API rate limit reached. Please wait a moment and try again.'
+            : 'Unable to fetch emojis from Emoji API right now.'
+        ) as Error & { statusCode?: number };
+        statusErr.statusCode = upstream.status === 429 ? 429 : 502;
+        throw statusErr;
+      }
+
+      const payload = (await upstream.json()) as unknown;
+      if (!Array.isArray(payload)) {
+        if (emojiCatalogCache) {
+          return emojiCatalogCache.items;
+        }
+        const apiErr = payload as { status?: string; message?: string };
+        const err = new Error(apiErr?.message || 'Invalid response from Emoji API.') as Error & {
+          statusCode?: number;
+        };
+        err.statusCode = 502;
+        throw err;
+      }
+
+      const normalized: EmojiItem[] = [];
+      const seenChars = new Set<string>();
+
+      for (const rawItem of payload) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const entry = rawItem as Record<string, unknown>;
+        const character = typeof entry.character === 'string' ? entry.character.trim() : '';
+        const group = typeof entry.group === 'string' ? entry.group.trim() : '';
+        if (!character || character.length > 32 || !EMOJI_GROUP_SET.has(group)) continue;
+        if (seenChars.has(character)) continue;
+        seenChars.add(character);
+
+        const name = cleanEmojiName(entry.unicodeName) || String(entry.slug || 'emoji');
+        const slug =
+          typeof entry.slug === 'string' && entry.slug.trim()
+            ? entry.slug.trim().slice(0, 80)
+            : `emoji-${normalized.length}`;
+        const rawKeywords = Array.isArray(entry.keywords) ? entry.keywords : [];
+        const keywords: string[] = [];
+        for (const kw of rawKeywords) {
+          if (typeof kw === 'string' && kw.trim()) {
+            keywords.push(kw.trim().toLowerCase().slice(0, 32));
+            if (keywords.length >= 12) break;
+          }
+        }
+
+        normalized.push({
+          slug,
+          character,
+          name,
+          group: group as EmojiGroupId,
+          keywords,
+        });
+      }
+
+      emojiCatalogCache = { items: normalized, fetchedAt: Date.now() };
+      return normalized;
+    })().finally(() => {
+      emojiFetchInFlight = null;
+    });
+
+    return emojiFetchInFlight;
+  }
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, activeUsers: clientsByCode.size });
@@ -736,7 +867,7 @@ async function startServer() {
       return;
     }
     if (!CODE_REGEX.test(friendCode)) {
-      res.status(400).json({ error: 'Friend Code must be 6 letters or numbers.' });
+      res.status(400).json({ error: 'Friend Code must be 6 digits (0-9).' });
       return;
     }
     if (password.length < 8 || password.length > 128) {
@@ -1090,6 +1221,93 @@ async function startServer() {
     } catch {
       res.status(502).json({ error: 'Network error while reaching GIPHY.' });
     }
+  });
+
+  app.get('/api/emojis', async (req, res) => {
+    const apiKey = process.env.EMOJI_API_KEY?.trim();
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 80) : '';
+    const rawCategory =
+      typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : 'all';
+    const category = EMOJI_GROUP_SET.has(rawCategory) ? (rawCategory as EmojiGroupId) : 'all';
+
+    const parsedLimit = Number(req.query.limit);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.max(20, Math.min(400, Math.floor(parsedLimit)))
+      : 120;
+    const parsedOffset = Number(req.query.offset);
+    const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? Math.floor(parsedOffset) : 0;
+
+    let catalog: EmojiItem[] = BUILTIN_EMOJI_CATALOG;
+    let source: 'emoji-api' | 'builtin' = 'builtin';
+
+    if (apiKey) {
+      try {
+        catalog = await loadUpstreamEmojis(apiKey);
+        source = 'emoji-api';
+      } catch (err) {
+        const statusErr = err as Error & { statusCode?: number };
+        res.status(statusErr.statusCode || 502).json({
+          error: statusErr.message || 'Unable to load emoji library right now.',
+        });
+        return;
+      }
+    }
+
+    let filtered =
+      category === 'all' ? catalog : catalog.filter((item) => item.group === category);
+
+    if (rawQ) {
+      const terms = rawQ.split(/\s+/).filter(Boolean).slice(0, 5);
+      const scored: Array<{ item: EmojiItem; score: number }> = [];
+
+      for (const item of filtered) {
+        const nameLower = item.name.toLowerCase();
+        const slugLower = item.slug.toLowerCase();
+        const kws = item.keywords ?? [];
+
+        let totalScore = 0;
+        let matchesAll = true;
+        for (const term of terms) {
+          if (nameLower === term || slugLower === term) {
+            totalScore += 100;
+          } else if (nameLower.startsWith(term) || slugLower.startsWith(term)) {
+            totalScore += 60;
+          } else if (nameLower.includes(term) || slugLower.includes(term)) {
+            totalScore += 35;
+          } else if (kws.some((k) => k === term)) {
+            totalScore += 30;
+          } else if (kws.some((k) => k.startsWith(term))) {
+            totalScore += 20;
+          } else if (kws.some((k) => k.includes(term))) {
+            totalScore += 10;
+          } else {
+            matchesAll = false;
+            break;
+          }
+        }
+        if (matchesAll) {
+          scored.push({ item, score: totalScore });
+        }
+      }
+
+      scored.sort((a, b) => b.score - a.score);
+      filtered = scored.map((entry) => entry.item);
+    }
+
+    const total = filtered.length;
+    const pageItems = filtered.slice(offset, offset + limit).map((item) => ({
+      slug: item.slug,
+      character: item.character,
+      name: item.name,
+      group: item.group,
+    }));
+
+    res.json({
+      items: pageItems,
+      total,
+      hasMore: offset + pageItems.length < total,
+      source,
+    });
   });
 
   if (process.env.NODE_ENV !== 'production') {

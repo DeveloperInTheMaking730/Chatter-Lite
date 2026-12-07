@@ -18,6 +18,7 @@ export interface ChatTransport {
 
 const MAX_RECONNECT_DELAY_MS = 8000;
 const MAX_PENDING_QUEUE = 50;
+const SESSION_REPLACED_CLOSE_CODE = 4001;
 
 /**
  * Real-time WebSocket transport with automatic reconnection and bounded outbound queue.
@@ -26,6 +27,7 @@ export class WebSocketTransport implements ChatTransport {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private closedByClient = false;
+  private replacedByNewSession = false;
   private reconnectAttempts = 0;
   private pendingQueue: ClientInboundEvent[] = [];
   private url: string;
@@ -40,7 +42,10 @@ export class WebSocketTransport implements ChatTransport {
 
   connect(): void {
     this.closedByClient = false;
+    this.replacedByNewSession = false;
     this.clearReconnectTimer();
+    this.cleanupSocket(this.ws);
+    this.ws = null;
     this.callbacks.onStateChange('connecting');
 
     try {
@@ -48,6 +53,7 @@ export class WebSocketTransport implements ChatTransport {
       this.ws = socket;
 
       socket.onopen = () => {
+        if (this.ws !== socket || this.closedByClient) return;
         this.reconnectAttempts = 0;
         this.callbacks.onStateChange('connected');
         this.rawSend({
@@ -62,6 +68,7 @@ export class WebSocketTransport implements ChatTransport {
       };
 
       socket.onmessage = (msg) => {
+        if (this.ws !== socket || this.closedByClient) return;
         try {
           const parsed = JSON.parse(String(msg.data)) as ServerOutboundEvent;
           this.callbacks.onEvent(parsed);
@@ -71,20 +78,34 @@ export class WebSocketTransport implements ChatTransport {
       };
 
       socket.onerror = () => {
+        if (this.ws !== socket || this.closedByClient) return;
         this.callbacks.onStateChange('error', 'Unable to reach WebSocket server');
       };
 
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
+        if (this.ws !== socket) return;
         this.ws = null;
+
         if (this.closedByClient) {
           this.callbacks.onStateChange('disconnected');
           return;
         }
+
+        if (ev.code === SESSION_REPLACED_CLOSE_CODE) {
+          this.replacedByNewSession = true;
+          this.pendingQueue = [];
+          this.callbacks.onStateChange(
+            'error',
+            'This Friend Code was opened in another tab.'
+          );
+          return;
+        }
+
         this.callbacks.onStateChange('connecting', 'Reconnecting...');
         const delay = Math.min(1000 * Math.pow(1.6, this.reconnectAttempts), MAX_RECONNECT_DELAY_MS);
         this.reconnectAttempts += 1;
         this.reconnectTimer = window.setTimeout(() => {
-          if (!this.closedByClient) {
+          if (!this.closedByClient && !this.replacedByNewSession) {
             this.connect();
           }
         }, delay);
@@ -98,21 +119,15 @@ export class WebSocketTransport implements ChatTransport {
     this.closedByClient = true;
     this.clearReconnectTimer();
     this.pendingQueue = [];
-    if (this.ws) {
-      this.ws.onopen = null;
-      this.ws.onmessage = null;
-      this.ws.onerror = null;
-      this.ws.onclose = null;
-      this.ws.close();
-      this.ws = null;
-    }
+    this.cleanupSocket(this.ws);
+    this.ws = null;
     this.callbacks.onStateChange('disconnected');
   }
 
   send(event: ClientInboundEvent): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.rawSend(event);
-    } else if (!this.closedByClient) {
+    } else if (!this.closedByClient && !this.replacedByNewSession) {
       if (this.pendingQueue.length >= MAX_PENDING_QUEUE) {
         this.pendingQueue.shift();
       }
@@ -123,6 +138,20 @@ export class WebSocketTransport implements ChatTransport {
   private rawSend(event: ClientInboundEvent): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(event));
+    }
+  }
+
+  private cleanupSocket(socket: WebSocket | null): void {
+    if (!socket) return;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    if (
+      socket.readyState === WebSocket.OPEN ||
+      socket.readyState === WebSocket.CONNECTING
+    ) {
+      socket.close();
     }
   }
 

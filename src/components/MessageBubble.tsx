@@ -1,7 +1,21 @@
-import { memo } from 'react';
-import { Check, CheckCheck, Copy, SmilePlus } from 'lucide-react';
+import { Fragment, memo } from 'react';
+import {
+  Check,
+  CheckCheck,
+  Copy,
+  ExternalLink,
+  MessageSquare,
+  Plus,
+  SmilePlus,
+  UserPlus,
+} from 'lucide-react';
 import { formatTime } from '../lib/friendCode';
-import type { ChatMessage, PerformanceMode } from '../types/chat';
+import { tokenizeMessageText } from '../lib/messageParser';
+import type {
+  ChatMessage,
+  PerformanceMode,
+  ThreadConnectionStatus,
+} from '../types/chat';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
 const QUICK_REACTIONS = [
@@ -27,12 +41,15 @@ interface MessageBubbleProps {
   myCode: string;
   threadCode: string;
   perfMode: PerformanceMode;
+  contactStatuses: Record<string, ThreadConnectionStatus>;
   isPickerOpen: boolean;
   isUrlCopied: boolean;
   onTogglePicker: (messageId: string) => void;
   onClosePicker: () => void;
+  onOpenFullReactionPicker: (messageId: string) => void;
   onToggleReaction: (targetCode: string, messageId: string, emoji: string) => void;
   onCopyMediaUrl: (messageId: string, url: string) => void;
+  onAddContact: (code: string, name?: string) => void;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -40,18 +57,112 @@ export const MessageBubble = memo(function MessageBubble({
   myCode,
   threadCode,
   perfMode,
+  contactStatuses,
   isPickerOpen,
   isUrlCopied,
   onTogglePicker,
   onClosePicker,
+  onOpenFullReactionPicker,
   onToggleReaction,
   onCopyMediaUrl,
+  onAddContact,
 }: MessageBubbleProps) {
   const isMine = message.senderCode === myCode;
   const isFeather = perfMode === 'feather';
   const reactionEntries = Object.entries(message.reactions ?? {}).filter(
     ([, users]) => users.length > 0
   );
+
+  const renderContactActionLabel = (code: string) => {
+    if (code === myCode) return 'You';
+    const status = contactStatuses[code];
+    if (status === 'accepted') return 'Open Chat';
+    if (status === 'pending_outgoing') return 'Request Sent';
+    return 'Add Contact';
+  };
+
+  const renderRichText = (rawText: string) => {
+    const segments = tokenizeMessageText(rawText);
+    if (segments.length === 0) return rawText;
+
+    return segments.map((seg, idx) => {
+      if (seg.type === 'text') {
+        return <Fragment key={idx}>{seg.value}</Fragment>;
+      }
+
+      if (seg.type === 'link') {
+        return (
+          <a
+            key={idx}
+            href={seg.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`Open ${seg.href}`}
+            className={`inline items-center gap-0.5 font-medium underline underline-offset-2 break-all ${
+              isMine
+                ? 'text-white decoration-blue-200 hover:text-blue-100'
+                : 'text-blue-600 decoration-blue-500/60 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300'
+            }`}
+          >
+            <span>{seg.display}</span>
+            <ExternalLink className="ml-1 inline h-3 w-3 align-text-bottom opacity-80" aria-hidden="true" />
+          </a>
+        );
+      }
+
+      const isSelfCode = seg.code === myCode;
+      if (isSelfCode) {
+        return (
+          <span
+            key={idx}
+            className={`mx-0.5 inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+              isMine
+                ? 'bg-blue-500/45 text-white'
+                : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+            }`}
+          >
+            {seg.code}
+          </span>
+        );
+      }
+
+      const status = contactStatuses[seg.code];
+      const isAccepted = status === 'accepted';
+      const isPending = status === 'pending_outgoing';
+
+      return (
+        <button
+          key={idx}
+          type="button"
+          onClick={() => onAddContact(seg.code)}
+          title={
+            isAccepted
+              ? `Open chat with ${seg.code}`
+              : isPending
+              ? `Connection request sent to ${seg.code}`
+              : `Click to add ${seg.code} as a contact`
+          }
+          className={`mx-0.5 inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 align-baseline text-xs font-semibold transition-colors whitespace-nowrap ${
+            isMine
+              ? 'border-white/30 bg-white/15 text-white hover:bg-white/25'
+              : isAccepted
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-950'
+              : 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60'
+          }`}
+        >
+          {isAccepted ? (
+            <MessageSquare className="h-3 w-3 shrink-0" />
+          ) : (
+            <UserPlus className="h-3 w-3 shrink-0" />
+          )}
+          <span className="font-mono tabular-nums">{seg.code}</span>
+          <span className="text-[11px] opacity-90">
+            · {isAccepted ? 'Chat' : isPending ? 'Sent' : 'Add'}
+          </span>
+        </button>
+      );
+    });
+  };
 
   return (
     <div
@@ -136,8 +247,54 @@ export const MessageBubble = memo(function MessageBubble({
                 </button>
               </div>
             </div>
+          ) : message.kind === 'contact' && message.sharedCode ? (
+            <div className="min-w-[200px] space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p
+                    className={`text-[11px] font-medium ${
+                      isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Shared Friend Code
+                  </p>
+                  <p className="truncate text-sm font-semibold">
+                    {message.sharedName || `Friend ${message.sharedCode}`}
+                  </p>
+                </div>
+                <span
+                  className={`shrink-0 rounded-lg px-2.5 py-1 font-mono text-sm font-bold tracking-[0.14em] tabular-nums ${
+                    isMine
+                      ? 'bg-blue-500/50 text-white'
+                      : 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  {message.sharedCode}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={message.sharedCode === myCode}
+                onClick={() => onAddContact(message.sharedCode!, message.sharedName)}
+                className={`inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap ${
+                  isMine
+                    ? 'bg-white text-blue-700 hover:bg-blue-50'
+                    : contactStatuses[message.sharedCode] === 'accepted'
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-blue-600 text-white hover:bg-blue-700'
+                }`}
+              >
+                {contactStatuses[message.sharedCode] === 'accepted' ? (
+                  <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{renderContactActionLabel(message.sharedCode)}</span>
+              </button>
+            </div>
           ) : (
-            message.text
+            renderRichText(message.text)
           )}
         </div>
 
@@ -172,33 +329,48 @@ export const MessageBubble = memo(function MessageBubble({
             <div
               role="menu"
               aria-label="Choose an emoji reaction"
-              className={`absolute bottom-9 z-30 grid w-60 max-w-[calc(100vw-3rem)] grid-cols-6 gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900 ${
+              className={`absolute bottom-9 z-30 w-60 max-w-[calc(100vw-3rem)] rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900 ${
                 isMine ? 'right-0' : 'left-0'
               }`}
             >
-              {QUICK_REACTIONS.map((emoji) => {
-                const hasReacted = Boolean(message.reactions?.[emoji]?.includes(myCode));
-                return (
-                  <button
-                    key={emoji}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onToggleReaction(threadCode, message.id, emoji);
-                      onClosePicker();
-                    }}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-slate-100 dark:hover:bg-slate-800 ${
-                      isFeather ? '' : 'transition-transform hover:scale-110'
-                    } ${
-                      hasReacted
-                        ? 'bg-blue-50 ring-1 ring-blue-300 dark:bg-blue-950/70 dark:ring-blue-700'
-                        : ''
-                    }`}
-                  >
-                    {emoji}
-                  </button>
-                );
-              })}
+              <div className="grid grid-cols-6 gap-1">
+                {QUICK_REACTIONS.map((emoji) => {
+                  const hasReacted = Boolean(message.reactions?.[emoji]?.includes(myCode));
+                  return (
+                    <button
+                      key={emoji}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onToggleReaction(threadCode, message.id, emoji);
+                        onClosePicker();
+                      }}
+                      className={`flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                        isFeather ? '' : 'transition-transform hover:scale-110'
+                      } ${
+                        hasReacted
+                          ? 'bg-blue-50 ring-1 ring-blue-300 dark:bg-blue-950/70 dark:ring-blue-700'
+                          : ''
+                      }`}
+                    >
+                      {emoji}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClosePicker();
+                  onOpenFullReactionPicker(message.id);
+                }}
+                className="mt-2 flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>More emojis...</span>
+              </button>
             </div>
           )}
         </div>

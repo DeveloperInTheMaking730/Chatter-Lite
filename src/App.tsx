@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { useCallManager } from './hooks/useCallManager';
-import { createMessageId, getDefaultWebSocketUrl } from './lib/friendCode';
+import { createMessageId, getDefaultWebSocketUrl, isValidFriendCode } from './lib/friendCode';
 import { WebSocketTransport, type ChatTransport } from './lib/transport';
 import type {
   AuthenticatedAccount,
@@ -19,6 +19,8 @@ import type {
 
 const SESSION_PROFILE_KEY = 'chatterlite_session_profile_v1';
 const SESSION_AUTO_MESSAGE_KEY = 'chatterlite_auto_message_v1';
+const SESSION_THREADS_PREFIX = 'chatterlite_threads_v1:';
+const SESSION_ACTIVE_CHAT_PREFIX = 'chatterlite_active_chat_v1:';
 const THEME_STORAGE_KEY = 'chatterlite_theme_v1';
 const PERF_MODE_STORAGE_KEY = 'chatterlite_perf_mode_v1';
 const MAX_MESSAGES_PER_THREAD = 150;
@@ -37,7 +39,74 @@ function readStoredProfile(): UserProfile | null {
     const raw = sessionStorage.getItem(SESSION_PROFILE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as UserProfile;
-    if (parsed?.name && parsed?.code) return parsed;
+    if (parsed?.name && parsed?.code && isValidFriendCode(parsed.code)) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredThreads(profileCode: string | null): Record<string, ChatThread> {
+  if (!profileCode || !isValidFriendCode(profileCode)) return {};
+  try {
+    const raw = sessionStorage.getItem(`${SESSION_THREADS_PREFIX}${profileCode}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, ChatThread>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const sanitized: Record<string, ChatThread> = {};
+    for (const [code, thread] of Object.entries(parsed)) {
+      if (!isValidFriendCode(code) || !thread || !Array.isArray(thread.messages)) continue;
+      sanitized[code] = {
+        ...thread,
+        code,
+        online: false,
+        presence: 'offline',
+        isTyping: false,
+        messages: thread.messages.slice(-MAX_MESSAGES_PER_THREAD).map((m) =>
+          m.status === 'sending' ? { ...m, status: 'offline' as const } : m
+        ),
+      };
+    }
+    return sanitized;
+  } catch {
+    return {};
+  }
+}
+
+function persistStoredThreads(profileCode: string, threads: Record<string, ChatThread>): void {
+  if (!profileCode || !isValidFriendCode(profileCode)) return;
+  const key = `${SESSION_THREADS_PREFIX}${profileCode}`;
+  try {
+    sessionStorage.setItem(key, JSON.stringify(threads));
+  } catch {
+    // Strip large audio data URLs on quota overflow so text/contacts still persist
+    try {
+      const compact: Record<string, ChatThread> = {};
+      for (const [code, thread] of Object.entries(threads)) {
+        compact[code] = {
+          ...thread,
+          messages: thread.messages.slice(-50).map((m) =>
+            m.audioDataUrl ? { ...m, audioDataUrl: undefined } : m
+          ),
+        };
+      }
+      sessionStorage.setItem(key, JSON.stringify(compact));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
+
+function readStoredActiveChat(
+  profileCode: string | null,
+  storedThreads: Record<string, ChatThread>
+): string | null {
+  if (!profileCode) return null;
+  try {
+    const raw = sessionStorage.getItem(`${SESSION_ACTIVE_CHAT_PREFIX}${profileCode}`);
+    if (raw && isValidFriendCode(raw) && storedThreads[raw]) {
+      return raw;
+    }
     return null;
   } catch {
     return null;
@@ -115,7 +184,14 @@ function applyReaction(
 }
 
 export default function App() {
-  const [profile, setProfile] = useState<UserProfile | null>(readStoredProfile);
+  const [initialBootData] = useState(() => {
+    const storedProfile = readStoredProfile();
+    const storedThreads = readStoredThreads(storedProfile?.code ?? null);
+    const storedActiveChat = readStoredActiveChat(storedProfile?.code ?? null, storedThreads);
+    return { storedProfile, storedThreads, storedActiveChat };
+  });
+
+  const [profile, setProfile] = useState<UserProfile | null>(initialBootData.storedProfile);
   const [isDark, setIsDark] = useState<boolean>(readInitialDarkMode);
   const [perfMode, setPerfMode] = useState<PerformanceMode>(readInitialPerfMode);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
@@ -124,9 +200,13 @@ export default function App() {
   const [callExpandSignal, setCallExpandSignal] = useState(0);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [connectionDetail, setConnectionDetail] = useState<string | undefined>();
-  const [threads, setThreads] = useState<Record<string, ChatThread>>({});
+  const [threads, setThreads] = useState<Record<string, ChatThread>>(
+    initialBootData.storedThreads
+  );
   const [incomingRequests, setIncomingRequests] = useState<IncomingConnectionRequest[]>([]);
-  const [activeChatCode, setActiveChatCode] = useState<string | null>(null);
+  const [activeChatCode, setActiveChatCode] = useState<string | null>(
+    initialBootData.storedActiveChat
+  );
   const [accountCode, setAccountCode] = useState<string | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [autoMessageConfig, setAutoMessageConfig] =
@@ -138,8 +218,9 @@ export default function App() {
   const transportRef = useRef<ChatTransport | null>(null);
   const authTokenRef = useRef<string | null>(null);
   const profileRef = useRef<UserProfile | null>(profile);
-  const activeChatCodeRef = useRef<string | null>(null);
-  const threadsRef = useRef<Record<string, ChatThread>>({});
+  const activeChatCodeRef = useRef<string | null>(activeChatCode);
+  const threadsRef = useRef<Record<string, ChatThread>>(threads);
+  const incomingRequestsRef = useRef<IncomingConnectionRequest[]>(incomingRequests);
   const typingClearTimersRef = useRef<Record<string, number>>({});
   const autoMessageConfigRef = useRef<AutoMessageConfig>(autoMessageConfig);
   const autoRepliedPeersRef = useRef<Set<string>>(new Set());
@@ -251,11 +332,28 @@ export default function App() {
 
   useEffect(() => {
     activeChatCodeRef.current = activeChatCode;
-  }, [activeChatCode]);
+    if (!profile) return;
+    try {
+      if (activeChatCode) {
+        sessionStorage.setItem(`${SESSION_ACTIVE_CHAT_PREFIX}${profile.code}`, activeChatCode);
+      } else {
+        sessionStorage.removeItem(`${SESSION_ACTIVE_CHAT_PREFIX}${profile.code}`);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeChatCode, profile]);
 
   useEffect(() => {
     threadsRef.current = threads;
-  }, [threads]);
+    if (profile) {
+      persistStoredThreads(profile.code, threads);
+    }
+  }, [threads, profile]);
+
+  useEffect(() => {
+    incomingRequestsRef.current = incomingRequests;
+  }, [incomingRequests]);
 
   useEffect(() => {
     autoMessageConfigRef.current = autoMessageConfig;
@@ -328,6 +426,9 @@ export default function App() {
       if (autoMessageConfigRef.current.enabled) {
         transportRef.current?.send({ type: 'set_presence', presence: 'away' });
       }
+      Object.keys(threadsRef.current).forEach((code) => {
+        transportRef.current?.send({ type: 'lookup', targetCode: code });
+      });
       return;
     }
 
@@ -358,6 +459,42 @@ export default function App() {
     }
 
     if (event.type === 'connect_request') {
+      const currentProfile = profileRef.current;
+      const existingThread = threadsRef.current[event.fromCode];
+
+      // Auto-accept mutual connection requests so neither peer gets stuck waiting
+      if (
+        currentProfile &&
+        existingThread &&
+        (existingThread.connectionStatus === 'pending_outgoing' ||
+          existingThread.connectionStatus === 'accepted')
+      ) {
+        setIncomingRequests((prev) => prev.filter((req) => req.fromCode !== event.fromCode));
+        transportRef.current?.send({
+          type: 'connect_response',
+          fromCode: currentProfile.code,
+          fromName: currentProfile.name,
+          toCode: event.fromCode,
+          accepted: true,
+        });
+        setThreads((prev) => {
+          const target = prev[event.fromCode];
+          if (!target) return prev;
+          return {
+            ...prev,
+            [event.fromCode]: {
+              ...target,
+              name: event.fromName || target.name,
+              online: true,
+              presence: target.presence === 'away' ? 'away' : 'online',
+              connectionStatus: 'accepted',
+              lastActivity: Math.max(target.lastActivity, event.timestamp),
+            },
+          };
+        });
+        return;
+      }
+
       setIncomingRequests((prev) => {
         const filtered = prev.filter((req) => req.fromCode !== event.fromCode);
         return [
@@ -399,6 +536,9 @@ export default function App() {
     }
 
     if (event.type === 'connect_response') {
+      if (event.accepted) {
+        setIncomingRequests((prev) => prev.filter((req) => req.fromCode !== event.fromCode));
+      }
       setThreads((prev) => {
         const existing = prev[event.fromCode] ?? {
           code: event.fromCode,
@@ -432,6 +572,8 @@ export default function App() {
       const alreadyProcessed = Boolean(
         threadsRef.current[peerCode]?.messages.some((m) => m.id === event.id)
       );
+
+      setIncomingRequests((prev) => prev.filter((req) => req.fromCode !== peerCode));
 
       if (typingClearTimersRef.current[peerCode]) {
         window.clearTimeout(typingClearTimersRef.current[peerCode]);
@@ -480,6 +622,8 @@ export default function App() {
               audioDurationSec: event.audioDurationSec,
               mediaUrl: event.mediaUrl,
               mediaProvider: event.mediaProvider,
+              sharedCode: event.sharedCode,
+              sharedName: event.sharedName,
               timestamp: event.timestamp,
               isAutoMessage: event.isAutoMessage,
             }),
@@ -770,6 +914,13 @@ export default function App() {
     nextProfile: UserProfile,
     authSession?: { account: AuthenticatedAccount; token: string }
   ) => {
+    const restoredThreads = readStoredThreads(nextProfile.code);
+    const restoredActive = readStoredActiveChat(nextProfile.code, restoredThreads);
+    threadsRef.current = restoredThreads;
+    activeChatCodeRef.current = restoredActive;
+    setThreads(restoredThreads);
+    setActiveChatCode(restoredActive);
+    setIncomingRequests([]);
     setProfile(nextProfile);
     if (authSession) {
       setAccountCode(authSession.account.accountCode);
@@ -801,6 +952,7 @@ export default function App() {
   };
 
   const handleLeaveSession = () => {
+    const leavingCode = profileRef.current?.code;
     endCall(true);
     clearAllTypingTimers();
     transportRef.current?.disconnect();
@@ -821,6 +973,10 @@ export default function App() {
     setActiveChatCode(null);
     try {
       sessionStorage.removeItem(SESSION_PROFILE_KEY);
+      if (leavingCode) {
+        sessionStorage.removeItem(`${SESSION_THREADS_PREFIX}${leavingCode}`);
+        sessionStorage.removeItem(`${SESSION_ACTIVE_CHAT_PREFIX}${leavingCode}`);
+      }
       sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(resetAuto));
     } catch {
       // Ignore storage errors
@@ -843,55 +999,17 @@ export default function App() {
     transportRef.current?.send({ type: 'lookup', targetCode: code });
   }, []);
 
-  const handleStartChatWithCode = (targetCode: string) => {
-    if (!profile) return;
-    const existing = threadsRef.current[targetCode];
+  const handleRespondToConnection = useCallback((fromCode: string, accepted: boolean) => {
+    const currentProfile = profileRef.current;
+    if (!currentProfile) return;
 
-    // If already accepted, open the existing chat directly
-    if (existing && existing.connectionStatus === 'accepted') {
-      setThreads((prev) => ({
-        ...prev,
-        [targetCode]: { ...prev[targetCode], unreadCount: 0 },
-      }));
-      setActiveChatCode(targetCode);
-      transportRef.current?.send({ type: 'lookup', targetCode });
-      return;
-    }
-
-    setThreads((prev) => ({
-      ...prev,
-      [targetCode]: {
-        code: targetCode,
-        name: existing?.name || targetCode,
-        online: existing?.online ?? false,
-        isTyping: false,
-        connectionStatus: 'pending_outgoing',
-        unreadCount: 0,
-        lastActivity: Date.now(),
-        messages: existing?.messages ?? [],
-      },
-    }));
-    setActiveChatCode(targetCode);
-
-    transportRef.current?.send({
-      type: 'connect_request',
-      fromCode: profile.code,
-      fromName: profile.name,
-      toCode: targetCode,
-      timestamp: Date.now(),
-    });
-  };
-
-  const handleRespondToConnection = (fromCode: string, accepted: boolean) => {
-    if (!profile) return;
-
-    const req = incomingRequests.find((r) => r.fromCode === fromCode);
+    const req = incomingRequestsRef.current.find((r) => r.fromCode === fromCode);
     setIncomingRequests((prev) => prev.filter((r) => r.fromCode !== fromCode));
 
     transportRef.current?.send({
       type: 'connect_response',
-      fromCode: profile.code,
-      fromName: profile.name,
+      fromCode: currentProfile.code,
+      fromName: currentProfile.name,
       toCode: fromCode,
       accepted,
     });
@@ -905,6 +1023,7 @@ export default function App() {
             code: fromCode,
             name: req?.fromName || existing?.name || fromCode,
             online: true,
+            presence: existing?.presence === 'away' ? 'away' : 'online',
             isTyping: false,
             connectionStatus: 'accepted',
             unreadCount: 0,
@@ -916,7 +1035,64 @@ export default function App() {
       setActiveChatCode(fromCode);
       transportRef.current?.send({ type: 'lookup', targetCode: fromCode });
     }
-  };
+  }, []);
+
+  const handleStartChatWithCode = useCallback(
+    (targetCode: string, targetName?: string) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      if (targetCode === currentProfile.code) return;
+
+      // If target already sent us an incoming request, accept it immediately
+      const pendingInbound = incomingRequestsRef.current.find((r) => r.fromCode === targetCode);
+      if (pendingInbound) {
+        handleRespondToConnection(targetCode, true);
+        return;
+      }
+
+      const existing = threadsRef.current[targetCode];
+      const cleanTargetName = targetName?.trim();
+
+      // If already accepted, open the existing chat directly
+      if (existing && existing.connectionStatus === 'accepted') {
+        setThreads((prev) => ({
+          ...prev,
+          [targetCode]: { ...prev[targetCode], unreadCount: 0 },
+        }));
+        setActiveChatCode(targetCode);
+        transportRef.current?.send({ type: 'lookup', targetCode });
+        return;
+      }
+
+      setThreads((prev) => ({
+        ...prev,
+        [targetCode]: {
+          code: targetCode,
+          name:
+            existing?.name && existing.name !== targetCode
+              ? existing.name
+              : cleanTargetName || targetCode,
+          online: existing?.online ?? false,
+          presence: existing?.presence ?? 'offline',
+          isTyping: false,
+          connectionStatus: 'pending_outgoing',
+          unreadCount: 0,
+          lastActivity: Date.now(),
+          messages: existing?.messages ?? [],
+        },
+      }));
+      setActiveChatCode(targetCode);
+
+      transportRef.current?.send({
+        type: 'connect_request',
+        fromCode: currentProfile.code,
+        fromName: currentProfile.name,
+        toCode: targetCode,
+        timestamp: Date.now(),
+      });
+    },
+    [handleRespondToConnection]
+  );
 
   const handleSendMessage = (targetCode: string, text: string) => {
     if (!profile) return;
@@ -1091,6 +1267,67 @@ export default function App() {
     });
   };
 
+  const handleSendContactMessage = (
+    targetCode: string,
+    sharedCode: string,
+    sharedName?: string
+  ) => {
+    if (!profile || !isValidFriendCode(sharedCode)) return;
+    autoRepliedPeersRef.current.delete(targetCode);
+    const id = createMessageId();
+    const timestamp = Date.now();
+    const cleanName = sharedName?.trim().slice(0, 40) || undefined;
+    const summaryText = cleanName
+      ? `Shared contact: ${cleanName} (${sharedCode})`
+      : `Shared Friend Code: ${sharedCode}`;
+
+    setThreads((prev) => {
+      const existing = prev[targetCode] ?? {
+        code: targetCode,
+        name: targetCode,
+        online: false,
+        isTyping: false,
+        connectionStatus: 'accepted' as const,
+        unreadCount: 0,
+        lastActivity: timestamp,
+        messages: [],
+      };
+
+      return {
+        ...prev,
+        [targetCode]: {
+          ...existing,
+          lastActivity: timestamp,
+          messages: appendCappedMessage(existing.messages, {
+            id,
+            chatCode: targetCode,
+            senderCode: profile.code,
+            senderName: profile.name,
+            kind: 'contact',
+            text: summaryText,
+            sharedCode,
+            sharedName: cleanName,
+            timestamp,
+            status: 'sending',
+          }),
+        },
+      };
+    });
+
+    transportRef.current?.send({
+      type: 'message',
+      id,
+      fromCode: profile.code,
+      fromName: profile.name,
+      toCode: targetCode,
+      kind: 'contact',
+      text: summaryText,
+      sharedCode,
+      sharedName: cleanName,
+      timestamp,
+    });
+  };
+
   const handleToggleReaction = useCallback(
     (targetCode: string, messageId: string, emoji: string) => {
       const currentProfile = profileRef.current;
@@ -1204,6 +1441,7 @@ export default function App() {
         onSendMessage={handleSendMessage}
         onSendVoiceMessage={handleSendVoiceMessage}
         onSendMediaMessage={handleSendMediaMessage}
+        onSendContactMessage={handleSendContactMessage}
         onToggleReaction={handleToggleReaction}
         onTypingChange={handleTypingChange}
         onLeaveSession={handleLeaveSession}

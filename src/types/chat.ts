@@ -2,7 +2,7 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export type ThreadConnectionStatus = 'pending_outgoing' | 'accepted' | 'declined' | 'offline';
 
-export type MessageKind = 'text' | 'voice' | 'image';
+export type MessageKind = 'text' | 'voice' | 'image' | 'contact';
 
 export type MediaProvider = 'klipy' | 'imgflip' | 'giphy';
 
@@ -14,6 +14,27 @@ export interface MediaItem {
   provider: MediaProvider;
   width?: number;
   height?: number;
+}
+
+export type EmojiGroupId =
+  | 'smileys-emotion'
+  | 'people-body'
+  | 'animals-nature'
+  | 'food-drink'
+  | 'travel-places'
+  | 'activities'
+  | 'objects'
+  | 'symbols'
+  | 'flags';
+
+export type EmojiCategoryId = 'recent' | 'all' | EmojiGroupId;
+
+export interface EmojiItem {
+  slug: string;
+  character: string;
+  name: string;
+  group: EmojiGroupId;
+  keywords?: string[];
 }
 
 export type ReactionAction = 'add' | 'remove';
@@ -84,6 +105,8 @@ export interface ChatMessage {
   audioDurationSec?: number;
   mediaUrl?: string;
   mediaProvider?: MediaProvider;
+  sharedCode?: string;
+  sharedName?: string;
   reactions?: Record<string, string[]>;
   timestamp: number;
   status?: 'sending' | 'sent' | 'offline' | 'read';
@@ -145,6 +168,8 @@ export type ServerOutboundEvent =
       audioDurationSec?: number;
       mediaUrl?: string;
       mediaProvider?: MediaProvider;
+      sharedCode?: string;
+      sharedName?: string;
       timestamp: number;
       isAutoMessage?: boolean;
     }
@@ -253,6 +278,8 @@ export type ClientInboundEvent =
       audioDurationSec?: number;
       mediaUrl?: string;
       mediaProvider?: MediaProvider;
+      sharedCode?: string;
+      sharedName?: string;
       timestamp: number;
       isAutoMessage?: boolean;
     }

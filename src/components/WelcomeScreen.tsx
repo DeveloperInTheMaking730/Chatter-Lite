@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   Check,
@@ -6,14 +6,17 @@ import {
   Eye,
   EyeOff,
   Feather,
+  Grid3X3,
   KeyRound,
   Lock,
   LogIn,
+  Menu,
   Moon,
   Pencil,
   RefreshCw,
   ShieldCheck,
   Sun,
+  X,
 } from 'lucide-react';
 import {
   copyTextToClipboard,
@@ -25,6 +28,7 @@ import {
   normalizeFriendCode,
 } from '../lib/friendCode';
 import type { AuthenticatedAccount, PerformanceMode, UserProfile } from '../types/chat';
+import { NumericKeypad } from './NumericKeypad';
 
 interface WelcomeScreenProps {
   initialProfile: UserProfile | null;
@@ -52,8 +56,14 @@ export function WelcomeScreen({
 
   // New session state
   const [name, setName] = useState(initialProfile?.name ?? '');
-  const [code, setCode] = useState(initialProfile?.code ?? generateFriendCode());
+  const [code, setCode] = useState(() =>
+    initialProfile?.code && isValidFriendCode(initialProfile.code)
+      ? initialProfile.code
+      : generateFriendCode()
+  );
   const [isCustomizingCode, setIsCustomizingCode] = useState(false);
+  const [isKeypadMode, setIsKeypadMode] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [wantsPassword, setWantsPassword] = useState(false);
   const [createPassword, setCreatePassword] = useState('');
@@ -74,6 +84,25 @@ export function WelcomeScreen({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const handlePointerDown = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target?.closest('[data-welcome-mobile-menu]')) {
+        setIsMobileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setIsMobileMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMobileMenuOpen]);
 
   const handleRegenerate = () => {
     setCode(generateFriendCode());
@@ -104,7 +133,7 @@ export function WelcomeScreen({
       return;
     }
     if (!isValidFriendCode(cleanCode)) {
-      setError('Friend Code must be exactly 6 letters or numbers.');
+      setError('Friend Code must be exactly 6 digits (0-9).');
       return;
     }
 
@@ -203,12 +232,14 @@ export function WelcomeScreen({
   };
 
   return (
-    <div className="flex min-h-screen flex-col justify-between bg-slate-50 px-6 py-10 dark:bg-slate-950">
-      <header className="mx-auto flex w-full max-w-5xl items-center justify-between gap-8">
+    <div className="flex min-h-dvh flex-col justify-between bg-slate-50 px-4 py-6 sm:px-6 sm:py-10 dark:bg-slate-950">
+      <header className="relative mx-auto flex w-full max-w-5xl items-center justify-between gap-4 sm:gap-8">
         <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
           Chatter Lite
         </span>
-        <div className="flex items-center gap-2.5 shrink-0">
+
+        {/* Desktop Header Controls */}
+        <div className="hidden sm:flex items-center gap-2.5 shrink-0">
           <div
             role="group"
             aria-label="Performance mode"
@@ -253,9 +284,79 @@ export function WelcomeScreen({
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
         </div>
+
+        {/* Phone Header Menu Button */}
+        <div className="relative sm:hidden shrink-0" data-welcome-mobile-menu>
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen((prev) => !prev)}
+            aria-expanded={isMobileMenuOpen}
+            aria-haspopup="menu"
+            aria-label={isMobileMenuOpen ? 'Close menu' : 'Open menu'}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            {isMobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            <span>Menu</span>
+          </button>
+
+          {isMobileMenuOpen && (
+            <div
+              role="menu"
+              aria-label="App preferences"
+              className="absolute right-0 top-full z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            >
+              <div className="space-y-3">
+                <div>
+                  <p className="mb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Performance Mode
+                  </p>
+                  <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-950">
+                    <button
+                      type="button"
+                      onClick={() => onChangePerfMode('standard')}
+                      aria-pressed={perfMode === 'standard'}
+                      className={`min-h-[38px] rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                        perfMode === 'standard'
+                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Smooth
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangePerfMode('feather')}
+                      aria-pressed={perfMode === 'feather'}
+                      className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                        perfMode === 'feather'
+                          ? 'bg-white text-amber-700 shadow-sm dark:bg-slate-800 dark:text-amber-300'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <Feather className="h-3.5 w-3.5" />
+                      Feather
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleDark();
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <span>{isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}</span>
+                  {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </header>
 
-      <main className="mx-auto my-auto grid w-full max-w-5xl grid-cols-1 items-center gap-12 py-12 lg:grid-cols-12">
+      <main className="mx-auto my-auto grid w-full max-w-5xl grid-cols-1 items-center gap-8 py-8 sm:gap-12 sm:py-12 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-5">
           <h1
             className="text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-4xl"
@@ -264,17 +365,17 @@ export function WelcomeScreen({
             Direct 1-on-1 chat, on your terms.
           </h1>
           <p className="text-base leading-relaxed text-slate-600 dark:text-slate-300">
-            Jump straight in with a 6-character Friend Code, or set an account password to get a 15-character alphanumeric code for signing back in later.
+            Jump straight in with a simple 6-digit numeric Friend Code, or set an account password to get a 15-character alphanumeric code for signing back in later.
           </p>
 
           <ol className="space-y-3 border-t border-slate-200 pt-6 text-sm text-slate-600 dark:border-slate-800 dark:text-slate-300">
             <li className="flex items-baseline gap-3">
               <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">01.</span>
-              <span>Enter a display name, customize your 6-character code, and optionally set an account password.</span>
+              <span>Enter a display name, customize your 6-digit numeric code, and optionally set an account password.</span>
             </li>
             <li className="flex items-baseline gap-3">
               <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">02.</span>
-              <span>Share your Friend Code or log back in later using your 15-character alphanumeric account code.</span>
+              <span>Share your 6-digit Friend Code or log back in later using your 15-character alphanumeric account code.</span>
             </li>
             <li className="flex items-baseline gap-3">
               <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">03.</span>
@@ -424,68 +525,113 @@ export function WelcomeScreen({
                     />
                   </div>
 
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label htmlFor="friend-code-input" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
-                        Your Friend Code
+                        Your 6-Digit Friend Code
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => setIsCustomizingCode((prev) => !prev)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        {isCustomizingCode ? 'Done editing' : 'Customize code'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsCustomizingCode(true);
+                            setIsKeypadMode((prev) => !prev);
+                          }}
+                          aria-pressed={isKeypadMode}
+                          className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                            isKeypadMode
+                              ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Grid3X3 className="h-3 w-3" />
+                          Keypad Mode
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsCustomizingCode((prev) => {
+                              const next = !prev;
+                              if (!next) setIsKeypadMode(false);
+                              return next;
+                            });
+                          }}
+                          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/50 dark:hover:text-blue-300 whitespace-nowrap"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          {isCustomizingCode ? 'Done editing' : 'Customize code'}
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                       <input
                         id="friend-code-input"
                         type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
                         maxLength={6}
-                        readOnly={!isCustomizingCode}
                         value={code}
+                        onFocus={() => setIsCustomizingCode(true)}
                         onChange={(e) => {
+                          setIsCustomizingCode(true);
                           setCode(normalizeFriendCode(e.target.value));
                           if (error) setError(null);
                         }}
-                        aria-label="Your 6-character Friend Code"
-                        className={`min-w-0 flex-1 rounded-xl border px-4 py-3 font-mono text-lg font-semibold tracking-[0.25em] transition-colors focus:outline-none ${
+                        placeholder="482910"
+                        aria-label="Your 6-digit numeric Friend Code"
+                        className={`min-w-0 w-full flex-1 rounded-xl border px-4 py-3 font-mono text-lg font-semibold tracking-[0.25em] transition-colors focus:outline-none tabular-nums ${
                           isCustomizingCode
                             ? 'border-blue-600 bg-white text-slate-900 ring-2 ring-blue-600/15 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900'
-                            : 'border-slate-200 bg-slate-50 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+                            : 'border-slate-200 bg-slate-50 text-slate-900 focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900'
                         }`}
                       />
 
-                      <button
-                        type="button"
-                        onClick={handleCopy}
-                        className="inline-flex h-[46px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-                      >
-                        {copiedCode ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                            Copy
-                          </>
-                        )}
-                      </button>
+                      <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleCopy}
+                          className="inline-flex h-[46px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        >
+                          {copiedCode ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                              Copy
+                            </>
+                          )}
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={handleRegenerate}
-                        className="inline-flex h-[46px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-                        title="Generate a new random Friend Code"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                        New
-                      </button>
+                        <button
+                          type="button"
+                          onClick={handleRegenerate}
+                          className="inline-flex h-[46px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                          title="Generate a new random 6-digit Friend Code"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                          New
+                        </button>
+                      </div>
                     </div>
+
+                    {isKeypadMode && (
+                      <NumericKeypad
+                        value={code}
+                        onChange={(nextVal) => {
+                          setIsCustomizingCode(true);
+                          setCode(nextVal);
+                          if (error) setError(null);
+                        }}
+                        perfMode={perfMode}
+                        label="Friend Code Keypad"
+                        onDone={() => setIsKeypadMode(false)}
+                        doneLabel="Close Keypad"
+                      />
+                    )}
                   </div>
 
                   {/* Optional Account Password Toggle */}

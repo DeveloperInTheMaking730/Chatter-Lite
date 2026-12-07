@@ -282,14 +282,27 @@ export function useCallManager({
           added = true;
         }
 
+        const emitRemoteSnapshot = () => {
+          const base = remoteStreamRef.current;
+          if (!base) return;
+          const next = new MediaStream(base.getTracks());
+          remoteStreamRef.current = next;
+          setRemoteStream(next);
+        };
+
         if (added) {
-          const refreshed = new MediaStream(targetStream.getTracks());
-          remoteStreamRef.current = refreshed;
-          setRemoteStream(refreshed);
+          emitRemoteSnapshot();
         }
 
         ev.track.onunmute = () => {
+          emitRemoteSnapshot();
           markConnectedIfReady(true);
+        };
+        ev.track.onmute = () => {
+          emitRemoteSnapshot();
+        };
+        ev.track.onended = () => {
+          emitRemoteSnapshot();
         };
         if (!ev.track.muted) {
           markConnectedIfReady(true);
@@ -885,6 +898,11 @@ export function useCallManager({
 
         try {
           if (event.signal.kind === 'offer') {
+            const isPolite = me.code < active.peerCode;
+            if (pc.signalingState !== 'stable') {
+              if (!isPolite) return;
+              await pc.setLocalDescription({ type: 'rollback' });
+            }
             await pc.setRemoteDescription(new RTCSessionDescription(event.signal.sdp));
             await flushPendingIce(pc);
             const answer = await pc.createAnswer();
@@ -901,11 +919,17 @@ export function useCallManager({
               signal: { kind: 'answer', sdp: sdpPayload },
             });
           } else if (event.signal.kind === 'answer') {
-            await pc.setRemoteDescription(new RTCSessionDescription(event.signal.sdp));
-            await flushPendingIce(pc);
+            if (pc.signalingState === 'have-local-offer') {
+              await pc.setRemoteDescription(new RTCSessionDescription(event.signal.sdp));
+              await flushPendingIce(pc);
+            }
           } else if (event.signal.kind === 'ice') {
             if (pc.remoteDescription) {
-              await pc.addIceCandidate(new RTCIceCandidate(event.signal.candidate));
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(event.signal.candidate));
+              } catch {
+                // Ignore stale/incompatible ICE candidates without ending the call
+              }
             } else {
               pendingIceRef.current.push(event.signal.candidate);
             }

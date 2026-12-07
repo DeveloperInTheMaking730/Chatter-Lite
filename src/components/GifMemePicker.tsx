@@ -33,6 +33,7 @@ export function GifMemePicker({
   const [loadingTab, setLoadingTab] = useState<MediaProvider | null>(null);
   const [errorByTab, setErrorByTab] = useState<Partial<Record<MediaProvider, string>>>({});
   const [showAllMemes, setShowAllMemes] = useState(false);
+  const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
 
   const cacheRef = useRef<Map<string, MediaItem[]>>(new Map());
   const imgflipLoadedRef = useRef(false);
@@ -265,7 +266,7 @@ export function GifMemePicker({
       </div>
 
       {/* Media Grid */}
-      <div className="h-72 overflow-y-auto p-3">
+      <div className="h-56 max-h-[45dvh] overflow-y-auto p-3 sm:h-72">
         {isLoading && visibleItems.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <Loader2 className="h-5 w-5 animate-spin text-blue-600 dark:text-blue-400" />
@@ -302,30 +303,45 @@ export function GifMemePicker({
         ) : (
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {visibleItems.map((item) => (
-                <button
-                  key={`${item.provider}-${item.id}`}
-                  type="button"
-                  onClick={() => onSelectMedia(item)}
-                  title={`${item.title} — Click to send & copy URL`}
-                  className="group relative aspect-square overflow-hidden rounded-xl border border-slate-200 bg-slate-100 text-left transition-colors hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-600 dark:border-slate-800 dark:bg-slate-950 dark:hover:border-blue-400"
-                >
-                  <img
-                    src={item.previewUrl}
-                    alt={item.title}
-                    loading="lazy"
-                    decoding="async"
-                    className={`h-full w-full object-cover ${
-                      isFeather ? '' : 'transition-transform duration-200 group-hover:scale-[1.03]'
-                    }`}
-                  />
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-slate-950/80 px-2 py-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus:opacity-100">
-                    <p className="truncate text-[10px] font-medium text-white">
-                      {item.title}
-                    </p>
-                  </div>
-                </button>
-              ))}
+              {visibleItems.map((item) => {
+                const itemKey = `${item.provider}-${item.id}`;
+                const isBroken = Boolean(brokenIds[itemKey]);
+                return (
+                  <button
+                    key={itemKey}
+                    type="button"
+                    onClick={() => onSelectMedia(item)}
+                    title={`${item.title} — Click to send & copy URL`}
+                    className="group relative aspect-square overflow-hidden rounded-xl border border-slate-200 bg-slate-100 text-left transition-colors hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-600 dark:border-slate-800 dark:bg-slate-950 dark:hover:border-blue-400"
+                  >
+                    {isBroken ? (
+                      <div className="flex h-full w-full items-center justify-center p-2 text-center">
+                        <span className="line-clamp-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          {item.title}
+                        </span>
+                      </div>
+                    ) : (
+                      <img
+                        src={item.previewUrl}
+                        alt={item.title}
+                        loading="lazy"
+                        decoding="async"
+                        onError={() =>
+                          setBrokenIds((prev) => ({ ...prev, [itemKey]: true }))
+                        }
+                        className={`h-full w-full object-cover ${
+                          isFeather ? '' : 'transition-transform duration-200 group-hover:scale-[1.03]'
+                        }`}
+                      />
+                    )}
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-slate-950/80 px-2 py-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus:opacity-100">
+                      <p className="truncate text-[10px] font-medium text-white">
+                        {item.title}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
             {hasMoreMemes && (
               <button

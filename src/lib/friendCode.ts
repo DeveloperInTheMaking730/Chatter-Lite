@@ -1,4 +1,4 @@
-const FRIEND_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const FRIEND_CODE_ALPHABET = '0123456789';
 
 export function generateFriendCode(length = 6): string {
   const bytes = new Uint8Array(length);
@@ -18,11 +18,11 @@ export function generateFriendCode(length = 6): string {
 }
 
 export function normalizeFriendCode(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  return raw.replace(/\D/g, '').slice(0, 6);
 }
 
 export function isValidFriendCode(code: string): boolean {
-  return /^[A-Z0-9]{6}$/.test(code);
+  return /^\d{6}$/.test(code);
 }
 
 export function normalizeAccountCode(raw: string): string {

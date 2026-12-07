@@ -9,6 +9,7 @@ import {
   Phone,
   PhoneOff,
   PictureInPicture2,
+  Plus,
   Shrink,
   SlidersHorizontal,
   SmilePlus,
@@ -16,6 +17,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import type { CallReaction, CallSession, PerformanceMode } from '../types/chat';
+import { EmojiPicker } from './EmojiPicker';
 
 const CALL_REACTIONS = ['👍', '❤️', '😂', '👏', '🎉', '🔥', '😮', '🙌'];
 const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
@@ -96,6 +98,7 @@ export function CallOverlay({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [isDeviceMenuOpen, setIsDeviceMenuOpen] = useState(false);
   const [isReactionTrayOpen, setIsReactionTrayOpen] = useState(false);
+  const [isFullCallEmojiOpen, setIsFullCallEmojiOpen] = useState(false);
 
   const callDialogRef = useRef<HTMLDivElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -121,12 +124,13 @@ export function CallOverlay({
     setElapsedSeconds(0);
     setIsDeviceMenuOpen(false);
     setIsReactionTrayOpen(false);
+    setIsFullCallEmojiOpen(false);
   }, [session.callId]);
 
   useEffect(() => {
     if (expandSignal > 0) {
       setIsMinimized(false);
-      if (isVideoCall && !document.fullscreenEnabled) {
+      if (isVideoCall && !document.fullscreenElement) {
         setIsImmersiveVideoFullscreen((prev) => !prev);
       }
     }
@@ -162,19 +166,28 @@ export function CallOverlay({
   }, []);
 
   useEffect(() => {
-    if (!isDeviceMenuOpen && !isReactionTrayOpen && !isImmersiveVideoFullscreen) return;
-    const handlePointerDown = (ev: MouseEvent) => {
+    if (!isDeviceMenuOpen && !isReactionTrayOpen && !isFullCallEmojiOpen && !isImmersiveVideoFullscreen) {
+      return;
+    }
+    const handlePointerDown = (ev: PointerEvent) => {
       const target = ev.target as HTMLElement | null;
       if (isDeviceMenuOpen && !target?.closest('[data-call-devices-popover]')) {
         setIsDeviceMenuOpen(false);
       }
-      if (isReactionTrayOpen && !target?.closest('[data-call-reactions-popover]')) {
+      if (
+        (isReactionTrayOpen || isFullCallEmojiOpen) &&
+        !target?.closest('[data-call-reactions-popover]') &&
+        !target?.closest('[data-emoji-picker]')
+      ) {
         setIsReactionTrayOpen(false);
+        setIsFullCallEmojiOpen(false);
       }
     };
     const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
       if (ev.key === 'Escape') {
-        if (isDeviceMenuOpen || isReactionTrayOpen) {
+        if (isFullCallEmojiOpen) {
+          setIsFullCallEmojiOpen(false);
+        } else if (isDeviceMenuOpen || isReactionTrayOpen) {
           setIsDeviceMenuOpen(false);
           setIsReactionTrayOpen(false);
         } else if (isImmersiveVideoFullscreen) {
@@ -182,13 +195,13 @@ export function CallOverlay({
         }
       }
     };
-    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isDeviceMenuOpen, isReactionTrayOpen, isImmersiveVideoFullscreen]);
+  }, [isDeviceMenuOpen, isReactionTrayOpen, isFullCallEmojiOpen, isImmersiveVideoFullscreen]);
 
   useEffect(() => {
     if (session.status !== 'connected' || !session.startedAt) {
@@ -334,6 +347,7 @@ export function CallOverlay({
     };
 
     const handleWindowBlur = () => {
+      if (session.status !== 'connected') return;
       if (blurMinimizeTimerRef.current !== null) {
         window.clearTimeout(blurMinimizeTimerRef.current);
       }
@@ -342,7 +356,7 @@ export function CallOverlay({
         if (!document.hasFocus()) {
           void triggerBackgroundMini();
         }
-      }, 120);
+      }, 150);
     };
 
     const handleWindowFocus = () => {
@@ -532,7 +546,7 @@ export function CallOverlay({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {isVideoCall && (
                 <button
                   type="button"
@@ -544,7 +558,7 @@ export function CallOverlay({
                       : 'Minimize video automatically when switching apps'
                   }
                   title="Minimize video to a small corner window when switching to another application"
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 sm:px-3 text-xs font-medium transition-colors whitespace-nowrap ${
                     autoMinimizeOnSwitch
                       ? 'border-blue-400/70 bg-blue-500/25 text-white hover:bg-blue-500/35'
                       : isFeather
@@ -572,7 +586,7 @@ export function CallOverlay({
                     ? 'Exit fullscreen (F11)'
                     : 'Enter fullscreen (F11)'
                 }
-                className={`inline-flex items-center gap-1.5 rounded-xl border border-white/15 px-3 py-2 text-xs font-medium text-white transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 rounded-xl border border-white/15 px-2.5 py-2 sm:px-3 text-xs font-medium text-white transition-colors whitespace-nowrap ${
                   isFeather
                     ? 'bg-slate-900 hover:bg-slate-800'
                     : 'bg-white/10 backdrop-blur-md hover:bg-white/20'
@@ -602,7 +616,8 @@ export function CallOverlay({
                   }
                   setIsMinimized(true);
                 }}
-                className={`inline-flex items-center gap-2 rounded-xl border border-white/15 px-3.5 py-2 text-xs font-medium text-white transition-colors whitespace-nowrap ${
+                aria-label="Minimize call"
+                className={`inline-flex items-center gap-2 rounded-xl border border-white/15 px-2.5 py-2 sm:px-3.5 text-xs font-medium text-white transition-colors whitespace-nowrap ${
                   isFeather
                     ? 'bg-slate-900 hover:bg-slate-800'
                     : 'bg-white/10 backdrop-blur-md hover:bg-white/20'
@@ -989,7 +1004,7 @@ export function CallOverlay({
                   <div
                     role="dialog"
                     aria-label="Audio and video input devices"
-                    className={`absolute bottom-14 left-1/2 z-30 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-white/15 p-3.5 text-left shadow-2xl ${
+                    className={`fixed bottom-24 left-1/2 z-30 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-white/15 p-3.5 text-left shadow-2xl sm:absolute sm:bottom-14 sm:left-1/2 ${
                       isFeather ? 'bg-slate-900' : 'bg-slate-900/95 backdrop-blur-xl'
                     }`}
                   >
@@ -1083,14 +1098,19 @@ export function CallOverlay({
                 <button
                   type="button"
                   onClick={() => {
-                    setIsReactionTrayOpen((prev) => !prev);
+                    if (isFullCallEmojiOpen) {
+                      setIsFullCallEmojiOpen(false);
+                      setIsReactionTrayOpen(false);
+                    } else {
+                      setIsReactionTrayOpen((prev) => !prev);
+                    }
                     setIsDeviceMenuOpen(false);
                   }}
-                  aria-expanded={isReactionTrayOpen}
+                  aria-expanded={isReactionTrayOpen || isFullCallEmojiOpen}
                   aria-haspopup="menu"
                   aria-label="Send reaction in call"
                   className={`inline-flex h-11 items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap sm:px-4 ${
-                    isReactionTrayOpen
+                    isReactionTrayOpen || isFullCallEmojiOpen
                       ? 'border-blue-400/60 bg-blue-500/25 text-white'
                       : 'border-white/10 bg-white/10 text-white hover:bg-white/20'
                   }`}
@@ -1099,11 +1119,11 @@ export function CallOverlay({
                   <span>React</span>
                 </button>
 
-                {isReactionTrayOpen && (
+                {isReactionTrayOpen && !isFullCallEmojiOpen && (
                   <div
                     role="menu"
                     aria-label="Choose a call reaction"
-                    className={`absolute bottom-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-white/15 p-2 shadow-2xl ${
+                    className={`fixed bottom-24 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 p-2 shadow-2xl sm:absolute sm:bottom-14 sm:left-1/2 sm:flex-nowrap ${
                       isFeather ? 'bg-slate-900' : 'bg-slate-900/95 backdrop-blur-xl'
                     }`}
                   >
@@ -1122,8 +1142,33 @@ export function CallOverlay({
                         {emoji}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsReactionTrayOpen(false);
+                        setIsFullCallEmojiOpen(true);
+                      }}
+                      title="Browse all emojis"
+                      aria-label="Browse all emojis"
+                      className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-white/5 text-slate-200 transition-colors hover:bg-white/15 hover:text-white"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
                   </div>
                 )}
+
+                <EmojiPicker
+                  isOpen={isFullCallEmojiOpen}
+                  perfMode={perfMode}
+                  variant="call"
+                  title="Send Call Reaction"
+                  onClose={() => setIsFullCallEmojiOpen(false)}
+                  onSelectEmoji={(item) => {
+                    onSendReaction(item.character);
+                    setIsFullCallEmojiOpen(false);
+                  }}
+                />
               </div>
 
               {/* End Call */}
