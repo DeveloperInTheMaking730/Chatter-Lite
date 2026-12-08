@@ -99,7 +99,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
         type="button"
         onClick={() => void togglePlay()}
         aria-label={isPlaying ? 'Pause voice message' : 'Play voice message'}
-        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-9 sm:w-9 ${
           isMine
             ? 'bg-white/20 text-white hover:bg-white/30'
             : 'bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:hover:bg-blue-900/60'

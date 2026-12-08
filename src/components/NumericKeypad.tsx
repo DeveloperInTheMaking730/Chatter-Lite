@@ -133,7 +133,7 @@ export function NumericKeypad({
           <button
             type="button"
             onClick={onDone}
-            className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-slate-900 px-4 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-slate-900 px-4 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white sm:min-h-[40px] whitespace-nowrap"
           >
             {doneLabel}
           </button>

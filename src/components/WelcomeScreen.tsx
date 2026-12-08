@@ -27,8 +27,14 @@ import {
   normalizeAccountCode,
   normalizeFriendCode,
 } from '../lib/friendCode';
+import {
+  makePresetAvatarValue,
+  PRESET_AVATARS,
+  processProfileImageFile,
+} from '../lib/avatars';
 import type { AuthenticatedAccount, PerformanceMode, UserProfile } from '../types/chat';
 import { NumericKeypad } from './NumericKeypad';
+import { UserAvatar } from './UserAvatar';
 
 interface WelcomeScreenProps {
   initialProfile: UserProfile | null;
@@ -56,6 +62,9 @@ export function WelcomeScreen({
 
   // New session state
   const [name, setName] = useState(initialProfile?.name ?? '');
+  const [avatar, setAvatar] = useState<string | undefined>(initialProfile?.avatar);
+  const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);
+  const [isProcessingAvatar, setIsProcessingAvatar] = useState(false);
   const [code, setCode] = useState(() =>
     initialProfile?.code && isValidFriendCode(initialProfile.code)
       ? initialProfile.code
@@ -139,7 +148,7 @@ export function WelcomeScreen({
 
     if (!wantsPassword) {
       setError(null);
-      onEnter({ name: trimmedName, code: cleanCode });
+      onEnter({ name: trimmedName, code: cleanCode, avatar });
       return;
     }
 
@@ -166,6 +175,7 @@ export function WelcomeScreen({
         body: JSON.stringify({
           name: trimmedName,
           friendCode: cleanCode,
+          avatar,
           password: createPassword,
         }),
       });
@@ -221,7 +231,11 @@ export function WelcomeScreen({
       }
 
       onEnter(
-        { name: data.account.name, code: data.account.friendCode },
+        {
+          name: data.account.name,
+          code: data.account.friendCode,
+          avatar: data.account.avatar,
+        },
         { account: data.account, token: data.token }
       );
     } catch (err: unknown) {
@@ -293,7 +307,7 @@ export function WelcomeScreen({
             aria-expanded={isMobileMenuOpen}
             aria-haspopup="menu"
             aria-label={isMobileMenuOpen ? 'Close menu' : 'Open menu'}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             {isMobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             <span>Menu</span>
@@ -413,7 +427,7 @@ export function WelcomeScreen({
                   <button
                     type="button"
                     onClick={() => void handleCopyAccountCode(createdAuth.account.accountCode)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:min-h-[34px] whitespace-nowrap shrink-0"
                   >
                     {copiedLoginCode ? (
                       <>
@@ -441,11 +455,12 @@ export function WelcomeScreen({
                     {
                       name: createdAuth.account.name,
                       code: createdAuth.account.friendCode,
+                      avatar: createdAuth.account.avatar,
                     },
                     createdAuth
                   )
                 }
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap"
               >
                 Continue to Chat
                 <ArrowRight className="h-4 w-4" />
@@ -467,13 +482,13 @@ export function WelcomeScreen({
                     setActiveTab('create');
                     setError(null);
                   }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                     activeTab === 'create'
                       ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
-                  <KeyRound className="h-3.5 w-3.5" />
+                  <KeyRound className="h-3.5 w-3.5 shrink-0" />
                   New Session
                 </button>
                 <button
@@ -484,13 +499,13 @@ export function WelcomeScreen({
                     setActiveTab('login');
                     setError(null);
                   }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                     activeTab === 'login'
                       ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
-                  <LogIn className="h-3.5 w-3.5" />
+                  <LogIn className="h-3.5 w-3.5 shrink-0" />
                   Log In with Code
                 </button>
               </div>
@@ -506,23 +521,112 @@ export function WelcomeScreen({
                     </p>
                   </div>
 
-                  <div className="space-y-2">
-                    <label htmlFor="display-name" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
-                      Display Name
-                    </label>
-                    <input
-                      id="display-name"
-                      type="text"
-                      maxLength={32}
-                      autoFocus
-                      value={name}
-                      onChange={(e) => {
-                        setName(e.target.value);
-                        if (error) setError(null);
-                      }}
-                      placeholder="e.g. Alex Morgan"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
-                    />
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="display-name" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
+                        Profile &amp; Display Name
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setIsAvatarPickerOpen((prev) => !prev)}
+                        aria-expanded={isAvatarPickerOpen}
+                        className="inline-flex min-h-[36px] items-center rounded-lg px-2 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:underline dark:text-blue-400 dark:hover:bg-blue-950/50 sm:min-h-0 sm:px-1 whitespace-nowrap"
+                      >
+                        {isAvatarPickerOpen ? 'Hide picture options' : 'Choose picture'}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setIsAvatarPickerOpen((prev) => !prev)}
+                        title="Choose profile picture"
+                        aria-label="Choose profile picture"
+                        className="shrink-0 rounded-xl ring-1 ring-slate-200 transition-transform hover:scale-[1.03] dark:ring-slate-700"
+                      >
+                        <UserAvatar name={name || 'You'} avatar={avatar} size="md" />
+                      </button>
+                      <input
+                        id="display-name"
+                        type="text"
+                        maxLength={32}
+                        autoFocus
+                        value={name}
+                        onChange={(e) => {
+                          setName(e.target.value);
+                          if (error) setError(null);
+                        }}
+                        placeholder="e.g. Alex Morgan"
+                        className="w-full min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                      />
+                    </div>
+
+                    {isAvatarPickerOpen && (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                            Pick a preset or upload JPG/PNG
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[32px] sm:px-2.5 whitespace-nowrap">
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                                className="sr-only"
+                                onChange={(ev) => {
+                                  const file = ev.target.files?.[0];
+                                  ev.target.value = '';
+                                  if (!file) return;
+                                  setIsProcessingAvatar(true);
+                                  setError(null);
+                                  void processProfileImageFile(file)
+                                    .then((url) => setAvatar(url))
+                                    .catch((err: unknown) =>
+                                      setError(
+                                        err instanceof Error ? err.message : 'Unable to load image.'
+                                      )
+                                    )
+                                    .finally(() => setIsProcessingAvatar(false));
+                                }}
+                              />
+                              <span>{isProcessingAvatar ? 'Loading...' : 'Upload JPG/PNG'}</span>
+                            </label>
+                            {avatar && (
+                              <button
+                                type="button"
+                                onClick={() => setAvatar(undefined)}
+                                className="inline-flex min-h-[40px] items-center rounded-lg px-2.5 text-xs font-medium text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 sm:min-h-[32px] whitespace-nowrap"
+                              >
+                                Initials
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-6 gap-2">
+                          {PRESET_AVATARS.map((preset) => {
+                            const val = makePresetAvatarValue(preset.id);
+                            const selected = avatar === val;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => setAvatar(val)}
+                                title={preset.label}
+                                aria-label={`${preset.label} avatar`}
+                                aria-pressed={selected}
+                                className={`flex items-center justify-center rounded-xl p-1 transition-all ${
+                                  selected
+                                    ? 'bg-blue-50 ring-2 ring-blue-600 dark:bg-blue-950/60 dark:ring-blue-400'
+                                    : 'hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <UserAvatar name={preset.label} avatar={val} size="sm" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-2.5">
@@ -538,7 +642,7 @@ export function WelcomeScreen({
                             setIsKeypadMode((prev) => !prev);
                           }}
                           aria-pressed={isKeypadMode}
-                          className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                          className={`inline-flex min-h-[40px] items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors sm:min-h-[34px] whitespace-nowrap ${
                             isKeypadMode
                               ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
@@ -556,7 +660,7 @@ export function WelcomeScreen({
                               return next;
                             });
                           }}
-                          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/50 dark:hover:text-blue-300 whitespace-nowrap"
+                          className="inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/50 dark:hover:text-blue-300 sm:min-h-[34px] sm:px-2 whitespace-nowrap"
                         >
                           <Pencil className="h-3 w-3" />
                           {isCustomizingCode ? 'Done editing' : 'Customize code'}
@@ -675,7 +779,7 @@ export function WelcomeScreen({
                             type="button"
                             onClick={() => setShowCreatePassword((p) => !p)}
                             aria-label={showCreatePassword ? 'Hide password' : 'Show password'}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
+                            className="absolute right-1.5 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200 sm:h-7 sm:w-7"
                           >
                             {showCreatePassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                           </button>
@@ -708,7 +812,7 @@ export function WelcomeScreen({
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                   >
                     {isSubmitting
                       ? 'Creating Account...'
@@ -785,7 +889,7 @@ export function WelcomeScreen({
                         type="button"
                         onClick={() => setShowLoginPassword((p) => !p)}
                         aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
+                        className="absolute right-1.5 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200 sm:h-7 sm:w-7"
                       >
                         {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -804,7 +908,7 @@ export function WelcomeScreen({
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                   >
                     <LogIn className="h-4 w-4" />
                     {isSubmitting ? 'Signing In...' : 'Log In to Account'}
@@ -816,7 +920,7 @@ export function WelcomeScreen({
         </div>
       </main>
 
-      <footer className="mx-auto flex w-full max-w-5xl items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+      <footer className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
         <span>Chatter Lite · Private 1-on-1 messaging</span>
         <span>Real-time text, voice &amp; video calls</span>
       </footer>

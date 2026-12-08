@@ -132,6 +132,7 @@ export function EmojiPicker({
   const [hoveredEmoji, setHoveredEmoji] = useState<EmojiItem | null>(null);
 
   const cacheRef = useRef<Map<string, CachedPage>>(new Map());
+  const loadMoreControllerRef = useRef<AbortController | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -199,6 +200,10 @@ export function EmojiPicker({
   );
 
   useEffect(() => {
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = null;
+    setIsLoadingMore(false);
+
     if (!isOpen) return;
     if (effectiveCategory === 'recent' && !debouncedQuery) {
       setError(null);
@@ -244,16 +249,27 @@ export function EmojiPicker({
         }
       });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      loadMoreControllerRef.current?.abort();
+      loadMoreControllerRef.current = null;
+    };
   }, [isOpen, effectiveCategory, debouncedQuery, pageSize, fetchEmojiPage]);
 
   const handleLoadMore = async () => {
     if (isLoadingMore || !hasMore || effectiveCategory === 'recent') return;
+    loadMoreControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreControllerRef.current = controller;
+    const reqCategory = effectiveCategory;
+    const reqQuery = debouncedQuery;
+    const reqOffset = items.length;
     setIsLoadingMore(true);
     try {
-      const nextPage = await fetchEmojiPage(effectiveCategory, debouncedQuery, items.length);
+      const nextPage = await fetchEmojiPage(reqCategory, reqQuery, reqOffset, controller.signal);
+      if (controller.signal.aborted) return;
       const mergedItems = [...items, ...nextPage.items];
-      const cacheKey = `${effectiveCategory}:${debouncedQuery.toLowerCase()}:${pageSize}`;
+      const cacheKey = `${reqCategory}:${reqQuery.toLowerCase()}:${pageSize}`;
       cacheRef.current.set(cacheKey, {
         items: mergedItems,
         total: nextPage.total,
@@ -263,9 +279,15 @@ export function EmojiPicker({
       setTotalCount(nextPage.total);
       setHasMore(nextPage.hasMore);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : 'Unable to load more emojis.');
     } finally {
-      setIsLoadingMore(false);
+      if (!controller.signal.aborted) {
+        setIsLoadingMore(false);
+      }
+      if (loadMoreControllerRef.current === controller) {
+        loadMoreControllerRef.current = null;
+      }
     }
   };
 
@@ -289,7 +311,7 @@ export function EmojiPicker({
       ? 'fixed inset-x-3 bottom-20 z-50 mx-auto w-auto max-w-sm sm:inset-auto sm:left-1/2 sm:top-1/2 sm:w-[25rem] sm:-translate-x-1/2 sm:-translate-y-1/2'
       : variant === 'call'
       ? 'fixed bottom-24 left-1/2 z-40 w-[21rem] max-w-[calc(100vw-1.5rem)] -translate-x-1/2 sm:w-[24rem]'
-      : 'absolute bottom-full right-0 z-40 mb-3 w-[21.5rem] max-w-[calc(100vw-1.5rem)] sm:w-[25rem]';
+      : 'absolute bottom-full right-0 z-40 mb-3 w-[21.5rem] max-w-full sm:w-[25rem]';
 
   const surfaceClass = isDarkSurface
     ? `border-white/15 text-white ${isFeather ? 'bg-slate-900' : 'bg-slate-900/95 backdrop-blur-xl'}`
@@ -333,7 +355,7 @@ export function EmojiPicker({
           type="button"
           onClick={onClose}
           aria-label="Close emoji library"
-          className={`rounded-lg p-1 transition-colors ${
+          className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors sm:h-7 sm:w-7 ${
             isDarkSurface
               ? 'text-slate-400 hover:bg-white/10 hover:text-white'
               : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200'
@@ -413,7 +435,7 @@ export function EmojiPicker({
                   setDebouncedQuery('');
                 }
               }}
-              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors sm:h-8 sm:w-8 whitespace-nowrap ${
                 selected
                   ? 'bg-blue-600 text-white shadow-sm'
                   : isDarkSurface
@@ -467,7 +489,7 @@ export function EmojiPicker({
                   onFocus={() => setHoveredEmoji(emoji)}
                   title={emoji.name}
                   aria-label={emoji.name}
-                  className={`flex h-9 w-full items-center justify-center rounded-lg text-xl leading-none ${
+                  className={`flex h-10 w-full items-center justify-center rounded-lg text-xl leading-none sm:h-9 ${
                     isFeather ? '' : 'transition-transform hover:scale-110'
                   } ${
                     isDarkSurface
@@ -485,7 +507,7 @@ export function EmojiPicker({
                 type="button"
                 disabled={isLoadingMore}
                 onClick={() => void handleLoadMore()}
-                className={`flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition-colors disabled:opacity-60 ${
+                className={`flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition-colors disabled:opacity-60 sm:min-h-[36px] whitespace-nowrap ${
                   isDarkSurface
                     ? 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'

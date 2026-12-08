@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { formatTime } from '../lib/friendCode';
 import type { ChatThread, PresenceStatus } from '../types/chat';
+import { UserAvatar } from './UserAvatar';
 
 function getThreadPresence(thread: ChatThread): PresenceStatus {
   if (thread.presence) return thread.presence;
@@ -10,22 +11,34 @@ function getThreadPresence(thread: ChatThread): PresenceStatus {
 interface ThreadSidebarItemProps {
   thread: ChatThread;
   isSelected: boolean;
+  scheduledCount?: number;
   onSelect: (code: string) => void;
 }
 
 export const ThreadSidebarItem = memo(function ThreadSidebarItem({
   thread,
   isSelected,
+  scheduledCount = 0,
   onSelect,
 }: ThreadSidebarItemProps) {
   const lastMessage = thread.messages[thread.messages.length - 1];
   const displayName = thread.name !== thread.code ? thread.name : `Peer ${thread.code}`;
-  const initials = displayName.slice(0, 2).toUpperCase();
   const presence = getThreadPresence(thread);
+
+  const lastMessagePreview = lastMessage
+    ? lastMessage.kind === 'video'
+      ? `Video · ${lastMessage.fileName || lastMessage.text}`
+      : lastMessage.kind === 'file'
+      ? `File · ${lastMessage.fileName || lastMessage.text}`
+      : lastMessage.kind === 'image' && lastMessage.fileName
+      ? `Image · ${lastMessage.fileName}`
+      : lastMessage.text
+    : null;
 
   return (
     <button
       type="button"
+      data-thread-item
       onClick={() => onSelect(thread.code)}
       className={`chat-item-vis flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors ${
         isSelected
@@ -33,25 +46,12 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
           : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
       }`}
     >
-      <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-        {initials}
-        <span
-          className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
-            presence === 'online'
-              ? 'bg-emerald-600 dark:bg-emerald-500'
-              : presence === 'away'
-              ? 'bg-amber-500'
-              : 'bg-slate-300 dark:bg-slate-600'
-          }`}
-          title={
-            presence === 'online'
-              ? 'Online'
-              : presence === 'away'
-              ? 'Away'
-              : 'Offline'
-          }
-        />
-      </div>
+      <UserAvatar
+        name={displayName}
+        avatar={thread.avatar}
+        size="md"
+        presence={presence}
+      />
 
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
@@ -83,6 +83,14 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
               ? 'Away'
               : 'Offline'}
           </span>
+          {scheduledCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-blue-600 dark:text-blue-400 tabular-nums">
+                {scheduledCount} scheduled
+              </span>
+            </>
+          )}
         </div>
 
         <div className="mt-1 flex items-center justify-between gap-2">
@@ -95,8 +103,8 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
               <span className="text-red-600 dark:text-red-400">Request declined</span>
             ) : thread.connectionStatus === 'offline' ? (
               <span className="text-slate-500 dark:text-slate-400">Peer offline</span>
-            ) : lastMessage ? (
-              lastMessage.text
+            ) : lastMessagePreview ? (
+              lastMessagePreview
             ) : (
               <span className="text-slate-400 dark:text-slate-500">No messages yet</span>
             )}

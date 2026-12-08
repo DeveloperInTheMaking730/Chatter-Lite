@@ -14,6 +14,7 @@ export interface ChatTransport {
   connect: () => void;
   disconnect: () => void;
   send: (event: ClientInboundEvent) => void;
+  updateProfile: (nextProfile: UserProfile) => void;
 }
 
 const MAX_RECONNECT_DELAY_MS = 8000;
@@ -60,6 +61,7 @@ export class WebSocketTransport implements ChatTransport {
           type: 'register',
           code: this.profile.code,
           name: this.profile.name,
+          avatar: this.profile.avatar ?? null,
         });
         while (this.pendingQueue.length > 0) {
           const next = this.pendingQueue.shift();
@@ -122,6 +124,15 @@ export class WebSocketTransport implements ChatTransport {
     this.cleanupSocket(this.ws);
     this.ws = null;
     this.callbacks.onStateChange('disconnected');
+  }
+
+  updateProfile(nextProfile: UserProfile): void {
+    this.profile = nextProfile;
+    this.send({
+      type: 'update_profile',
+      name: nextProfile.name,
+      avatar: nextProfile.avatar ?? null,
+    });
   }
 
   send(event: ClientInboundEvent): void {

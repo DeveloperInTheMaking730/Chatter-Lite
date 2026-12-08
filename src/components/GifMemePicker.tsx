@@ -197,7 +197,7 @@ export function GifMemePicker({
       role="dialog"
       aria-label="GIF and Meme picker"
       data-gif-picker
-      className={`absolute bottom-full right-0 z-40 mb-3 flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-[26rem] ${
+      className={`absolute bottom-full right-0 z-40 mb-3 flex w-[22rem] max-w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-[26rem] ${
         isFeather ? '' : 'animate-overlay-enter'
       }`}
     >
@@ -213,7 +213,7 @@ export function GifMemePicker({
                 role="tab"
                 aria-selected={selected}
                 onClick={() => setActiveTab(tab.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex min-h-[40px] items-center rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors sm:min-h-[34px] whitespace-nowrap ${
                   selected
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100'
@@ -229,7 +229,7 @@ export function GifMemePicker({
           type="button"
           onClick={onClose}
           aria-label="Close GIF and Meme picker"
-          className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200 sm:h-7 sm:w-7"
         >
           <X className="h-4 w-4" />
         </button>
@@ -347,7 +347,7 @@ export function GifMemePicker({
               <button
                 type="button"
                 onClick={() => setShowAllMemes(true)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 sm:min-h-[36px] whitespace-nowrap"
               >
                 Show all {filteredMemes.length} memes
               </button>

@@ -2,7 +2,7 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export type ThreadConnectionStatus = 'pending_outgoing' | 'accepted' | 'declined' | 'offline';
 
-export type MessageKind = 'text' | 'voice' | 'image' | 'contact';
+export type MessageKind = 'text' | 'voice' | 'image' | 'video' | 'file' | 'contact';
 
 export type MediaProvider = 'klipy' | 'imgflip' | 'giphy';
 
@@ -14,6 +14,14 @@ export interface MediaItem {
   provider: MediaProvider;
   width?: number;
   height?: number;
+}
+
+export interface UploadedAttachment {
+  kind: 'image' | 'video' | 'file';
+  url: string;
+  fileName: string;
+  fileSize: number;
+  fileMime: string;
 }
 
 export type EmojiGroupId =
@@ -78,12 +86,14 @@ export interface AutoMessageConfig {
 export interface UserProfile {
   name: string;
   code: string;
+  avatar?: string;
 }
 
 export interface AuthenticatedAccount {
   accountCode: string;
   name: string;
   friendCode: string;
+  avatar?: string;
   autoMessageConfig?: AutoMessageConfig;
   createdAt: number;
 }
@@ -91,6 +101,7 @@ export interface AuthenticatedAccount {
 export interface IncomingConnectionRequest {
   fromCode: string;
   fromName: string;
+  fromAvatar?: string;
   timestamp: number;
 }
 
@@ -105,6 +116,9 @@ export interface ChatMessage {
   audioDurationSec?: number;
   mediaUrl?: string;
   mediaProvider?: MediaProvider;
+  fileName?: string;
+  fileSize?: number;
+  fileMime?: string;
   sharedCode?: string;
   sharedName?: string;
   reactions?: Record<string, string[]>;
@@ -113,11 +127,16 @@ export interface ChatMessage {
   readAt?: number;
   readReceiptSent?: boolean;
   isAutoMessage?: boolean;
+  pinned?: boolean;
+  pinnedByCode?: string;
+  pinnedByName?: string;
+  pinnedAt?: number;
 }
 
 export interface ChatThread {
   code: string;
   name: string;
+  avatar?: string;
   online: boolean;
   presence?: PresenceStatus;
   isTyping: boolean;
@@ -127,13 +146,30 @@ export interface ChatThread {
   messages: ChatMessage[];
 }
 
+export interface ScheduledMessageRecord {
+  id: string;
+  fromCode: string;
+  fromName: string;
+  fromAvatar?: string;
+  toCode: string;
+  text: string;
+  scheduledAt: number;
+  createdAt: number;
+}
+
+export interface DispatchedScheduledMessage extends ScheduledMessageRecord {
+  dispatchedAt: number;
+  delivered: boolean;
+}
+
 export type ServerOutboundEvent =
-  | { type: 'registered'; code: string; name: string }
+  | { type: 'registered'; code: string; name: string; avatar?: string | null }
   | { type: 'register_error'; message: string }
   | {
       type: 'peer_status';
       code: string;
       name?: string;
+      avatar?: string | null;
       online: boolean;
       presence?: PresenceStatus;
     }
@@ -141,6 +177,7 @@ export type ServerOutboundEvent =
       type: 'connect_request';
       fromCode: string;
       fromName: string;
+      fromAvatar?: string | null;
       toCode: string;
       timestamp: number;
     }
@@ -153,6 +190,7 @@ export type ServerOutboundEvent =
       type: 'connect_response';
       fromCode: string;
       fromName: string;
+      fromAvatar?: string | null;
       toCode: string;
       accepted: boolean;
     }
@@ -161,6 +199,7 @@ export type ServerOutboundEvent =
       id: string;
       fromCode: string;
       fromName: string;
+      fromAvatar?: string | null;
       toCode: string;
       kind?: MessageKind;
       text: string;
@@ -168,6 +207,9 @@ export type ServerOutboundEvent =
       audioDurationSec?: number;
       mediaUrl?: string;
       mediaProvider?: MediaProvider;
+      fileName?: string;
+      fileSize?: number;
+      fileMime?: string;
       sharedCode?: string;
       sharedName?: string;
       timestamp: number;
@@ -200,6 +242,15 @@ export type ServerOutboundEvent =
       toCode: string;
       messageIds: string[];
       readAt: number;
+    }
+  | {
+      type: 'pin_message';
+      messageId: string;
+      fromCode: string;
+      fromName?: string;
+      toCode: string;
+      pinned: boolean;
+      pinnedAt: number;
     }
   | {
       type: 'call_invite';
@@ -246,16 +297,43 @@ export type ServerOutboundEvent =
       fromName?: string;
       toCode: string;
       emoji: string;
+    }
+  | {
+      type: 'scheduled_sync';
+      pending: ScheduledMessageRecord[];
+      dispatched: DispatchedScheduledMessage[];
+    }
+  | {
+      type: 'scheduled_saved';
+      scheduled: ScheduledMessageRecord;
+    }
+  | {
+      type: 'scheduled_cancelled';
+      id: string;
+      toCode: string;
+    }
+  | {
+      type: 'scheduled_dispatched';
+      scheduled: ScheduledMessageRecord;
+      delivered: boolean;
+      sentAt: number;
+    }
+  | {
+      type: 'scheduled_error';
+      id?: string;
+      message: string;
     };
 
 export type ClientInboundEvent =
-  | { type: 'register'; code: string; name: string }
+  | { type: 'register'; code: string; name: string; avatar?: string | null }
+  | { type: 'update_profile'; name: string; avatar?: string | null }
   | { type: 'set_presence'; presence: 'online' | 'away' }
   | { type: 'lookup'; targetCode: string }
   | {
       type: 'connect_request';
       fromCode: string;
       fromName: string;
+      fromAvatar?: string | null;
       toCode: string;
       timestamp: number;
     }
@@ -263,6 +341,7 @@ export type ClientInboundEvent =
       type: 'connect_response';
       fromCode: string;
       fromName: string;
+      fromAvatar?: string | null;
       toCode: string;
       accepted: boolean;
     }
@@ -278,6 +357,9 @@ export type ClientInboundEvent =
       audioDurationSec?: number;
       mediaUrl?: string;
       mediaProvider?: MediaProvider;
+      fileName?: string;
+      fileSize?: number;
+      fileMime?: string;
       sharedCode?: string;
       sharedName?: string;
       timestamp: number;
@@ -304,6 +386,15 @@ export type ClientInboundEvent =
       toCode: string;
       messageIds: string[];
       readAt: number;
+    }
+  | {
+      type: 'pin_message';
+      messageId: string;
+      fromCode: string;
+      fromName?: string;
+      toCode: string;
+      pinned: boolean;
+      pinnedAt: number;
     }
   | {
       type: 'call_invite';
@@ -343,4 +434,26 @@ export type ClientInboundEvent =
       fromCode: string;
       toCode: string;
       emoji: string;
+    }
+  | {
+      type: 'schedule_message';
+      id: string;
+      toCode: string;
+      text: string;
+      scheduledAt: number;
+    }
+  | {
+      type: 'update_scheduled_message';
+      id: string;
+      toCode: string;
+      text: string;
+      scheduledAt: number;
+    }
+  | {
+      type: 'cancel_scheduled_message';
+      id: string;
+    }
+  | {
+      type: 'send_scheduled_now';
+      id: string;
     };
