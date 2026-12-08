@@ -1489,14 +1489,34 @@ async function startServer() {
       .filter(Boolean)
       .join('\n');
 
-    try {
+      try {
       const ai = new GoogleGenAI({ apiKey });
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: prompt,
-        system_instruction: systemInstruction,
-        ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {}),
-      });
+      const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+      let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+      let lastError: unknown = null;
+
+      for (const model of modelsToTry) {
+        try {
+          interaction = await ai.interactions.create({
+            model,
+            input: prompt,
+            system_instruction: systemInstruction,
+            ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {}),
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+          const errText = err instanceof Error ? err.message : String(err);
+          // Only fall back to the next model on temporary overload / rate-limit errors
+          if (!/503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(errText)) {
+            throw err;
+          }
+        }
+      }
+
+      if (!interaction) {
+        throw lastError ?? new Error('All Gemini models are temporarily busy.');
+      }
 
       const reply = interaction.output_text?.trim() || 'No response generated.';
       res.json({
@@ -1508,6 +1528,7 @@ async function startServer() {
       res.status(502).json({ error: message });
     }
   });
+
 
   app.post('/api/auth/setup', async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
