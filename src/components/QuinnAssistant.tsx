@@ -29,6 +29,27 @@ export function computeThinkingIntensity(prompt: string): number {
 
   return Math.max(8, Math.min(100, Math.round(10 + lengthScore + wordScore + depthBonus + multiClauseBonus)));
 }
+const SUPERSCRIPTS: Record<string, string> = {
+  '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
+  '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+  '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', 'n': 'ⁿ',
+};
+
+function formatCleanMath(text: string): string {
+  return text
+    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+    .replace(/\$([^$\n]+?)\$/g, '$1')
+    .replace(/\\times/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\pm/g, '±')
+    .replace(/\^\{([0-9+\-=()n]+)\}/g, (_, exp: string) =>
+      exp.split('').map((ch) => SUPERSCRIPTS[ch] ?? ch).join('')
+    )
+    .replace(/\^([0-9n])/g, (_, ch: string) => SUPERSCRIPTS[ch] ?? `^${ch}`);
+}
+
 
 const QUICK_PROMPTS = [
   {
@@ -291,7 +312,7 @@ export function QuinnAssistant({ isOpen, onClose }: QuinnAssistantProps) {
                     Quinn
                   </div>
                 )}
-                <p className="whitespace-pre-wrap">{msg.text}</p>
+                <p className="whitespace-pre-wrap">{formatCleanMath(msg.text)}</p>
               </div>
             </div>
           ))}
