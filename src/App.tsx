@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { QuinnAssistant } from './components/QuinnAssistant';
+import { QuinnLoader } from './components/QuinnLoader';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { useCallManager } from './hooks/useCallManager';
 import { sanitizeAvatarValue } from './lib/avatars';
@@ -293,6 +295,7 @@ export default function App() {
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
   );
   const [callExpandSignal, setCallExpandSignal] = useState(0);
+  const [isQuinnOpen, setIsQuinnOpen] = useState(false);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [connectionDetail, setConnectionDetail] = useState<string | undefined>();
   const [threads, setThreads] = useState<Record<string, ChatThread>>(
@@ -2009,88 +2012,104 @@ export default function App() {
   }, []);
 
   return (
-    !profile ? (
-      <WelcomeScreen
-        initialProfile={null}
-        isDark={isDark}
-        perfMode={perfMode}
-        onToggleDark={handleToggleDark}
-        onChangePerfMode={handleSetPerfMode}
-        onEnter={handleEnterWorkspace}
-      />
-    ) : (
-      <ChatWorkspace
-        profile={profile}
-        isDark={isDark}
-        perfMode={perfMode}
-        compactMode={compactMode}
-        isFullscreen={isFullscreen}
-        callExpandSignal={callExpandSignal}
-        connectionState={connectionState}
-        connectionDetail={connectionDetail}
-        threads={threads}
-        scheduledMessages={scheduledMessages}
-        scheduleNotice={scheduleNotice}
-        incomingRequests={incomingRequests}
-        activeChatCode={activeChatCode}
-        autoMessageConfig={autoMessageConfig}
-        defaultAutoMessageText={DEFAULT_AUTO_MESSAGE_TEXT}
-        callSession={callSession}
-        localStream={localStream}
-        remoteStream={remoteStream}
-        isMuted={isMuted}
-        isCameraOff={isCameraOff}
-        callNotice={callNotice}
-        audioInputs={audioInputs}
-        videoInputs={videoInputs}
-        selectedAudioDeviceId={selectedAudioDeviceId}
-        selectedVideoDeviceId={selectedVideoDeviceId}
-        callReactions={callReactions}
-        onDismissCallNotice={dismissNotice}
-        onDismissScheduleNotice={() => setScheduleNotice(null)}
-        onStartCall={startCall}
-        onAcceptCall={acceptIncomingCall}
-        onDeclineCall={declineIncomingCall}
-        onEndCall={() => endCall(true)}
-        onToggleMute={toggleMute}
-        onToggleCamera={toggleCamera}
-        onSwitchAudioDevice={(id) => void switchAudioDevice(id)}
-        onSwitchVideoDevice={(id) => void switchVideoDevice(id)}
-        onSendCallReaction={sendCallReaction}
-        onToggleFullscreen={() => void toggleFullscreen()}
-        onToggleDark={handleToggleDark}
-        onChangePerfMode={handleSetPerfMode}
-        onToggleCompactMode={handleToggleCompactMode}
-        onUpdateAutoMessage={handleUpdateAutoMessage}
-        onUpdateProfile={handleUpdateProfile}
-        onSelectChat={handleSelectChat}
-        onStartChatWithCode={handleStartChatWithCode}
-        onRespondToConnection={handleRespondToConnection}
-        onSendMessage={handleSendMessage}
-        onSendVoiceMessage={handleSendVoiceMessage}
-        onSendMediaMessage={handleSendMediaMessage}
-        onSendAttachmentMessage={handleSendAttachmentMessage}
-        onSendContactMessage={handleSendContactMessage}
-        onScheduleMessage={handleScheduleMessage}
-        onUpdateScheduledMessage={handleUpdateScheduledMessage}
-        onCancelScheduledMessage={handleCancelScheduledMessage}
-        onSendScheduledNow={handleSendScheduledNow}
-        onToggleReaction={handleToggleReaction}
-        onTogglePinMessage={handleTogglePinMessage}
-        onTypingChange={handleTypingChange}
-        onLeaveSession={handleLeaveSession}
-        accountCode={accountCode}
-        authToken={authToken}
-        onAccountAuthenticated={(account, token) => {
-          setAccountCode(account.accountCode);
-          setAuthToken(token);
-          persistStoredAuth(account.accountCode, token);
-        }}
-        onTokenRefreshed={(token) => {
-          setAuthToken(token);
-          persistStoredAuth(accountCode, token);
-        }}
-      />
-    )
+    <>
+      {!profile ? (
+        <WelcomeScreen
+          initialProfile={null}
+          isDark={isDark}
+          perfMode={perfMode}
+          onToggleDark={handleToggleDark}
+          onChangePerfMode={handleSetPerfMode}
+          onEnter={handleEnterWorkspace}
+        />
+      ) : (
+        <ChatWorkspace
+          profile={profile}
+          isDark={isDark}
+          perfMode={perfMode}
+          compactMode={compactMode}
+          isFullscreen={isFullscreen}
+          callExpandSignal={callExpandSignal}
+          connectionState={connectionState}
+          connectionDetail={connectionDetail}
+          threads={threads}
+          scheduledMessages={scheduledMessages}
+          scheduleNotice={scheduleNotice}
+          incomingRequests={incomingRequests}
+          activeChatCode={activeChatCode}
+          autoMessageConfig={autoMessageConfig}
+          defaultAutoMessageText={DEFAULT_AUTO_MESSAGE_TEXT}
+          callSession={callSession}
+          localStream={localStream}
+          remoteStream={remoteStream}
+          isMuted={isMuted}
+          isCameraOff={isCameraOff}
+          callNotice={callNotice}
+          audioInputs={audioInputs}
+          videoInputs={videoInputs}
+          selectedAudioDeviceId={selectedAudioDeviceId}
+          selectedVideoDeviceId={selectedVideoDeviceId}
+          callReactions={callReactions}
+          onDismissCallNotice={dismissNotice}
+          onDismissScheduleNotice={() => setScheduleNotice(null)}
+          onStartCall={startCall}
+          onAcceptCall={acceptIncomingCall}
+          onDeclineCall={declineIncomingCall}
+          onEndCall={() => endCall(true)}
+          onToggleMute={toggleMute}
+          onToggleCamera={toggleCamera}
+          onSwitchAudioDevice={(id) => void switchAudioDevice(id)}
+          onSwitchVideoDevice={(id) => void switchVideoDevice(id)}
+          onSendCallReaction={sendCallReaction}
+          onToggleFullscreen={() => void toggleFullscreen()}
+          onToggleDark={handleToggleDark}
+          onChangePerfMode={handleSetPerfMode}
+          onToggleCompactMode={handleToggleCompactMode}
+          onUpdateAutoMessage={handleUpdateAutoMessage}
+          onUpdateProfile={handleUpdateProfile}
+          onSelectChat={handleSelectChat}
+          onStartChatWithCode={handleStartChatWithCode}
+          onRespondToConnection={handleRespondToConnection}
+          onSendMessage={handleSendMessage}
+          onSendVoiceMessage={handleSendVoiceMessage}
+          onSendMediaMessage={handleSendMediaMessage}
+          onSendAttachmentMessage={handleSendAttachmentMessage}
+          onSendContactMessage={handleSendContactMessage}
+          onScheduleMessage={handleScheduleMessage}
+          onUpdateScheduledMessage={handleUpdateScheduledMessage}
+          onCancelScheduledMessage={handleCancelScheduledMessage}
+          onSendScheduledNow={handleSendScheduledNow}
+          onToggleReaction={handleToggleReaction}
+          onTogglePinMessage={handleTogglePinMessage}
+          onTypingChange={handleTypingChange}
+          onLeaveSession={handleLeaveSession}
+          accountCode={accountCode}
+          authToken={authToken}
+          onAccountAuthenticated={(account, token) => {
+            setAccountCode(account.accountCode);
+            setAuthToken(token);
+            persistStoredAuth(account.accountCode, token);
+          }}
+          onTokenRefreshed={(token) => {
+            setAuthToken(token);
+            persistStoredAuth(accountCode, token);
+          }}
+        />
+      )}
+
+      <button
+        type="button"
+        onClick={() => setIsQuinnOpen(true)}
+        aria-label="Open Quinn AI Assistant"
+        className="fixed right-5 bottom-5 z-40 flex items-center gap-2.5 rounded-full border border-slate-200/80 bg-white/95 py-1.5 pr-4 pl-2 text-sm font-semibold text-slate-800 shadow-lg backdrop-blur-md transition hover:-translate-y-0.5 hover:border-blue-400 hover:shadow-xl dark:border-slate-700/80 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:border-sky-500"
+      >
+        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-950">
+          <QuinnLoader thinkingIntensity={22} size={30} label="Quinn AI" />
+        </span>
+        <span>Ask Quinn</span>
+      </button>
+
+      <QuinnAssistant isOpen={isQuinnOpen} onClose={() => setIsQuinnOpen(false)} />
+    </>
   );
 }

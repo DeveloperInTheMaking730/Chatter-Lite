@@ -5,6 +5,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
+import { GoogleGenAI } from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
 import { BUILTIN_EMOJI_CATALOG, EMOJI_GROUP_SET } from './src/lib/emojiData';
 import { sanitizeAvatarValue } from './src/lib/avatars';
@@ -1428,6 +1429,84 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, activeUsers: clientsByCode.size });
+  });
+
+  app.post('/api/quinn/chat', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 4000) : '';
+    const previousInteractionId =
+      typeof body.previousInteractionId === 'string' && body.previousInteractionId.trim().length > 0
+        ? body.previousInteractionId.trim()
+        : undefined;
+    const styleSamples = Array.isArray(body.styleSamples)
+      ? body.styleSamples
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(-4)
+      : [];
+
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt is required.' });
+      return;
+    }
+
+    const combinedSample = [...styleSamples, prompt].join(' ');
+    const hasLowercaseStart = /^[a-z]/.test(prompt);
+    const hasCasualMarkers = /\b(yo|hey|lol|tbh|idk|btw|ngl|gonna|wanna|kinda|pls|thx)\b/i.test(
+      combinedSample
+    );
+    const hasFormalMarkers = /\b(please|kindly|regarding|therefore|however|summarize|analyze|explain)\b/i.test(
+      combinedSample
+    );
+    const hasEmoji = /[\u{1F300}-\u{1FAFF}]/u.test(combinedSample);
+
+    const styleHints: string[] = [];
+    if (hasCasualMarkers || hasLowercaseStart) {
+      styleHints.push('User leans casual/relaxed—match their conversational energy without forcing slang.');
+    } else if (hasFormalMarkers) {
+      styleHints.push('User leans structured/polished—keep tone crisp, clear, and direct.');
+    }
+    if (hasEmoji) {
+      styleHints.push('User uses emojis—an occasional subtle emoji is fine if natural.');
+    } else {
+      styleHints.push('Avoid emojis unless the user uses them.');
+    }
+
+    const systemInstruction = [
+      'You are Quinn, a sharp, reliable AI assistant.',
+      'Core rules:',
+      '- Give short, straight-to-the-point answers (usually 1–3 sentences or a tight bullet list).',
+      '- Zero fluff, zero filler, no unsolicited disclaimers or robotic sign-offs.',
+      '- Be accurate and practical. If something is uncertain, say so briefly.',
+      '- Quickly mirror the user’s communication style (tone, formality, pacing, and level of technical detail).',
+      styleHints.length > 0 ? `Style cues from user: ${styleHints.join(' ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: prompt,
+        system_instruction: systemInstruction,
+        ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {}),
+      });
+
+      const reply = interaction.output_text?.trim() || 'No response generated.';
+      res.json({
+        reply,
+        interactionId: interaction.id,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to reach Gemini API.';
+      res.status(502).json({ error: message });
+    }
   });
 
   app.post('/api/auth/setup', async (req, res) => {
