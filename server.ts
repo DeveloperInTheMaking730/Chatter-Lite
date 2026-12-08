@@ -1484,6 +1484,7 @@ async function startServer() {
       '- Zero fluff, zero filler, no unsolicited disclaimers or robotic sign-offs.',
       '- Be accurate and practical. If something is uncertain, say so briefly.',
       '- Quickly mirror the user’s communication style (tone, formality, pacing, and level of technical detail).',
+      '- Never use LaTeX or $ dollar-sign math formatting; write clean Unicode symbols like ×, ÷, and exponents in plain text instead.',
       styleHints.length > 0 ? `Style cues from user: ${styleHints.join(' ')}` : '',
     ]
       .filter(Boolean)
