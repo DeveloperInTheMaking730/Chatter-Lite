@@ -2097,11 +2097,11 @@ export default function App() {
         />
       )}
 
-      <button
+            <button
         type="button"
         onClick={() => setIsQuinnOpen(true)}
         aria-label="Open Quinn AI Assistant"
-        className="fixed right-5 bottom-5 z-40 flex items-center gap-2.5 rounded-full border border-slate-200/80 bg-white/95 py-1.5 pr-4 pl-2 text-sm font-semibold text-slate-800 shadow-lg backdrop-blur-md transition hover:-translate-y-0.5 hover:border-blue-400 hover:shadow-xl dark:border-slate-700/80 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:border-sky-500"
+        className="fixed right-5 bottom-20 z-40 flex items-center gap-2.5 rounded-full border border-slate-200/80 bg-white/95 py-1.5 pr-4 pl-2 text-sm font-semibold text-slate-800 shadow-lg backdrop-blur-md transition hover:-translate-y-0.5 hover:border-blue-400 hover:shadow-xl dark:border-slate-700/80 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:border-sky-500"
       >
         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-950">
           <QuinnLoader thinkingIntensity={22} size={30} label="Quinn AI" />
