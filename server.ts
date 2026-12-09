@@ -1494,7 +1494,7 @@ async function startServer() {
 
       try {
       const ai = new GoogleGenAI({ apiKey });
-     const modelsToTry = ['gemini-3.5-flash-lite'];
+    const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
       let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
       let lastError: unknown = null;
 
