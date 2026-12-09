@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useId, useState } from 'react';
 import {
   getPresetAvatar,
   isCustomAvatarDataUrl,
@@ -152,6 +152,7 @@ export const UserAvatar = memo(function UserAvatar({
   className = '',
 }: UserAvatarProps) {
   const [imageFailed, setImageFailed] = useState(false);
+  const gradId = useId();
 
   useEffect(() => {
     setImageFailed(false);
@@ -169,23 +170,24 @@ export const UserAvatar = memo(function UserAvatar({
           : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
       } ${className}`}
     >
-      <div className="h-full w-full overflow-hidden rounded-[inherit] flex items-center justify-center">
+      <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-[inherit] leading-none">
         {customImage ? (
           <img
             src={customImage}
             alt={`${name} profile picture`}
-            className="h-full w-full object-cover"
+            className="block h-full w-full object-cover object-center"
             onError={() => setImageFailed(true)}
           />
         ) : preset ? (
           <svg
             viewBox="0 0 40 40"
-            className="h-full w-full"
+            preserveAspectRatio="xMidYMid slice"
+            className="block h-full w-full"
             aria-hidden="true"
           >
             <defs>
               <linearGradient
-                id={`av-${preset.id}`}
+                id={gradId}
                 x1="0%"
                 y1="0%"
                 x2="100%"
@@ -195,7 +197,7 @@ export const UserAvatar = memo(function UserAvatar({
                 <stop offset="100%" stopColor={preset.bgTo} />
               </linearGradient>
             </defs>
-            <rect width="40" height="40" fill={`url(#av-${preset.id})`} />
+            <rect width="40" height="40" fill={`url(#${gradId})`} />
             {renderPresetPattern(preset)}
           </svg>
         ) : (

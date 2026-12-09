@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { JoinGroupInviteModal } from './components/JoinGroupInviteModal';
 import { QuinnAssistant } from './components/QuinnAssistant';
 import { QuinnLoader } from './components/QuinnLoader';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { useCallManager } from './hooks/useCallManager';
 import { sanitizeAvatarValue } from './lib/avatars';
 import { createMessageId, getDefaultWebSocketUrl, isValidFriendCode } from './lib/friendCode';
+import { isValidGroupInviteToken } from './lib/groupInvite';
 import { WebSocketTransport, type ChatTransport } from './lib/transport';
 import type {
   AuthenticatedAccount,
@@ -13,9 +15,13 @@ import type {
   ChatMessage,
   ChatThread,
   ConnectionState,
+  GroupHistoryPolicy,
+  GroupInvitePreview,
+  GroupInviteRecord,
+  GroupRoomRecord,
   IncomingConnectionRequest,
   MediaItem,
-  PerformanceMode,
+  PollData,
   ScheduledMessageRecord,
   ServerOutboundEvent,
   UploadedAttachment,
@@ -29,17 +35,58 @@ const SESSION_THREADS_PREFIX = 'chatterlite_threads_v1:';
 const SESSION_ACTIVE_CHAT_PREFIX = 'chatterlite_active_chat_v1:';
 const SESSION_SCHEDULED_PREFIX = 'chatterlite_scheduled_v1:';
 const THEME_STORAGE_KEY = 'chatterlite_theme_v1';
-const PERF_MODE_STORAGE_KEY = 'chatterlite_perf_mode_v1';
 const COMPACT_MODE_STORAGE_KEY = 'chatterlite_compact_mode_v1';
 const MAX_MESSAGES_PER_THREAD = 150;
 const DEFAULT_AUTO_MESSAGE_TEXT =
   "I'm currently away and will reply as soon as I'm back.";
+const GROUP_ID_REGEX = /^GC-[A-Z0-9]{6,16}$/;
+
+function isGroupCode(code?: string | null): boolean {
+  return Boolean(code && GROUP_ID_REGEX.test(code));
+}
 
 function appendCappedMessage(messages: ChatMessage[], nextMessage: ChatMessage): ChatMessage[] {
   const combined = [...messages, nextMessage];
   return combined.length > MAX_MESSAGES_PER_THREAD
     ? combined.slice(combined.length - MAX_MESSAGES_PER_THREAD)
     : combined;
+}
+
+function groupToChatThread(group: GroupRoomRecord, existing?: ChatThread): ChatThread {
+  const byId = new Map<string, ChatMessage>();
+  for (const msg of group.messages) {
+    byId.set(msg.id, {
+      ...msg,
+      chatCode: group.id,
+      status: 'sent',
+    });
+  }
+  if (existing) {
+    for (const msg of existing.messages) {
+      if (!byId.has(msg.id) && msg.status === 'sending') {
+        byId.set(msg.id, msg);
+      }
+    }
+  }
+  const mergedMessages = Array.from(byId.values())
+    .sort((a, b) => a.timestamp - b.timestamp)
+    .slice(-MAX_MESSAGES_PER_THREAD);
+
+  return {
+    code: group.id,
+    name: group.name,
+    online: true,
+    presence: 'online',
+    isTyping: existing?.isTyping ?? false,
+    connectionStatus: 'accepted',
+    unreadCount: existing?.unreadCount ?? 0,
+    lastActivity: Math.max(group.lastActivity, existing?.lastActivity ?? 0),
+    messages: mergedMessages,
+    isGroup: true,
+    createdByCode: group.createdByCode,
+    historyPolicy: group.historyPolicy,
+    members: group.members,
+  };
 }
 
 function readStoredProfile(): UserProfile | null {
@@ -125,14 +172,20 @@ function readStoredThreads(profileCode: string | null): Record<string, ChatThrea
 
 function persistStoredThreads(profileCode: string, threads: Record<string, ChatThread>): void {
   if (!profileCode || !isValidFriendCode(profileCode)) return;
+  const directThreads: Record<string, ChatThread> = {};
+  for (const [code, thread] of Object.entries(threads)) {
+    if (!thread.isGroup && isValidFriendCode(code)) {
+      directThreads[code] = thread;
+    }
+  }
   const key = `${SESSION_THREADS_PREFIX}${profileCode}`;
   try {
-    sessionStorage.setItem(key, JSON.stringify(threads));
+    sessionStorage.setItem(key, JSON.stringify(directThreads));
   } catch {
     // Strip large audio data URLs on quota overflow so text/contacts still persist
     try {
       const compact: Record<string, ChatThread> = {};
-      for (const [code, thread] of Object.entries(threads)) {
+      for (const [code, thread] of Object.entries(directThreads)) {
         compact[code] = {
           ...thread,
           messages: thread.messages.slice(-50).map((m) =>
@@ -210,21 +263,6 @@ function readInitialDarkMode(): boolean {
   }
 }
 
-function readInitialPerfMode(): PerformanceMode {
-  try {
-    const saved = localStorage.getItem(PERF_MODE_STORAGE_KEY);
-    if (saved === 'feather' || saved === 'standard') return saved;
-    const prefersReduced =
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-    const lowCoreCount =
-      typeof navigator.hardwareConcurrency === 'number' &&
-      navigator.hardwareConcurrency <= 4;
-    return prefersReduced || lowCoreCount ? 'feather' : 'standard';
-  } catch {
-    return 'standard';
-  }
-}
-
 function readInitialCompactMode(): boolean {
   try {
     return localStorage.getItem(COMPACT_MODE_STORAGE_KEY) === 'true';
@@ -289,7 +327,6 @@ export default function App() {
 
   const [profile, setProfile] = useState<UserProfile | null>(initialBootData.storedProfile);
   const [isDark, setIsDark] = useState<boolean>(readInitialDarkMode);
-  const [perfMode, setPerfMode] = useState<PerformanceMode>(readInitialPerfMode);
   const [compactMode, setCompactMode] = useState<boolean>(readInitialCompactMode);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
@@ -320,6 +357,24 @@ export default function App() {
   const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.visibilityState === 'visible' : true
   );
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const url = new URL(window.location.href);
+      const rawToken = url.searchParams.get('groupInvite')?.trim() ?? '';
+      if (isValidGroupInviteToken(rawToken)) {
+        url.searchParams.delete('groupInvite');
+        window.history.replaceState({}, document.title, url.toString());
+        return rawToken;
+      }
+    } catch {
+      // Ignore malformed browser URL
+    }
+    return null;
+  });
+  const [pendingInvitePreview, setPendingInvitePreview] =
+    useState<GroupInvitePreview | null>(null);
+  const [pendingInviteError, setPendingInviteError] = useState<string | null>(null);
 
   const transportRef = useRef<ChatTransport | null>(null);
   const authTokenRef = useRef<string | null>(null);
@@ -356,7 +411,7 @@ export default function App() {
     sendCallReaction,
     handleCallEvent,
     handlePeerStatusChange,
-  } = useCallManager({ profile, transportRef, perfMode });
+  } = useCallManager({ profile, transportRef });
 
   const handleCallEventRef = useRef(handleCallEvent);
   const handlePeerStatusChangeRef = useRef(handlePeerStatusChange);
@@ -379,15 +434,6 @@ export default function App() {
       // Ignore storage errors
     }
   }, [isDark]);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('feather-mode', perfMode === 'feather');
-    try {
-      localStorage.setItem(PERF_MODE_STORAGE_KEY, perfMode);
-    } catch {
-      // Ignore storage errors
-    }
-  }, [perfMode]);
 
   useEffect(() => {
     try {
@@ -575,10 +621,6 @@ export default function App() {
     setIsDark((prev) => !prev);
   }, []);
 
-  const handleSetPerfMode = useCallback((nextMode: PerformanceMode) => {
-    setPerfMode(nextMode);
-  }, []);
-
   const handleToggleCompactMode = useCallback(() => {
     setCompactMode((prev) => !prev);
   }, []);
@@ -625,8 +667,50 @@ export default function App() {
       if (autoMessageConfigRef.current.enabled) {
         transportRef.current?.send({ type: 'set_presence', presence: 'away' });
       }
-      Object.keys(threadsRef.current).forEach((code) => {
-        transportRef.current?.send({ type: 'lookup', targetCode: code });
+      Object.entries(threadsRef.current).forEach(([code, thread]) => {
+        if (!thread.isGroup && isValidFriendCode(code)) {
+          transportRef.current?.send({ type: 'lookup', targetCode: code });
+        }
+      });
+      return;
+    }
+
+    if (event.type === 'group_poll_updated') {
+      const { groupId, messageId, poll } = event;
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            messages: existing.messages.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    poll,
+                    text: `Poll: ${poll.question}`,
+                  }
+                : m
+            ),
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'group_history_policy_updated') {
+      const { groupId, historyPolicy } = event;
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            historyPolicy,
+          },
+        };
       });
       return;
     }
@@ -1204,6 +1288,166 @@ export default function App() {
       return;
     }
 
+    if (event.type === 'groups_sync') {
+      const incomingGroups = Array.isArray(event.groups) ? event.groups : [];
+      setThreads((prev) => {
+        const next: Record<string, ChatThread> = {};
+        for (const [code, thread] of Object.entries(prev)) {
+          if (!thread.isGroup) {
+            next[code] = thread;
+          }
+        }
+        for (const group of incomingGroups) {
+          next[group.id] = groupToChatThread(group, prev[group.id]);
+        }
+        return next;
+      });
+      return;
+    }
+
+    if (event.type === 'group_joined') {
+      const group = event.group;
+      setThreads((prev) => ({
+        ...prev,
+        [group.id]: groupToChatThread(group, prev[group.id]),
+      }));
+      return;
+    }
+
+    if (event.type === 'group_members_updated') {
+      setThreads((prev) => {
+        const existing = prev[event.groupId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [event.groupId]: {
+            ...existing,
+            members: event.members,
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'group_message') {
+      const { groupId, message } = event;
+      if (typingClearTimersRef.current[groupId]) {
+        window.clearTimeout(typingClearTimersRef.current[groupId]);
+        delete typingClearTimersRef.current[groupId];
+      }
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        if (existing.messages.some((m) => m.id === message.id)) {
+          return prev;
+        }
+        const isViewing =
+          activeChatCodeRef.current === groupId &&
+          (typeof document === 'undefined' || document.visibilityState === 'visible');
+        const isMine = message.senderCode === profileRef.current?.code;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            isTyping: false,
+            lastActivity: Math.max(existing.lastActivity, message.timestamp),
+            unreadCount: isViewing || isMine ? 0 : existing.unreadCount + 1,
+            messages: appendCappedMessage(existing.messages, {
+              ...message,
+              chatCode: groupId,
+              status: 'sent',
+            }),
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'group_typing') {
+      const { groupId, fromCode, isTyping } = event;
+      if (fromCode === profileRef.current?.code) return;
+      if (typingClearTimersRef.current[groupId]) {
+        window.clearTimeout(typingClearTimersRef.current[groupId]);
+      }
+      if (isTyping) {
+        typingClearTimersRef.current[groupId] = window.setTimeout(() => {
+          setThreads((prev) => {
+            const target = prev[groupId];
+            if (!target) return prev;
+            return {
+              ...prev,
+              [groupId]: { ...target, isTyping: false },
+            };
+          });
+        }, 4000);
+      }
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            isTyping,
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'group_reaction') {
+      const { groupId, messageId, fromCode, emoji, action } = event;
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            messages: existing.messages.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    reactions: applyReaction(m.reactions, emoji, fromCode, action),
+                  }
+                : m
+            ),
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'group_pin_message') {
+      const { groupId, messageId, fromCode, fromName, pinned } = event;
+      const pinnedAt =
+        typeof event.pinnedAt === 'number' && Number.isFinite(event.pinnedAt) && event.pinnedAt > 0
+          ? event.pinnedAt
+          : Date.now();
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            messages: existing.messages.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    pinned,
+                    pinnedByCode: pinned ? fromCode : undefined,
+                    pinnedByName: pinned ? fromName || fromCode : undefined,
+                    pinnedAt: pinned ? pinnedAt : undefined,
+                  }
+                : m
+            ),
+          },
+        };
+      });
+      return;
+    }
+
     if (
       event.type === 'call_invite' ||
       event.type === 'call_ack' ||
@@ -1241,23 +1485,53 @@ export default function App() {
     transportRef.current = transport;
     transport.connect();
 
-    Object.keys(threadsRef.current).forEach((code) => {
-      transport.send({ type: 'lookup', targetCode: code });
+    Object.entries(threadsRef.current).forEach(([code, thread]) => {
+      if (!thread.isGroup && isValidFriendCode(code)) {
+        transport.send({ type: 'lookup', targetCode: code });
+      }
     });
 
+    const controller = new AbortController();
+    const headers: Record<string, string> = {
+      'X-Friend-Code': activeProfileCode,
+    };
+    if (authTokenRef.current) {
+      headers.Authorization = `Bearer ${authTokenRef.current}`;
+    }
+    fetch(`/api/groups?memberCode=${encodeURIComponent(activeProfileCode)}`, {
+      headers,
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok || controller.signal.aborted) return;
+        const data = (await res.json().catch(() => ({}))) as { groups?: GroupRoomRecord[] };
+        if (!Array.isArray(data.groups) || controller.signal.aborted) return;
+        setThreads((prev) => {
+          const next = { ...prev };
+          for (const group of data.groups!) {
+            next[group.id] = groupToChatThread(group, prev[group.id]);
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // Ignore transient offline errors; WebSocket syncs on reconnect
+      });
+
     return () => {
+      controller.abort();
       transport.disconnect();
       transportRef.current = null;
     };
   }, [activeProfileCode, handleServerEvent]);
 
-  // Send read receipts once the recipient opens and views a specific chat thread
+  // Send read receipts once the recipient opens and views a specific 1-on-1 chat thread
   useEffect(() => {
     if (!profile || !activeChatCode || connectionState !== 'connected' || !isPageVisible) {
       return;
     }
     const thread = threads[activeChatCode];
-    if (!thread || thread.connectionStatus !== 'accepted') return;
+    if (!thread || thread.connectionStatus !== 'accepted' || thread.isGroup) return;
 
     const unreadIncomingIds = thread.messages
       .filter(
@@ -1297,6 +1571,92 @@ export default function App() {
       };
     });
   }, [profile, activeChatCode, connectionState, isPageVisible, threads]);
+
+  const joinGroupWithProfile = useCallback(
+    async (
+      token: string,
+      targetProfile: UserProfile,
+      overrideAuthToken?: string | null
+    ): Promise<GroupRoomRecord> => {
+      if (!isValidGroupInviteToken(token)) {
+        throw new Error('Invalid group invite link.');
+      }
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Friend-Code': targetProfile.code,
+      };
+      const effectiveToken =
+        overrideAuthToken !== undefined ? overrideAuthToken : authTokenRef.current;
+      if (effectiveToken) {
+        headers.Authorization = `Bearer ${effectiveToken}`;
+      }
+      const res = await fetch(`/api/groups/invite/${encodeURIComponent(token)}/join`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          callerCode: targetProfile.code,
+          callerName: targetProfile.name,
+          callerAvatar: targetProfile.avatar ?? null,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        group?: GroupRoomRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.group) {
+        throw new Error(data.error || 'Unable to join group chat.');
+      }
+      setThreads((prev) => ({
+        ...prev,
+        [data.group!.id]: groupToChatThread(data.group!, prev[data.group!.id]),
+      }));
+      setActiveChatCode(data.group.id);
+      setPendingInviteToken(null);
+      setPendingInvitePreview(null);
+      setPendingInviteError(null);
+      return data.group;
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!pendingInviteToken) {
+      setPendingInvitePreview(null);
+      setPendingInviteError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setPendingInviteError(null);
+
+    fetch(`/api/groups/invite/${encodeURIComponent(pendingInviteToken)}`, {
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const data = (await res.json().catch(() => ({}))) as {
+          invite?: GroupInvitePreview;
+          error?: string;
+        };
+        if (controller.signal.aborted) return;
+        if (!res.ok || !data.invite) {
+          setPendingInvitePreview(null);
+          setPendingInviteError(
+            data.error || 'This group invite link is invalid or has expired.'
+          );
+          return;
+        }
+        setPendingInvitePreview(data.invite);
+        setPendingInviteError(null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setPendingInvitePreview(null);
+          setPendingInviteError('Unable to verify group invite link right now.');
+        }
+      });
+
+    return () => controller.abort();
+  }, [pendingInviteToken]);
 
   const handleEnterWorkspace = (
     nextProfile: UserProfile,
@@ -1341,6 +1701,18 @@ export default function App() {
       sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
     } catch {
       // Ignore storage errors
+    }
+
+    if (pendingInviteToken && !pendingInviteError) {
+      void joinGroupWithProfile(
+        pendingInviteToken,
+        nextProfile,
+        authSession?.token ?? null
+      ).catch((err: unknown) => {
+        setPendingInviteError(
+          err instanceof Error ? err.message : 'Unable to join invited group chat.'
+        );
+      });
     }
   };
 
@@ -1430,6 +1802,35 @@ export default function App() {
         [code]: { ...existing, unreadCount: 0 },
       };
     });
+
+    if (isGroupCode(code) || threadsRef.current[code]?.isGroup) {
+      const currentProfile = profileRef.current;
+      if (currentProfile) {
+        const headers: Record<string, string> = {
+          'X-Friend-Code': currentProfile.code,
+        };
+        if (authTokenRef.current) {
+          headers.Authorization = `Bearer ${authTokenRef.current}`;
+        }
+        void fetch(
+          `/api/groups/${encodeURIComponent(code)}/messages?memberCode=${encodeURIComponent(currentProfile.code)}`,
+          { headers }
+        )
+          .then(async (res) => {
+            if (!res.ok) return;
+            const data = (await res.json().catch(() => ({}))) as { group?: GroupRoomRecord };
+            if (!data.group) return;
+            setThreads((prev) => ({
+              ...prev,
+              [data.group!.id]: groupToChatThread(data.group!, prev[data.group!.id]),
+            }));
+          })
+          .catch(() => {
+            // Keep existing local messages if refresh fails
+          });
+      }
+      return;
+    }
 
     transportRef.current?.send({ type: 'lookup', targetCode: code });
   }, []);
@@ -1533,11 +1934,302 @@ export default function App() {
     [handleRespondToConnection]
   );
 
+  const buildGroupHeaders = useCallback((friendCode: string): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Friend-Code': friendCode,
+    };
+    if (authTokenRef.current) {
+      headers.Authorization = `Bearer ${authTokenRef.current}`;
+    }
+    return headers;
+  }, []);
+
+  const persistGroupMessage = useCallback(
+    async (groupId: string, message: ChatMessage) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      try {
+        const res = await fetch(`/api/groups/${encodeURIComponent(groupId)}/messages`, {
+          method: 'POST',
+          headers: buildGroupHeaders(currentProfile.code),
+          body: JSON.stringify({
+            id: message.id,
+            senderCode: currentProfile.code,
+            senderName: currentProfile.name,
+            kind: message.kind ?? 'text',
+            text: message.text,
+            audioDataUrl: message.audioDataUrl,
+            audioDurationSec: message.audioDurationSec,
+            mediaUrl: message.mediaUrl,
+            mediaProvider: message.mediaProvider,
+            fileName: message.fileName,
+            fileSize: message.fileSize,
+            fileMime: message.fileMime,
+            sharedCode: message.sharedCode,
+            sharedName: message.sharedName,
+            poll: message.poll,
+            timestamp: message.timestamp,
+          }),
+        });
+        if (!res.ok) {
+          throw new Error('Failed to save message');
+        }
+        setThreads((prev) => {
+          const existing = prev[groupId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [groupId]: {
+              ...existing,
+              messages: existing.messages.map((m) =>
+                m.id === message.id ? { ...m, status: 'sent' as const } : m
+              ),
+            },
+          };
+        });
+      } catch {
+        setThreads((prev) => {
+          const existing = prev[groupId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [groupId]: {
+              ...existing,
+              messages: existing.messages.map((m) =>
+                m.id === message.id ? { ...m, status: 'offline' as const } : m
+              ),
+            },
+          };
+        });
+      }
+    },
+    [buildGroupHeaders]
+  );
+
+  const handleCreateGroup = useCallback(
+    async (payload: {
+      name: string;
+      memberCodes: string[];
+      memberNames: Record<string, string>;
+      historyPolicy?: GroupHistoryPolicy;
+    }) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) {
+        throw new Error('Please enter a workspace profile first.');
+      }
+      const res = await fetch('/api/groups', {
+        method: 'POST',
+        headers: buildGroupHeaders(currentProfile.code),
+        body: JSON.stringify({
+          name: payload.name,
+          creatorCode: currentProfile.code,
+          creatorName: currentProfile.name,
+          creatorAvatar: currentProfile.avatar ?? null,
+          memberCodes: payload.memberCodes,
+          memberNames: payload.memberNames,
+          historyPolicy: payload.historyPolicy,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        group?: GroupRoomRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.group) {
+        throw new Error(data.error || 'Unable to create group chat.');
+      }
+      setThreads((prev) => ({
+        ...prev,
+        [data.group!.id]: groupToChatThread(data.group!, prev[data.group!.id]),
+      }));
+      setActiveChatCode(data.group.id);
+    },
+    [buildGroupHeaders]
+  );
+
+  const handleAddGroupMembers = useCallback(
+    async (
+      groupId: string,
+      payload: {
+        memberCodes: string[];
+        memberNames?: Record<string, string>;
+        historyPolicy?: GroupHistoryPolicy;
+      }
+    ) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) {
+        throw new Error('Session expired.');
+      }
+      const res = await fetch(`/api/groups/${encodeURIComponent(groupId)}/members`, {
+        method: 'POST',
+        headers: buildGroupHeaders(currentProfile.code),
+        body: JSON.stringify({
+          callerCode: currentProfile.code,
+          memberCodes: payload.memberCodes,
+          memberNames: payload.memberNames ?? {},
+          historyPolicy: payload.historyPolicy,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        group?: GroupRoomRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.group) {
+        throw new Error(data.error || 'Unable to add members to this group.');
+      }
+      setThreads((prev) => ({
+        ...prev,
+        [data.group!.id]: groupToChatThread(data.group!, prev[data.group!.id]),
+      }));
+    },
+    [buildGroupHeaders]
+  );
+
+  const handleUpdateGroupHistoryPolicy = useCallback(
+    async (
+      groupId: string,
+      historyPolicy: GroupHistoryPolicy,
+      applyToExistingMembers = false
+    ): Promise<void> => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) {
+        throw new Error('Session expired.');
+      }
+      const res = await fetch(`/api/groups/${encodeURIComponent(groupId)}/history-policy`, {
+        method: 'PATCH',
+        headers: buildGroupHeaders(currentProfile.code),
+        body: JSON.stringify({
+          callerCode: currentProfile.code,
+          historyPolicy,
+          applyToExistingMembers,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        group?: GroupRoomRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.group) {
+        throw new Error(data.error || 'Unable to update message history settings.');
+      }
+      setThreads((prev) => ({
+        ...prev,
+        [data.group!.id]: groupToChatThread(data.group!, prev[data.group!.id]),
+      }));
+    },
+    [buildGroupHeaders]
+  );
+
+  const handleFetchGroupInvite = useCallback(
+    async (groupId: string): Promise<GroupInviteRecord | null> => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) {
+        throw new Error('Session expired.');
+      }
+      const headers: Record<string, string> = {
+        'X-Friend-Code': currentProfile.code,
+      };
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
+      }
+      const res = await fetch(
+        `/api/groups/${encodeURIComponent(groupId)}/invite?memberCode=${encodeURIComponent(currentProfile.code)}`,
+        { headers }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        invite?: GroupInviteRecord | null;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to load group invite.');
+      }
+      return data.invite ?? null;
+    },
+    []
+  );
+
+  const handleCreateGroupInvite = useCallback(
+    async (
+      groupId: string,
+      options?: {
+        expiresInHours?: number;
+        regenerate?: boolean;
+        historyPolicy?: GroupHistoryPolicy;
+      }
+    ): Promise<GroupInviteRecord> => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) {
+        throw new Error('Session expired.');
+      }
+      const res = await fetch(`/api/groups/${encodeURIComponent(groupId)}/invite`, {
+        method: 'POST',
+        headers: buildGroupHeaders(currentProfile.code),
+        body: JSON.stringify({
+          callerCode: currentProfile.code,
+          expiresInHours: options?.expiresInHours ?? 168,
+          regenerate: Boolean(options?.regenerate),
+          historyPolicy: options?.historyPolicy,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        invite?: GroupInviteRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.invite) {
+        throw new Error(data.error || 'Unable to generate group invite link.');
+      }
+      return data.invite;
+    },
+    [buildGroupHeaders]
+  );
+
+  const handleRevokeGroupInvite = useCallback(
+    async (groupId: string): Promise<void> => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) {
+        throw new Error('Session expired.');
+      }
+      const res = await fetch(`/api/groups/${encodeURIComponent(groupId)}/invite`, {
+        method: 'DELETE',
+        headers: buildGroupHeaders(currentProfile.code),
+        body: JSON.stringify({ callerCode: currentProfile.code }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to revoke group invite link.');
+      }
+    },
+    [buildGroupHeaders]
+  );
+
+  const handleJoinGroupByInvite = useCallback(
+    async (token: string): Promise<void> => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) {
+        throw new Error('Please enter a workspace profile first.');
+      }
+      await joinGroupWithProfile(token, currentProfile);
+    },
+    [joinGroupWithProfile]
+  );
+
   const handleSendMessage = (targetCode: string, text: string) => {
     if (!profile) return;
-    autoRepliedPeersRef.current.delete(targetCode);
+    const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+    if (!isGroup) {
+      autoRepliedPeersRef.current.delete(targetCode);
+    }
     const id = createMessageId();
     const timestamp = Date.now();
+    const optimisticMsg: ChatMessage = {
+      id,
+      chatCode: targetCode,
+      senderCode: profile.code,
+      senderName: profile.name,
+      kind: 'text',
+      text,
+      timestamp,
+      status: 'sending',
+    };
 
     setThreads((prev) => {
       const existing = prev[targetCode] ?? {
@@ -1557,19 +2249,15 @@ export default function App() {
         [targetCode]: {
           ...existing,
           lastActivity: timestamp,
-          messages: appendCappedMessage(existing.messages, {
-            id,
-            chatCode: targetCode,
-            senderCode: profile.code,
-            senderName: profile.name,
-            kind: 'text',
-            text,
-            timestamp,
-            status: 'sending',
-          }),
+          messages: appendCappedMessage(existing.messages, optimisticMsg),
         },
       };
     });
+
+    if (isGroup) {
+      void persistGroupMessage(targetCode, optimisticMsg);
+      return;
+    }
 
     transportRef.current?.send({
       type: 'message',
@@ -1589,12 +2277,27 @@ export default function App() {
     durationSec: number
   ) => {
     if (!profile) return;
-    autoRepliedPeersRef.current.delete(targetCode);
+    const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+    if (!isGroup) {
+      autoRepliedPeersRef.current.delete(targetCode);
+    }
     const id = createMessageId();
     const timestamp = Date.now();
     const mins = Math.floor(durationSec / 60);
     const secs = Math.max(1, durationSec) % 60;
     const summaryText = `Voice message (${mins}:${secs.toString().padStart(2, '0')})`;
+    const optimisticMsg: ChatMessage = {
+      id,
+      chatCode: targetCode,
+      senderCode: profile.code,
+      senderName: profile.name,
+      kind: 'voice',
+      text: summaryText,
+      audioDataUrl,
+      audioDurationSec: Math.max(1, durationSec),
+      timestamp,
+      status: 'sending',
+    };
 
     setThreads((prev) => {
       const existing = prev[targetCode] ?? {
@@ -1614,21 +2317,15 @@ export default function App() {
         [targetCode]: {
           ...existing,
           lastActivity: timestamp,
-          messages: appendCappedMessage(existing.messages, {
-            id,
-            chatCode: targetCode,
-            senderCode: profile.code,
-            senderName: profile.name,
-            kind: 'voice',
-            text: summaryText,
-            audioDataUrl,
-            audioDurationSec: Math.max(1, durationSec),
-            timestamp,
-            status: 'sending',
-          }),
+          messages: appendCappedMessage(existing.messages, optimisticMsg),
         },
       };
     });
+
+    if (isGroup) {
+      void persistGroupMessage(targetCode, optimisticMsg);
+      return;
+    }
 
     transportRef.current?.send({
       type: 'message',
@@ -1655,11 +2352,26 @@ export default function App() {
     }
     if (!isSafeUrl) return;
 
-    autoRepliedPeersRef.current.delete(targetCode);
+    const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+    if (!isGroup) {
+      autoRepliedPeersRef.current.delete(targetCode);
+    }
     const id = createMessageId();
     const timestamp = Date.now();
     const label =
       item.title.trim() || (item.provider === 'imgflip' ? 'Meme' : 'GIF');
+    const optimisticMsg: ChatMessage = {
+      id,
+      chatCode: targetCode,
+      senderCode: profile.code,
+      senderName: profile.name,
+      kind: 'image',
+      text: label,
+      mediaUrl: item.url,
+      mediaProvider: item.provider,
+      timestamp,
+      status: 'sending',
+    };
 
     setThreads((prev) => {
       const existing = prev[targetCode] ?? {
@@ -1679,21 +2391,15 @@ export default function App() {
         [targetCode]: {
           ...existing,
           lastActivity: timestamp,
-          messages: appendCappedMessage(existing.messages, {
-            id,
-            chatCode: targetCode,
-            senderCode: profile.code,
-            senderName: profile.name,
-            kind: 'image',
-            text: label,
-            mediaUrl: item.url,
-            mediaProvider: item.provider,
-            timestamp,
-            status: 'sending',
-          }),
+          messages: appendCappedMessage(existing.messages, optimisticMsg),
         },
       };
     });
+
+    if (isGroup) {
+      void persistGroupMessage(targetCode, optimisticMsg);
+      return;
+    }
 
     transportRef.current?.send({
       type: 'message',
@@ -1715,12 +2421,39 @@ export default function App() {
     caption?: string
   ) => {
     if (!profile) return;
-    if (!attachment.url.startsWith('/api/uploads/')) return;
+    const isLocalUpload = attachment.url.startsWith('/api/uploads/');
+    let isSafeRemote = false;
+    if (!isLocalUpload) {
+      try {
+        const parsed = new URL(attachment.url);
+        isSafeRemote = parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        isSafeRemote = false;
+      }
+    }
+    if (!isLocalUpload && !isSafeRemote) return;
 
-    autoRepliedPeersRef.current.delete(targetCode);
+    const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+    if (!isGroup) {
+      autoRepliedPeersRef.current.delete(targetCode);
+    }
     const id = createMessageId();
     const timestamp = Date.now();
     const label = caption?.trim() || attachment.fileName;
+    const optimisticMsg: ChatMessage = {
+      id,
+      chatCode: targetCode,
+      senderCode: profile.code,
+      senderName: profile.name,
+      kind: attachment.kind,
+      text: label,
+      mediaUrl: attachment.url,
+      fileName: attachment.fileName,
+      fileSize: attachment.fileSize,
+      fileMime: attachment.fileMime,
+      timestamp,
+      status: 'sending',
+    };
 
     setThreads((prev) => {
       const existing = prev[targetCode] ?? {
@@ -1740,23 +2473,15 @@ export default function App() {
         [targetCode]: {
           ...existing,
           lastActivity: timestamp,
-          messages: appendCappedMessage(existing.messages, {
-            id,
-            chatCode: targetCode,
-            senderCode: profile.code,
-            senderName: profile.name,
-            kind: attachment.kind,
-            text: label,
-            mediaUrl: attachment.url,
-            fileName: attachment.fileName,
-            fileSize: attachment.fileSize,
-            fileMime: attachment.fileMime,
-            timestamp,
-            status: 'sending',
-          }),
+          messages: appendCappedMessage(existing.messages, optimisticMsg),
         },
       };
     });
+
+    if (isGroup) {
+      void persistGroupMessage(targetCode, optimisticMsg);
+      return;
+    }
 
     transportRef.current?.send({
       type: 'message',
@@ -1780,13 +2505,28 @@ export default function App() {
     sharedName?: string
   ) => {
     if (!profile || !isValidFriendCode(sharedCode)) return;
-    autoRepliedPeersRef.current.delete(targetCode);
+    const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+    if (!isGroup) {
+      autoRepliedPeersRef.current.delete(targetCode);
+    }
     const id = createMessageId();
     const timestamp = Date.now();
     const cleanName = sharedName?.trim().slice(0, 40) || undefined;
     const summaryText = cleanName
       ? `Shared contact: ${cleanName} (${sharedCode})`
       : `Shared Friend Code: ${sharedCode}`;
+    const optimisticMsg: ChatMessage = {
+      id,
+      chatCode: targetCode,
+      senderCode: profile.code,
+      senderName: profile.name,
+      kind: 'contact',
+      text: summaryText,
+      sharedCode,
+      sharedName: cleanName,
+      timestamp,
+      status: 'sending',
+    };
 
     setThreads((prev) => {
       const existing = prev[targetCode] ?? {
@@ -1806,21 +2546,15 @@ export default function App() {
         [targetCode]: {
           ...existing,
           lastActivity: timestamp,
-          messages: appendCappedMessage(existing.messages, {
-            id,
-            chatCode: targetCode,
-            senderCode: profile.code,
-            senderName: profile.name,
-            kind: 'contact',
-            text: summaryText,
-            sharedCode,
-            sharedName: cleanName,
-            timestamp,
-            status: 'sending',
-          }),
+          messages: appendCappedMessage(existing.messages, optimisticMsg),
         },
       };
     });
+
+    if (isGroup) {
+      void persistGroupMessage(targetCode, optimisticMsg);
+      return;
+    }
 
     transportRef.current?.send({
       type: 'message',
@@ -1836,6 +2570,199 @@ export default function App() {
     });
   };
 
+  const handleSendPollMessage = useCallback(
+    async (groupId: string, poll: PollData) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      const isGroup = Boolean(threadsRef.current[groupId]?.isGroup || isGroupCode(groupId));
+      if (!isGroup) return;
+
+      const id = createMessageId();
+      const timestamp = Date.now();
+      const optimisticMsg: ChatMessage = {
+        id,
+        chatCode: groupId,
+        senderCode: currentProfile.code,
+        senderName: currentProfile.name,
+        kind: 'poll',
+        text: `Poll: ${poll.question}`,
+        poll,
+        timestamp,
+        status: 'sending',
+      };
+
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            lastActivity: timestamp,
+            messages: appendCappedMessage(existing.messages, optimisticMsg),
+          },
+        };
+      });
+
+      await persistGroupMessage(groupId, optimisticMsg);
+    },
+    [persistGroupMessage]
+  );
+
+  const handleVoteGroupPoll = useCallback(
+    (groupId: string, messageId: string, optionId: string) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+
+      const prevThread = threadsRef.current[groupId];
+      const prevMsg = prevThread?.messages.find((m) => m.id === messageId);
+      const previousPoll = prevMsg?.poll;
+
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            messages: existing.messages.map((m) => {
+              if (m.id !== messageId || !m.poll || m.poll.closed) return m;
+              const targetOpt = m.poll.options.find((opt) => opt.id === optionId);
+              if (!targetOpt) return m;
+              const alreadyVoted = targetOpt.votes.includes(currentProfile.code);
+              const nextOptions = m.poll.options.map((opt) => {
+                if (m.poll!.allowMultiple) {
+                  if (opt.id !== optionId) return opt;
+                  return {
+                    ...opt,
+                    votes: alreadyVoted
+                      ? opt.votes.filter((c) => c !== currentProfile.code)
+                      : [...opt.votes, currentProfile.code],
+                  };
+                }
+                const withoutMe = opt.votes.filter((c) => c !== currentProfile.code);
+                if (opt.id === optionId && !alreadyVoted) {
+                  return { ...opt, votes: [...withoutMe, currentProfile.code] };
+                }
+                return { ...opt, votes: withoutMe };
+              });
+              return {
+                ...m,
+                poll: {
+                  ...m.poll,
+                  options: nextOptions,
+                },
+              };
+            }),
+          },
+        };
+      });
+
+      void fetch(
+        `/api/groups/${encodeURIComponent(groupId)}/polls/${encodeURIComponent(messageId)}/vote`,
+        {
+          method: 'POST',
+          headers: buildGroupHeaders(currentProfile.code),
+          body: JSON.stringify({
+            callerCode: currentProfile.code,
+            optionId,
+          }),
+        }
+      )
+        .then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as { poll?: PollData };
+          if (res.ok && data.poll) {
+            setThreads((prev) => {
+              const existing = prev[groupId];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [groupId]: {
+                  ...existing,
+                  messages: existing.messages.map((m) =>
+                    m.id === messageId ? { ...m, poll: data.poll } : m
+                  ),
+                },
+              };
+            });
+          } else if (!res.ok && previousPoll) {
+            setThreads((prev) => {
+              const existing = prev[groupId];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [groupId]: {
+                  ...existing,
+                  messages: existing.messages.map((m) =>
+                    m.id === messageId ? { ...m, poll: previousPoll } : m
+                  ),
+                },
+              };
+            });
+          }
+        })
+        .catch(() => {
+          if (previousPoll) {
+            setThreads((prev) => {
+              const existing = prev[groupId];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [groupId]: {
+                  ...existing,
+                  messages: existing.messages.map((m) =>
+                    m.id === messageId ? { ...m, poll: previousPoll } : m
+                  ),
+                },
+              };
+            });
+          }
+        });
+    },
+    [buildGroupHeaders]
+  );
+
+  const handleCloseGroupPoll = useCallback(
+    (groupId: string, messageId: string, closed: boolean) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+
+      void fetch(
+        `/api/groups/${encodeURIComponent(groupId)}/polls/${encodeURIComponent(messageId)}/close`,
+        {
+          method: 'POST',
+          headers: buildGroupHeaders(currentProfile.code),
+          body: JSON.stringify({
+            callerCode: currentProfile.code,
+            closed,
+          }),
+        }
+      )
+        .then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as { poll?: PollData };
+          if (res.ok && data.poll) {
+            setThreads((prev) => {
+              const existing = prev[groupId];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [groupId]: {
+                  ...existing,
+                  messages: existing.messages.map((m) =>
+                    m.id === messageId ? { ...m, poll: data.poll } : m
+                  ),
+                },
+              };
+            });
+          }
+        })
+        .catch(() => {
+          // Ignore transient network errors
+        });
+    },
+    [buildGroupHeaders]
+  );
+
   const handleToggleReaction = useCallback(
     (targetCode: string, messageId: string, emoji: string) => {
       const currentProfile = profileRef.current;
@@ -1846,6 +2773,7 @@ export default function App() {
         targetMsg?.reactions?.[emoji]?.includes(currentProfile.code)
       );
       const action = alreadyReacted ? 'remove' : 'add';
+      const isGroup = Boolean(thread?.isGroup || isGroupCode(targetCode));
 
       setThreads((prev) => {
         const existing = prev[targetCode];
@@ -1871,6 +2799,18 @@ export default function App() {
         };
       });
 
+      if (isGroup) {
+        transportRef.current?.send({
+          type: 'group_reaction',
+          groupId: targetCode,
+          messageId,
+          fromCode: currentProfile.code,
+          emoji,
+          action,
+        });
+        return;
+      }
+
       transportRef.current?.send({
         type: 'reaction',
         messageId,
@@ -1892,6 +2832,7 @@ export default function App() {
 
     const nextPinned = !targetMsg.pinned;
     const pinnedAt = Date.now();
+    const isGroup = Boolean(thread?.isGroup || isGroupCode(targetCode));
 
     setThreads((prev) => {
       const existing = prev[targetCode];
@@ -1915,6 +2856,19 @@ export default function App() {
       };
     });
 
+    if (isGroup) {
+      transportRef.current?.send({
+        type: 'group_pin_message',
+        groupId: targetCode,
+        messageId,
+        fromCode: currentProfile.code,
+        fromName: currentProfile.name,
+        pinned: nextPinned,
+        pinnedAt,
+      });
+      return;
+    }
+
     transportRef.current?.send({
       type: 'pin_message',
       messageId,
@@ -1928,6 +2882,17 @@ export default function App() {
 
   const handleTypingChange = (targetCode: string, isTyping: boolean) => {
     if (!profile) return;
+    const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+    if (isGroup) {
+      transportRef.current?.send({
+        type: 'group_typing',
+        groupId: targetCode,
+        fromCode: profile.code,
+        fromName: profile.name,
+        isTyping,
+      });
+      return;
+    }
     transportRef.current?.send({
       type: 'typing',
       fromCode: profile.code,
@@ -2017,84 +2982,116 @@ export default function App() {
         <WelcomeScreen
           initialProfile={null}
           isDark={isDark}
-          perfMode={perfMode}
           onToggleDark={handleToggleDark}
-          onChangePerfMode={handleSetPerfMode}
+          pendingGroupInvite={pendingInvitePreview}
+          pendingGroupInviteError={pendingInviteError}
+          onDismissGroupInvite={() => {
+            setPendingInviteToken(null);
+            setPendingInvitePreview(null);
+            setPendingInviteError(null);
+          }}
           onEnter={handleEnterWorkspace}
         />
       ) : (
-        <ChatWorkspace
-          profile={profile}
-          isDark={isDark}
-          perfMode={perfMode}
-          compactMode={compactMode}
-          isFullscreen={isFullscreen}
-          callExpandSignal={callExpandSignal}
-          connectionState={connectionState}
-          connectionDetail={connectionDetail}
-          threads={threads}
-          scheduledMessages={scheduledMessages}
-          scheduleNotice={scheduleNotice}
-          incomingRequests={incomingRequests}
-          activeChatCode={activeChatCode}
-          autoMessageConfig={autoMessageConfig}
-          defaultAutoMessageText={DEFAULT_AUTO_MESSAGE_TEXT}
-          callSession={callSession}
-          localStream={localStream}
-          remoteStream={remoteStream}
-          isMuted={isMuted}
-          isCameraOff={isCameraOff}
-          callNotice={callNotice}
-          audioInputs={audioInputs}
-          videoInputs={videoInputs}
-          selectedAudioDeviceId={selectedAudioDeviceId}
-          selectedVideoDeviceId={selectedVideoDeviceId}
-          callReactions={callReactions}
-          onDismissCallNotice={dismissNotice}
-          onDismissScheduleNotice={() => setScheduleNotice(null)}
-          onStartCall={startCall}
-          onAcceptCall={acceptIncomingCall}
-          onDeclineCall={declineIncomingCall}
-          onEndCall={() => endCall(true)}
-          onToggleMute={toggleMute}
-          onToggleCamera={toggleCamera}
-          onSwitchAudioDevice={(id) => void switchAudioDevice(id)}
-          onSwitchVideoDevice={(id) => void switchVideoDevice(id)}
-          onSendCallReaction={sendCallReaction}
-          onToggleFullscreen={() => void toggleFullscreen()}
-          onToggleDark={handleToggleDark}
-          onChangePerfMode={handleSetPerfMode}
-          onToggleCompactMode={handleToggleCompactMode}
-          onUpdateAutoMessage={handleUpdateAutoMessage}
-          onUpdateProfile={handleUpdateProfile}
-          onSelectChat={handleSelectChat}
-          onStartChatWithCode={handleStartChatWithCode}
-          onRespondToConnection={handleRespondToConnection}
-          onSendMessage={handleSendMessage}
-          onSendVoiceMessage={handleSendVoiceMessage}
-          onSendMediaMessage={handleSendMediaMessage}
-          onSendAttachmentMessage={handleSendAttachmentMessage}
-          onSendContactMessage={handleSendContactMessage}
-          onScheduleMessage={handleScheduleMessage}
-          onUpdateScheduledMessage={handleUpdateScheduledMessage}
-          onCancelScheduledMessage={handleCancelScheduledMessage}
-          onSendScheduledNow={handleSendScheduledNow}
-          onToggleReaction={handleToggleReaction}
-          onTogglePinMessage={handleTogglePinMessage}
-          onTypingChange={handleTypingChange}
-          onLeaveSession={handleLeaveSession}
-          accountCode={accountCode}
-          authToken={authToken}
-          onAccountAuthenticated={(account, token) => {
-            setAccountCode(account.accountCode);
-            setAuthToken(token);
-            persistStoredAuth(account.accountCode, token);
-          }}
-          onTokenRefreshed={(token) => {
-            setAuthToken(token);
-            persistStoredAuth(accountCode, token);
-          }}
-        />
+        <>
+          <ChatWorkspace
+            profile={profile}
+            isDark={isDark}
+            compactMode={compactMode}
+            isFullscreen={isFullscreen}
+            callExpandSignal={callExpandSignal}
+            connectionState={connectionState}
+            connectionDetail={connectionDetail}
+            threads={threads}
+            scheduledMessages={scheduledMessages}
+            scheduleNotice={scheduleNotice}
+            incomingRequests={incomingRequests}
+            activeChatCode={activeChatCode}
+            autoMessageConfig={autoMessageConfig}
+            defaultAutoMessageText={DEFAULT_AUTO_MESSAGE_TEXT}
+            callSession={callSession}
+            localStream={localStream}
+            remoteStream={remoteStream}
+            isMuted={isMuted}
+            isCameraOff={isCameraOff}
+            callNotice={callNotice}
+            audioInputs={audioInputs}
+            videoInputs={videoInputs}
+            selectedAudioDeviceId={selectedAudioDeviceId}
+            selectedVideoDeviceId={selectedVideoDeviceId}
+            callReactions={callReactions}
+            onDismissCallNotice={dismissNotice}
+            onDismissScheduleNotice={() => setScheduleNotice(null)}
+            onStartCall={startCall}
+            onAcceptCall={acceptIncomingCall}
+            onDeclineCall={declineIncomingCall}
+            onEndCall={() => endCall(true)}
+            onToggleMute={toggleMute}
+            onToggleCamera={toggleCamera}
+            onSwitchAudioDevice={(id) => void switchAudioDevice(id)}
+            onSwitchVideoDevice={(id) => void switchVideoDevice(id)}
+            onSendCallReaction={sendCallReaction}
+            onToggleFullscreen={() => void toggleFullscreen()}
+            onToggleDark={handleToggleDark}
+            onToggleCompactMode={handleToggleCompactMode}
+            onUpdateAutoMessage={handleUpdateAutoMessage}
+            onUpdateProfile={handleUpdateProfile}
+            onSelectChat={handleSelectChat}
+            onStartChatWithCode={handleStartChatWithCode}
+            onRespondToConnection={handleRespondToConnection}
+            onSendMessage={handleSendMessage}
+            onSendVoiceMessage={handleSendVoiceMessage}
+            onSendMediaMessage={handleSendMediaMessage}
+            onSendAttachmentMessage={handleSendAttachmentMessage}
+            onSendContactMessage={handleSendContactMessage}
+            onSendPollMessage={handleSendPollMessage}
+            onVoteGroupPoll={handleVoteGroupPoll}
+            onCloseGroupPoll={handleCloseGroupPoll}
+            onScheduleMessage={handleScheduleMessage}
+            onUpdateScheduledMessage={handleUpdateScheduledMessage}
+            onCancelScheduledMessage={handleCancelScheduledMessage}
+            onSendScheduledNow={handleSendScheduledNow}
+            onToggleReaction={handleToggleReaction}
+            onTogglePinMessage={handleTogglePinMessage}
+            onTypingChange={handleTypingChange}
+            onCreateGroup={handleCreateGroup}
+            onAddGroupMembers={handleAddGroupMembers}
+            onUpdateGroupHistoryPolicy={handleUpdateGroupHistoryPolicy}
+            onFetchGroupInvite={handleFetchGroupInvite}
+            onCreateGroupInvite={handleCreateGroupInvite}
+            onRevokeGroupInvite={handleRevokeGroupInvite}
+            onJoinGroupByInvite={handleJoinGroupByInvite}
+            onLeaveSession={handleLeaveSession}
+            accountCode={accountCode}
+            authToken={authToken}
+            onAccountAuthenticated={(account, token) => {
+              setAccountCode(account.accountCode);
+              setAuthToken(token);
+              persistStoredAuth(account.accountCode, token);
+            }}
+            onTokenRefreshed={(token) => {
+              setAuthToken(token);
+              persistStoredAuth(accountCode, token);
+            }}
+          />
+
+          <JoinGroupInviteModal
+            invite={pendingInvitePreview}
+            error={pendingInviteError}
+            isAlreadyMember={Boolean(
+              pendingInvitePreview && threads[pendingInvitePreview.groupId]
+            )}
+            onDismiss={() => {
+              setPendingInviteToken(null);
+              setPendingInvitePreview(null);
+              setPendingInviteError(null);
+            }}
+            onJoin={handleJoinGroupByInvite}
+            onOpenExisting={(groupId) => {
+              setActiveChatCode(groupId);
+            }}
+          />
+        </>
       )}
 
             <button

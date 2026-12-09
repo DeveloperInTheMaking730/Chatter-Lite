@@ -5,7 +5,6 @@ import {
   Copy,
   Eye,
   EyeOff,
-  Feather,
   Grid3X3,
   KeyRound,
   Lock,
@@ -16,6 +15,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sun,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -32,16 +32,18 @@ import {
   PRESET_AVATARS,
   processProfileImageFile,
 } from '../lib/avatars';
-import type { AuthenticatedAccount, PerformanceMode, UserProfile } from '../types/chat';
+import { formatHistoryPolicyLabel } from '../lib/groupInvite';
+import type { AuthenticatedAccount, GroupInvitePreview, UserProfile } from '../types/chat';
 import { NumericKeypad } from './NumericKeypad';
 import { UserAvatar } from './UserAvatar';
 
 interface WelcomeScreenProps {
   initialProfile: UserProfile | null;
   isDark: boolean;
-  perfMode: PerformanceMode;
   onToggleDark: () => void;
-  onChangePerfMode: (mode: PerformanceMode) => void;
+  pendingGroupInvite?: GroupInvitePreview | null;
+  pendingGroupInviteError?: string | null;
+  onDismissGroupInvite?: () => void;
   onEnter: (
     profile: UserProfile,
     authSession?: { account: AuthenticatedAccount; token: string }
@@ -53,9 +55,10 @@ type WelcomeTab = 'create' | 'login';
 export function WelcomeScreen({
   initialProfile,
   isDark,
-  perfMode,
   onToggleDark,
-  onChangePerfMode,
+  pendingGroupInvite = null,
+  pendingGroupInviteError = null,
+  onDismissGroupInvite,
   onEnter,
 }: WelcomeScreenProps) {
   const [activeTab, setActiveTab] = useState<WelcomeTab>('create');
@@ -254,40 +257,6 @@ export function WelcomeScreen({
 
         {/* Desktop Header Controls */}
         <div className="hidden sm:flex items-center gap-2.5 shrink-0">
-          <div
-            role="group"
-            aria-label="Performance mode"
-            className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-900"
-          >
-            <button
-              type="button"
-              onClick={() => onChangePerfMode('standard')}
-              aria-pressed={perfMode === 'standard'}
-              title="Smooth mode: full animations and transitions"
-              className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                perfMode === 'standard'
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              Smooth
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangePerfMode('feather')}
-              aria-pressed={perfMode === 'feather'}
-              title="Feather mode: disables animations and minimizes CPU/GPU load for low-end devices"
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                perfMode === 'feather'
-                  ? 'bg-white text-amber-700 shadow-sm dark:bg-slate-800 dark:text-amber-300'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              <Feather className="h-3 w-3" />
-              <span>Feather</span>
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={onToggleDark}
@@ -320,39 +289,6 @@ export function WelcomeScreen({
               className="absolute right-0 top-full z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="space-y-3">
-                <div>
-                  <p className="mb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Performance Mode
-                  </p>
-                  <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-950">
-                    <button
-                      type="button"
-                      onClick={() => onChangePerfMode('standard')}
-                      aria-pressed={perfMode === 'standard'}
-                      className={`min-h-[38px] rounded-lg px-2.5 text-xs font-semibold transition-colors ${
-                        perfMode === 'standard'
-                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Smooth
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangePerfMode('feather')}
-                      aria-pressed={perfMode === 'feather'}
-                      className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
-                        perfMode === 'feather'
-                          ? 'bg-white text-amber-700 shadow-sm dark:bg-slate-800 dark:text-amber-300'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      <Feather className="h-3.5 w-3.5" />
-                      Feather
-                    </button>
-                  </div>
-                </div>
-
                 <button
                   type="button"
                   onClick={() => {
@@ -399,6 +335,54 @@ export function WelcomeScreen({
         </div>
 
         <div className="lg:col-span-7">
+          {(pendingGroupInvite || pendingGroupInviteError) && (
+            <div
+              className={`mb-4 flex items-start justify-between gap-3 rounded-2xl border p-4 ${
+                pendingGroupInviteError
+                  ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
+                  : 'border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-100'
+              }`}
+            >
+              <div className="flex min-w-0 items-start gap-2.5">
+                <div
+                  className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                    pendingGroupInviteError
+                      ? 'bg-red-100 text-red-700 dark:bg-red-900/60 dark:text-red-300'
+                      : 'bg-blue-100 text-blue-700 dark:bg-blue-900/60 dark:text-blue-300'
+                  }`}
+                >
+                  <Users className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  {pendingGroupInvite ? (
+                    <>
+                      <p className="text-xs font-semibold">
+                        You&apos;re invited to join &ldquo;{pendingGroupInvite.groupName}&rdquo;
+                      </p>
+                      <p className="mt-0.5 text-[11px] opacity-85">
+                        {pendingGroupInvite.memberCount} member
+                        {pendingGroupInvite.memberCount === 1 ? '' : 's'} ·{' '}
+                        {formatHistoryPolicyLabel(pendingGroupInvite.historyPolicy)} · Enter your name or sign in below to join automatically.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs font-medium">{pendingGroupInviteError}</p>
+                  )}
+                </div>
+              </div>
+              {onDismissGroupInvite && (
+                <button
+                  type="button"
+                  onClick={onDismissGroupInvite}
+                  aria-label="Dismiss group invite notice"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg opacity-70 transition-opacity hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           {createdAuth ? (
             <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center gap-3">
@@ -541,7 +525,7 @@ export function WelcomeScreen({
                         onClick={() => setIsAvatarPickerOpen((prev) => !prev)}
                         title="Choose profile picture"
                         aria-label="Choose profile picture"
-                        className="shrink-0 rounded-xl ring-1 ring-slate-200 transition-transform hover:scale-[1.03] dark:ring-slate-700"
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl ring-1 ring-slate-200 transition-transform hover:scale-[1.03] dark:ring-slate-700"
                       >
                         <UserAvatar name={name || 'You'} avatar={avatar} size="md" />
                       </button>
@@ -614,13 +598,18 @@ export function WelcomeScreen({
                                 title={preset.label}
                                 aria-label={`${preset.label} avatar`}
                                 aria-pressed={selected}
-                                className={`flex items-center justify-center rounded-xl p-1 transition-all ${
+                                className={`flex aspect-square w-full items-center justify-center rounded-xl p-1 transition-all ${
                                   selected
                                     ? 'bg-blue-50 ring-2 ring-blue-600 dark:bg-blue-950/60 dark:ring-blue-400'
                                     : 'hover:bg-slate-200/70 dark:hover:bg-slate-800'
                                 }`}
                               >
-                                <UserAvatar name={preset.label} avatar={val} size="sm" />
+                                <UserAvatar
+                                  name={preset.label}
+                                  avatar={val}
+                                  size="sm"
+                                  className="!h-full !w-full !rounded-lg"
+                                />
                               </button>
                             );
                           })}
@@ -730,7 +719,6 @@ export function WelcomeScreen({
                           setCode(nextVal);
                           if (error) setError(null);
                         }}
-                        perfMode={perfMode}
                         label="Friend Code Keypad"
                         onDone={() => setIsKeypadMode(false)}
                         doneLabel="Close Keypad"

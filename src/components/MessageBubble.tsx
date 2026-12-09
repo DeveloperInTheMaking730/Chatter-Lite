@@ -1,6 +1,7 @@
 import { Fragment, memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  BarChart3,
   Check,
   CheckCheck,
   Copy,
@@ -8,6 +9,7 @@ import {
   ExternalLink,
   FileText,
   Film,
+  Lock,
   MessageSquare,
   Pin,
   PinOff,
@@ -19,10 +21,10 @@ import { formatTime } from '../lib/friendCode';
 import { tokenizeMessageText } from '../lib/messageParser';
 import type {
   ChatMessage,
-  PerformanceMode,
   ThreadConnectionStatus,
 } from '../types/chat';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+import type { VoiceVisualizerStyle } from './VoiceWaveformVisualizer';
 
 const QUICK_REACTIONS = [
   '👍', '❤️', '😂', '😮', '😢', '🎉',
@@ -108,8 +110,12 @@ interface MessageBubbleProps {
   message: ChatMessage;
   myCode: string;
   threadCode: string;
-  perfMode: PerformanceMode;
+  isGroup?: boolean;
+  groupCreatorCode?: string;
   compactMode?: boolean;
+  voiceVisualizerStyle?: VoiceVisualizerStyle;
+  voiceLineDensity?: number;
+  liveVoiceCaptions?: boolean;
   contactStatuses: Record<string, ThreadConnectionStatus>;
   isPickerOpen: boolean;
   isUrlCopied: boolean;
@@ -125,6 +131,8 @@ interface MessageBubbleProps {
   onCopyMediaUrl: (messageId: string, url: string) => void;
   onPreviewImage?: (url: string, title: string) => void;
   onAddContact: (code: string, name?: string) => void;
+  onVotePoll?: (targetCode: string, messageId: string, optionId: string) => void;
+  onToggleClosePoll?: (targetCode: string, messageId: string, closed: boolean) => void;
   registerMessageRef?: (messageId: string, el: HTMLDivElement | null) => void;
 }
 
@@ -132,8 +140,12 @@ export const MessageBubble = memo(function MessageBubble({
   message,
   myCode,
   threadCode,
-  perfMode,
+  isGroup = false,
+  groupCreatorCode,
   compactMode = false,
+  voiceVisualizerStyle = 'lines',
+  voiceLineDensity = 28,
+  liveVoiceCaptions = true,
   contactStatuses,
   isPickerOpen,
   isUrlCopied,
@@ -149,10 +161,11 @@ export const MessageBubble = memo(function MessageBubble({
   onCopyMediaUrl,
   onPreviewImage,
   onAddContact,
+  onVotePoll,
+  onToggleClosePoll,
   registerMessageRef,
 }: MessageBubbleProps) {
   const isMine = message.senderCode === myCode;
-  const isFeather = perfMode === 'feather';
   const trimmedSearch = searchQuery.trim();
   const reactionEntries = Object.entries(message.reactions ?? {}).filter(
     ([, users]) => users.length > 0
@@ -325,8 +338,8 @@ export const MessageBubble = memo(function MessageBubble({
     <div
       ref={(el) => registerMessageRef?.(message.id, el)}
       data-message-id={message.id}
-      className={`chat-item-vis group flex flex-col ${isMine ? 'items-end' : 'items-start'} ${
-        isFeather ? '' : 'animate-msg-enter'
+      className={`chat-item-vis animate-msg-enter group flex flex-col ${
+        isMine ? 'items-end' : 'items-start'
       }`}
     >
       <div
@@ -334,13 +347,24 @@ export const MessageBubble = memo(function MessageBubble({
           compactMode ? 'mb-0.5 gap-1.5 text-[11px]' : 'mb-1 gap-2 text-xs'
         }`}
       >
-        <span className="font-medium text-slate-700 dark:text-slate-200">
+        <span
+          className={
+            isGroup && !isMine
+              ? 'font-semibold text-blue-700 dark:text-blue-300'
+              : 'font-medium text-slate-700 dark:text-slate-200'
+          }
+        >
           {isMine
             ? 'You'
             : trimmedSearch
             ? renderHighlightedSubstring(message.senderName, trimmedSearch, false)
             : message.senderName}
         </span>
+        {isGroup && !isMine && (
+          <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+            #{message.senderCode}
+          </span>
+        )}
         <span aria-hidden="true">·</span>
         <span className="font-mono text-[11px] tabular-nums">
           {formatTime(message.timestamp)}
@@ -377,6 +401,8 @@ export const MessageBubble = memo(function MessageBubble({
       >
         <div
           className={`max-w-[76%] min-w-0 overflow-hidden whitespace-pre-wrap break-words sm:max-w-[70%] ${
+            message.kind === 'poll' ? 'min-w-[230px] sm:min-w-[270px]' : ''
+          } ${
             compactMode
               ? 'rounded-xl text-[13px] leading-snug'
               : 'rounded-2xl text-sm leading-relaxed'
@@ -399,6 +425,9 @@ export const MessageBubble = memo(function MessageBubble({
               audioDataUrl={message.audioDataUrl}
               durationSec={message.audioDurationSec}
               isMine={isMine}
+              visualizerStyle={voiceVisualizerStyle}
+              lineDensity={voiceLineDensity}
+              liveCaptionsEnabled={liveVoiceCaptions}
             />
           ) : message.kind === 'image' && isSafeMediaUrl(message.mediaUrl) ? (
             <div className={compactMode ? 'space-y-1' : 'space-y-1.5'}>
@@ -448,6 +477,21 @@ export const MessageBubble = memo(function MessageBubble({
                   >
                     <Download className="h-3 w-3" />
                     <span>Save</span>
+                  </a>
+                ) : message.fileName ? (
+                  <a
+                    href={message.mediaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download={message.fileName}
+                    className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:py-0.5 ${
+                      isMine
+                        ? 'hover:bg-blue-500/50 text-white'
+                        : 'hover:bg-slate-100 text-slate-600 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Open</span>
                   </a>
                 ) : (
                   <button
@@ -507,6 +551,8 @@ export const MessageBubble = memo(function MessageBubble({
                 <a
                   href={getFileDownloadHref(message.mediaUrl)}
                   download={message.fileName || 'video'}
+                  target={isLocalUpload ? undefined : '_blank'}
+                  rel={isLocalUpload ? undefined : 'noopener noreferrer'}
                   className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:py-0.5 ${
                     isMine
                       ? 'hover:bg-blue-500/50 text-white'
@@ -553,6 +599,8 @@ export const MessageBubble = memo(function MessageBubble({
               <a
                 href={getFileDownloadHref(message.mediaUrl)}
                 download={message.fileName || 'attachment'}
+                target={isLocalUpload ? undefined : '_blank'}
+                rel={isLocalUpload ? undefined : 'noopener noreferrer'}
                 aria-label={`Download ${message.fileName || 'file'}`}
                 className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap sm:h-8 sm:px-2.5 ${
                   isMine
@@ -618,12 +666,160 @@ export const MessageBubble = memo(function MessageBubble({
                 <span>{renderContactActionLabel(message.sharedCode)}</span>
               </button>
             </div>
+          ) : message.kind === 'poll' && message.poll ? (
+            (() => {
+              const poll = message.poll;
+              const isClosed = Boolean(poll.closed);
+              const canManagePoll = Boolean(
+                onToggleClosePoll &&
+                  isGroup &&
+                  (isMine || (groupCreatorCode && myCode === groupCreatorCode))
+              );
+              const totalVotes = poll.options.reduce((sum, opt) => sum + opt.votes.length, 0);
+              const uniqueVoters = new Set<string>();
+              for (const opt of poll.options) {
+                for (const voter of opt.votes) {
+                  uniqueVoters.add(voter);
+                }
+              }
+              return (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                        isMine ? 'text-blue-100' : 'text-blue-600 dark:text-blue-400'
+                      }`}
+                    >
+                      <BarChart3 className="h-3.5 w-3.5 shrink-0" />
+                      <span>Community Poll</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                          isMine
+                            ? 'bg-white/15 text-blue-50'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {poll.allowMultiple ? 'Multiple choice' : 'Single choice'}
+                      </span>
+                      {isClosed && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                            isMine
+                              ? 'bg-amber-300/25 text-amber-100'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                          }`}
+                        >
+                          <Lock className="h-2.5 w-2.5" />
+                          <span>Closed</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="text-sm font-semibold leading-snug">
+                    {trimmedSearch
+                      ? renderHighlightedSubstring(poll.question, trimmedSearch, isMine)
+                      : poll.question}
+                  </p>
+
+                  <div className="space-y-1.5">
+                    {poll.options.map((opt) => {
+                      const count = opt.votes.length;
+                      const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                      const isVotedByMe = opt.votes.includes(myCode);
+                      const isDisabled = isClosed || !isGroup || !onVotePoll;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isDisabled}
+                          aria-pressed={isVotedByMe}
+                          onClick={() => onVotePoll?.(threadCode, message.id, opt.id)}
+                          className={`relative block w-full overflow-hidden rounded-xl border px-3 py-2 text-left text-xs transition-colors disabled:cursor-default ${
+                            isMine
+                              ? isVotedByMe
+                                ? 'border-white/60 bg-white/20 text-white'
+                                : 'border-white/20 bg-white/10 text-white hover:bg-white/15'
+                              : isVotedByMe
+                              ? 'border-blue-500 bg-blue-50/70 text-slate-900 dark:border-blue-500 dark:bg-blue-950/50 dark:text-slate-100'
+                              : 'border-slate-200 bg-slate-50/80 text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950/50 dark:text-slate-200 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <div
+                            aria-hidden="true"
+                            style={{ width: `${pct}%` }}
+                            className={`pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-300 ${
+                              isMine
+                                ? isVotedByMe
+                                  ? 'bg-white/25'
+                                  : 'bg-white/12'
+                                : isVotedByMe
+                                ? 'bg-blue-500/20 dark:bg-blue-500/25'
+                                : 'bg-slate-200/70 dark:bg-slate-800/80'
+                            }`}
+                          />
+                          <div className="relative z-10 flex items-center justify-between gap-2">
+                            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                              {isVotedByMe && (
+                                <Check
+                                  className={`h-3.5 w-3.5 shrink-0 ${
+                                    isMine ? 'text-white' : 'text-blue-600 dark:text-blue-400'
+                                  }`}
+                                />
+                              )}
+                              <span className="break-words">
+                                {trimmedSearch
+                                  ? renderHighlightedSubstring(opt.text, trimmedSearch, isMine)
+                                  : opt.text}
+                              </span>
+                            </span>
+                            <span
+                              className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums ${
+                                isMine ? 'text-blue-100' : 'text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {count} ({pct}%)
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    className={`flex items-center justify-between gap-2 pt-0.5 text-[11px] ${
+                      isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <span className="tabular-nums">
+                      {uniqueVoters.size} {uniqueVoters.size === 1 ? 'voter' : 'voters'} ·{' '}
+                      {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
+                    </span>
+                    {canManagePoll && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleClosePoll?.(threadCode, message.id, !isClosed)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                          isMine
+                            ? 'bg-white/15 text-white hover:bg-white/25'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {isClosed ? 'Reopen Poll' : 'Close Poll'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()
           ) : (
             renderRichText(message.text)
           )}
         </div>
 
-        {isMine && message.status === 'read' && (
+        {!isGroup && isMine && message.status === 'read' && (
           <span
             title={message.readAt ? `Read · ${formatTime(message.readAt)}` : 'Read'}
             aria-label="Read"
@@ -694,9 +890,7 @@ export const MessageBubble = memo(function MessageBubble({
                             onToggleReaction(threadCode, message.id, emoji);
                             onClosePicker();
                           }}
-                          className={`flex h-9 w-9 items-center justify-center rounded-lg text-base hover:bg-slate-100 dark:hover:bg-slate-800 sm:h-8 sm:w-8 ${
-                            isFeather ? '' : 'transition-transform hover:scale-110'
-                          } ${
+                          className={`flex h-9 w-9 items-center justify-center rounded-lg text-base transition-transform hover:scale-110 hover:bg-slate-100 dark:hover:bg-slate-800 sm:h-8 sm:w-8 ${
                             hasReacted
                               ? 'bg-blue-50 ring-1 ring-blue-300 dark:bg-blue-950/70 dark:ring-blue-700'
                               : ''

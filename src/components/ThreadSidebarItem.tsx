@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { Users } from 'lucide-react';
 import { formatTime } from '../lib/friendCode';
 import type { ChatThread, PresenceStatus } from '../types/chat';
 import { UserAvatar } from './UserAvatar';
@@ -12,6 +13,7 @@ interface ThreadSidebarItemProps {
   thread: ChatThread;
   isSelected: boolean;
   scheduledCount?: number;
+  myCode?: string;
   onSelect: (code: string) => void;
 }
 
@@ -19,14 +21,22 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
   thread,
   isSelected,
   scheduledCount = 0,
+  myCode,
   onSelect,
 }: ThreadSidebarItemProps) {
+  const isGroup = Boolean(thread.isGroup);
   const lastMessage = thread.messages[thread.messages.length - 1];
-  const displayName = thread.name !== thread.code ? thread.name : `Peer ${thread.code}`;
+  const displayName = isGroup
+    ? thread.name
+    : thread.name !== thread.code
+    ? thread.name
+    : `Peer ${thread.code}`;
   const presence = getThreadPresence(thread);
 
-  const lastMessagePreview = lastMessage
-    ? lastMessage.kind === 'video'
+  const rawPreview = lastMessage
+    ? lastMessage.kind === 'poll' && lastMessage.poll
+      ? `Poll · ${lastMessage.poll.question}`
+      : lastMessage.kind === 'video'
       ? `Video · ${lastMessage.fileName || lastMessage.text}`
       : lastMessage.kind === 'file'
       ? `File · ${lastMessage.fileName || lastMessage.text}`
@@ -34,6 +44,15 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
       ? `Image · ${lastMessage.fileName}`
       : lastMessage.text
     : null;
+
+  const lastMessagePreview =
+    isGroup && lastMessage && rawPreview
+      ? `${
+          myCode && lastMessage.senderCode === myCode ? 'You' : lastMessage.senderName
+        }: ${rawPreview}`
+      : rawPreview;
+
+  const memberCount = thread.members?.length ?? 1;
 
   return (
     <button
@@ -46,12 +65,18 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
           : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
       }`}
     >
-      <UserAvatar
-        name={displayName}
-        avatar={thread.avatar}
-        size="md"
-        presence={presence}
-      />
+      {isGroup ? (
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300">
+          <Users className="h-5 w-5" aria-hidden="true" />
+        </div>
+      ) : (
+        <UserAvatar
+          name={displayName}
+          avatar={thread.avatar}
+          size="md"
+          presence={presence}
+        />
+      )}
 
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
@@ -66,29 +91,41 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
         </div>
 
         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-          <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">{thread.code}</span>
-          <span aria-hidden="true">·</span>
-          <span
-            className={
-              presence === 'online'
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : presence === 'away'
-                ? 'text-amber-700 dark:text-amber-400'
-                : 'text-slate-400 dark:text-slate-500'
-            }
-          >
-            {presence === 'online'
-              ? 'Online'
-              : presence === 'away'
-              ? 'Away'
-              : 'Offline'}
-          </span>
-          {scheduledCount > 0 && (
+          {isGroup ? (
             <>
+              <span className="font-medium text-blue-600 dark:text-blue-400">Group</span>
               <span aria-hidden="true">·</span>
-              <span className="font-medium text-blue-600 dark:text-blue-400 tabular-nums">
-                {scheduledCount} scheduled
+              <span className="tabular-nums">
+                {memberCount} {memberCount === 1 ? 'member' : 'members'}
               </span>
+            </>
+          ) : (
+            <>
+              <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">{thread.code}</span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  presence === 'online'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : presence === 'away'
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-slate-400 dark:text-slate-500'
+                }
+              >
+                {presence === 'online'
+                  ? 'Online'
+                  : presence === 'away'
+                  ? 'Away'
+                  : 'Offline'}
+              </span>
+              {scheduledCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-blue-600 dark:text-blue-400 tabular-nums">
+                    {scheduledCount} scheduled
+                  </span>
+                </>
+              )}
             </>
           )}
         </div>

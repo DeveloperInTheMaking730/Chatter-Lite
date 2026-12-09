@@ -12,7 +12,7 @@ import {
 } from 'react';
 import {
   ArrowLeft,
-  AudioLines,
+  BarChart3,
   Check,
   ChevronDown,
   ChevronUp,
@@ -20,9 +20,10 @@ import {
   Copy,
   Download,
   Expand,
-  Feather,
+  ExternalLink,
   FileUp,
   Grid3X3,
+  History,
   Image,
   ImagePlus,
   KeyRound,
@@ -37,26 +38,35 @@ import {
   Pin,
   PinOff,
   Plus,
+  QrCode,
   RefreshCw,
-  Rows3,
   Search,
   Send,
   Settings2,
   ShieldCheck,
   Shrink,
+  SlidersHorizontal,
   Smile,
   Sun,
   Trash2,
   UserCheck,
   UserPlus,
+  Users,
   Video,
   X,
+  Zap,
 } from 'lucide-react';
+import { uploadFileToCloudinary } from '../lib/cloudinary';
 import {
   copyTextToClipboard,
   isValidFriendCode,
   normalizeFriendCode,
 } from '../lib/friendCode';
+import {
+  dateInputValueToTimestamp,
+  formatHistoryPolicyLabel,
+  timestampToDateInputValue,
+} from '../lib/groupInvite';
 import type {
   AuthenticatedAccount,
   AutoMessageConfig,
@@ -67,9 +77,12 @@ import type {
   ChatThread,
   ConnectionState,
   EmojiItem,
+  GroupHistoryPolicy,
+  GroupHistoryShareMode,
+  GroupInviteRecord,
   IncomingConnectionRequest,
   MediaItem,
-  PerformanceMode,
+  PollData,
   PresenceStatus,
   ScheduledMessageRecord,
   ThreadConnectionStatus,
@@ -78,45 +91,42 @@ import type {
 } from '../types/chat';
 import { AccountPasswordModal } from './AccountPasswordModal';
 import { CallOverlay } from './CallOverlay';
+import { CreateGroupModal } from './CreateGroupModal';
+import { CreatePollModal } from './CreatePollModal';
 import { EmojiPicker } from './EmojiPicker';
 import { GifMemePicker } from './GifMemePicker';
+import { GroupInviteModal } from './GroupInviteModal';
 import { MessageBubble } from './MessageBubble';
 import { NumericKeypad } from './NumericKeypad';
 import { ProfileSettingsModal } from './ProfileSettingsModal';
+import {
+  QuickMessagePanel,
+  persistQuickMessagesByChat,
+  readQuickMessagesByChat,
+  resolveQuickMessagesForChat,
+  type QuickMessagesViewMode,
+} from './QuickMessagePanel';
 import {
   formatScheduledCountdown,
   formatScheduledDateTime,
   ScheduleMessageModal,
 } from './ScheduleMessageModal';
+import {
+  AppSettingsModal,
+  ChatSettingsPopover,
+  persistAppPreference,
+  persistPerChatOverrides,
+  readInitialAppPreferences,
+  readPerChatOverrides,
+  resolveEffectiveChatSettings,
+  type AppPreferences,
+  type ChatPreferencesOverride,
+} from './SettingsPanels';
 import { ThreadSidebarItem } from './ThreadSidebarItem';
 import { UserAvatar } from './UserAvatar';
-import {
-  VoiceWaveformVisualizer,
-  type VoiceVisualizerStyle,
-} from './VoiceWaveformVisualizer';
+import { VoiceWaveformVisualizer } from './VoiceWaveformVisualizer';
 
-const HOLD_SPACE_VOICE_STORAGE_KEY = 'chatterlite_hold_space_voice_v1';
-const VOICE_VISUALIZER_STYLE_STORAGE_KEY = 'chatterlite_voice_line_style_v1';
 const NON_TEXT_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range']);
-
-function readInitialHoldSpaceToRecord(): boolean {
-  try {
-    const saved = localStorage.getItem(HOLD_SPACE_VOICE_STORAGE_KEY);
-    return saved === null ? true : saved === 'true';
-  } catch {
-    return true;
-  }
-}
-
-function readInitialVoiceVisualizerStyle(): VoiceVisualizerStyle {
-  try {
-    return localStorage.getItem(VOICE_VISUALIZER_STYLE_STORAGE_KEY) === 'wave'
-      ? 'wave'
-      : 'lines';
-  } catch {
-    return 'lines';
-  }
-}
 
 function createIdleVoiceLevels(count: number): number[] {
   return Array.from({ length: count }, () => 0.08);
@@ -142,7 +152,6 @@ function getThreadPresence(thread: ChatThread): PresenceStatus {
 interface ChatWorkspaceProps {
   profile: UserProfile;
   isDark: boolean;
-  perfMode: PerformanceMode;
   compactMode: boolean;
   isFullscreen: boolean;
   callExpandSignal: number;
@@ -179,7 +188,6 @@ interface ChatWorkspaceProps {
   onSendCallReaction: (emoji: string) => void;
   onToggleFullscreen: () => void;
   onToggleDark: () => void;
-  onChangePerfMode: (mode: PerformanceMode) => void;
   onToggleCompactMode: () => void;
   onUpdateAutoMessage: (config: AutoMessageConfig) => void;
   onUpdateProfile: (updates: { name: string; avatar?: string }) => void;
@@ -195,6 +203,9 @@ interface ChatWorkspaceProps {
     caption?: string
   ) => void;
   onSendContactMessage: (targetCode: string, sharedCode: string, sharedName?: string) => void;
+  onSendPollMessage: (groupId: string, poll: PollData) => Promise<void> | void;
+  onVoteGroupPoll: (groupId: string, messageId: string, optionId: string) => void;
+  onCloseGroupPoll: (groupId: string, messageId: string, closed: boolean) => void;
   onScheduleMessage: (targetCode: string, text: string, scheduledAt: number) => void;
   onUpdateScheduledMessage: (
     id: string,
@@ -207,6 +218,36 @@ interface ChatWorkspaceProps {
   onToggleReaction: (targetCode: string, messageId: string, emoji: string) => void;
   onTogglePinMessage: (targetCode: string, messageId: string) => void;
   onTypingChange: (targetCode: string, isTyping: boolean) => void;
+  onCreateGroup: (payload: {
+    name: string;
+    memberCodes: string[];
+    memberNames: Record<string, string>;
+    historyPolicy?: GroupHistoryPolicy;
+  }) => Promise<void>;
+  onAddGroupMembers: (
+    groupId: string,
+    payload: {
+      memberCodes: string[];
+      memberNames?: Record<string, string>;
+      historyPolicy?: GroupHistoryPolicy;
+    }
+  ) => Promise<void>;
+  onUpdateGroupHistoryPolicy: (
+    groupId: string,
+    historyPolicy: GroupHistoryPolicy,
+    applyToExistingMembers?: boolean
+  ) => Promise<void>;
+  onFetchGroupInvite: (groupId: string) => Promise<GroupInviteRecord | null>;
+  onCreateGroupInvite: (
+    groupId: string,
+    options?: {
+      expiresInHours?: number;
+      regenerate?: boolean;
+      historyPolicy?: GroupHistoryPolicy;
+    }
+  ) => Promise<GroupInviteRecord>;
+  onRevokeGroupInvite: (groupId: string) => Promise<void>;
+  onJoinGroupByInvite: (token: string) => Promise<void>;
   onLeaveSession: () => void;
   accountCode: string | null;
   authToken: string | null;
@@ -217,7 +258,6 @@ interface ChatWorkspaceProps {
 export function ChatWorkspace({
   profile,
   isDark,
-  perfMode,
   compactMode,
   isFullscreen,
   callExpandSignal,
@@ -254,7 +294,6 @@ export function ChatWorkspace({
   onSendCallReaction,
   onToggleFullscreen,
   onToggleDark,
-  onChangePerfMode,
   onToggleCompactMode,
   onUpdateAutoMessage,
   onUpdateProfile,
@@ -266,6 +305,9 @@ export function ChatWorkspace({
   onSendMediaMessage,
   onSendAttachmentMessage,
   onSendContactMessage,
+  onSendPollMessage,
+  onVoteGroupPoll,
+  onCloseGroupPoll,
   onScheduleMessage,
   onUpdateScheduledMessage,
   onCancelScheduledMessage,
@@ -273,13 +315,19 @@ export function ChatWorkspace({
   onToggleReaction,
   onTogglePinMessage,
   onTypingChange,
+  onCreateGroup,
+  onAddGroupMembers,
+  onUpdateGroupHistoryPolicy,
+  onFetchGroupInvite,
+  onCreateGroupInvite,
+  onRevokeGroupInvite,
+  onJoinGroupByInvite,
   onLeaveSession,
   accountCode,
   authToken,
   onAccountAuthenticated,
   onTokenRefreshed,
 }: ChatWorkspaceProps) {
-  const isFeather = perfMode === 'feather';
   const [friendCodeInput, setFriendCodeInput] = useState('');
   const [connectError, setConnectError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -287,27 +335,71 @@ export function ChatWorkspace({
   const [copiedMyCode, setCopiedMyCode] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [isPreparingRecording, setIsPreparingRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordingTrigger, setRecordingTrigger] = useState<'button' | 'spacebar'>('button');
-  const [holdSpaceToRecord, setHoldSpaceToRecord] = useState<boolean>(
-    readInitialHoldSpaceToRecord
+  const [appPrefs, setAppPrefs] = useState<AppPreferences>(readInitialAppPreferences);
+  const [perChatOverrides, setPerChatOverrides] = useState<
+    Record<string, ChatPreferencesOverride>
+  >(readPerChatOverrides);
+  const [quickMessagesByChat, setQuickMessagesByChat] = useState<Record<string, string[]>>(
+    readQuickMessagesByChat
   );
-  const [voiceVisualizerStyle, setVoiceVisualizerStyle] = useState<VoiceVisualizerStyle>(
-    readInitialVoiceVisualizerStyle
+  const [isSpaceRecordConfirmOpen, setIsSpaceRecordConfirmOpen] = useState(false);
+
+  const activeChatOverride = activeChatCode ? perChatOverrides[activeChatCode] : undefined;
+  const { resolved: effectiveChatSettings, customCount: activeChatCustomCount } = useMemo(
+    () => resolveEffectiveChatSettings(compactMode, appPrefs, activeChatOverride),
+    [compactMode, appPrefs, activeChatOverride]
   );
+
+  const effectiveCompactMode = effectiveChatSettings.compactMode;
+  const holdSpaceToRecord = effectiveChatSettings.holdSpaceToRecord;
+  const askBeforeSpaceRecord = effectiveChatSettings.askBeforeSpaceRecord;
+  const voiceVisualizerStyle = effectiveChatSettings.voiceVisualizerStyle;
+  const voiceLineDensity = effectiveChatSettings.voiceLineDensity;
+  const liveVoiceCaptions = effectiveChatSettings.liveVoiceCaptions;
+  const quickMessagesMode = effectiveChatSettings.quickMessagesMode;
+
+  const { messages: activeChatQuickMessages, isCustomized: isActiveChatQuickCustomized } = useMemo(
+    () => resolveQuickMessagesForChat(quickMessagesByChat, activeChatCode),
+    [quickMessagesByChat, activeChatCode]
+  );
+
   const [voiceLevels, setVoiceLevels] = useState<number[]>(() =>
-    createIdleVoiceLevels(isFeather ? 20 : 28)
+    createIdleVoiceLevels(effectiveChatSettings.voiceLineDensity)
   );
+  const voiceLineDensityRef = useRef(voiceLineDensity);
+  voiceLineDensityRef.current = voiceLineDensity;
   const [micError, setMicError] = useState<string | null>(null);
   const [openReactionMessageId, setOpenReactionMessageId] = useState<string | null>(null);
   const [fullReactionTargetMessageId, setFullReactionTargetMessageId] = useState<string | null>(null);
   const [isAutoPopoverOpen, setIsAutoPopoverOpen] = useState(false);
-  const [isSettingsMenuOpen, setIsSettingsMenuOpen] = useState(false);
+  const [isAppSettingsOpen, setIsAppSettingsOpen] = useState(false);
+  const [isChatSettingsOpen, setIsChatSettingsOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
+  const [isCreatePollOpen, setIsCreatePollOpen] = useState(false);
+  const [isGroupMembersOpen, setIsGroupMembersOpen] = useState(false);
+  const [isGroupInviteOpen, setIsGroupInviteOpen] = useState(false);
+  const [addMemberCodeInput, setAddMemberCodeInput] = useState('');
+  const [addMemberError, setAddMemberError] = useState<string | null>(null);
+  const [isAddingGroupMember, setIsAddingGroupMember] = useState(false);
+  const [addMemberHistoryMode, setAddMemberHistoryMode] = useState<'group_default' | GroupHistoryShareMode>('group_default');
+  const [addMemberHistoryDateStr, setAddMemberHistoryDateStr] = useState<string>(() =>
+    timestampToDateInputValue()
+  );
+  const [policyMode, setPolicyMode] = useState<GroupHistoryShareMode>('none');
+  const [policyDateStr, setPolicyDateStr] = useState<string>(() => timestampToDateInputValue());
+  const [applyToExistingMembers, setApplyToExistingMembers] = useState(false);
+  const [isSavingHistoryPolicy, setIsSavingHistoryPolicy] = useState(false);
+  const [historyPolicyError, setHistoryPolicyError] = useState<string | null>(null);
+  const [historyPolicySaved, setHistoryPolicySaved] = useState(false);
   const [isAttachMenuOpen, setIsAttachMenuOpen] = useState(false);
   const [isGifPickerOpen, setIsGifPickerOpen] = useState(false);
   const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
+  const [isQuickMessagesOpen, setIsQuickMessagesOpen] = useState(false);
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
@@ -366,6 +458,12 @@ export function ChatWorkspace({
   const isStartingRecordingRef = useRef(false);
   const isRecordingRef = useRef(false);
   const spaceKeyHeldRef = useRef(false);
+  const spaceHoldStartTimeRef = useRef(0);
+  const spaceInEmptyComposerTimerRef = useRef<number | null>(null);
+  const askBeforeSpaceRecordRef = useRef(askBeforeSpaceRecord);
+  askBeforeSpaceRecordRef.current = askBeforeSpaceRecord;
+  const isSpaceRecordConfirmOpenRef = useRef(isSpaceRecordConfirmOpen);
+  isSpaceRecordConfirmOpenRef.current = isSpaceRecordConfirmOpen;
   const recordingTriggerRef = useRef<'button' | 'spacebar'>('button');
   const startVoiceRecordingRef = useRef<(opts?: { viaSpacebar?: boolean }) => Promise<void>>(
     async () => {}
@@ -384,14 +482,22 @@ export function ChatWorkspace({
   }, [autoMessageConfig.text]);
 
   useEffect(() => {
+    if (!isRecordingRef.current) {
+      setVoiceLevels(createIdleVoiceLevels(voiceLineDensity));
+    }
+  }, [voiceLineDensity]);
+
+  useEffect(() => {
     if (
       !openReactionMessageId &&
       !fullReactionTargetMessageId &&
       !isAutoPopoverOpen &&
-      !isSettingsMenuOpen &&
+      !isChatSettingsOpen &&
+      !isGroupMembersOpen &&
       !isAttachMenuOpen &&
       !isGifPickerOpen &&
       !isEmojiPickerOpen &&
+      !isQuickMessagesOpen &&
       !isMobileMenuOpen &&
       !isShareContactOpen &&
       !previewImage
@@ -409,8 +515,11 @@ export function ChatWorkspace({
       if (isAutoPopoverOpen && !target?.closest('[data-auto-message-popover]')) {
         setIsAutoPopoverOpen(false);
       }
-      if (isSettingsMenuOpen && !target?.closest('[data-settings-menu]')) {
-        setIsSettingsMenuOpen(false);
+      if (isChatSettingsOpen && !target?.closest('[data-chat-settings-popover]')) {
+        setIsChatSettingsOpen(false);
+      }
+      if (isGroupMembersOpen && !target?.closest('[data-group-members-popover]')) {
+        setIsGroupMembersOpen(false);
       }
       if (isAttachMenuOpen && !target?.closest('[data-attach-menu]')) {
         setIsAttachMenuOpen(false);
@@ -420,6 +529,9 @@ export function ChatWorkspace({
       }
       if (isEmojiPickerOpen && !target?.closest('[data-emoji-picker]')) {
         setIsEmojiPickerOpen(false);
+      }
+      if (isQuickMessagesOpen && !target?.closest('[data-quick-messages-panel]')) {
+        setIsQuickMessagesOpen(false);
       }
       if (isMobileMenuOpen && !target?.closest('[data-mobile-menu]')) {
         setIsMobileMenuOpen(false);
@@ -433,10 +545,12 @@ export function ChatWorkspace({
         setOpenReactionMessageId(null);
         setFullReactionTargetMessageId(null);
         setIsAutoPopoverOpen(false);
-        setIsSettingsMenuOpen(false);
+        setIsChatSettingsOpen(false);
+        setIsGroupMembersOpen(false);
         setIsAttachMenuOpen(false);
         setIsGifPickerOpen(false);
         setIsEmojiPickerOpen(false);
+        setIsQuickMessagesOpen(false);
         setIsMobileMenuOpen(false);
         setIsShareContactOpen(false);
         setPreviewImage(null);
@@ -452,10 +566,12 @@ export function ChatWorkspace({
     openReactionMessageId,
     fullReactionTargetMessageId,
     isAutoPopoverOpen,
-    isSettingsMenuOpen,
+    isChatSettingsOpen,
+    isGroupMembersOpen,
     isAttachMenuOpen,
     isGifPickerOpen,
     isEmojiPickerOpen,
+    isQuickMessagesOpen,
     isMobileMenuOpen,
     isShareContactOpen,
     previewImage,
@@ -474,16 +590,22 @@ export function ChatWorkspace({
   const contactStatuses = useMemo(() => {
     const map: Record<string, ThreadConnectionStatus> = {};
     for (const t of Object.values(threads)) {
-      map[t.code] = t.connectionStatus;
+      if (!t.isGroup) {
+        map[t.code] = t.connectionStatus;
+      }
     }
     return map;
   }, [threads]);
 
-  const shareableContacts = useMemo(() => {
+  const acceptedDirectContacts = useMemo(() => {
     return Object.values(threads)
-      .filter((t) => t.connectionStatus === 'accepted' && t.code !== activeChatCode)
+      .filter((t) => !t.isGroup && t.connectionStatus === 'accepted')
       .sort((a, b) => b.lastActivity - a.lastActivity);
-  }, [threads, activeChatCode]);
+  }, [threads]);
+
+  const shareableContacts = useMemo(() => {
+    return acceptedDirectContacts.filter((t) => t.code !== activeChatCode);
+  }, [acceptedDirectContacts, activeChatCode]);
 
   const scheduledCountByCode = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -516,12 +638,20 @@ export function ChatWorkspace({
   const activeIncomingRequest = incomingRequests[0] ?? null;
 
   useEffect(() => {
+    const policy = activeThread?.historyPolicy;
+    setPolicyMode(policy?.mode ?? 'none');
+    setPolicyDateStr(timestampToDateInputValue(policy?.since));
+    setHistoryPolicyError(null);
+    setHistoryPolicySaved(false);
+  }, [activeThread?.code, activeThread?.historyPolicy]);
+
+  useEffect(() => {
     const isThreadSwitch = prevActiveChatRef.current !== activeChatCode;
     prevActiveChatRef.current = activeChatCode;
     messagesEndRef.current?.scrollIntoView({
-      behavior: isFeather || isThreadSwitch ? 'auto' : 'smooth',
+      behavior: isThreadSwitch ? 'auto' : 'smooth',
     });
-  }, [activeChatCode, activeThread?.messages.length, isFeather]);
+  }, [activeChatCode, activeThread?.messages.length]);
 
   const cleanupRecordingResources = useCallback(() => {
     recordingAttemptIdRef.current += 1;
@@ -556,11 +686,12 @@ export function ChatWorkspace({
     isStartingRecordingRef.current = false;
     isRecordingRef.current = false;
     recordingTriggerRef.current = 'button';
+    setIsPreparingRecording(false);
     setIsRecording(false);
     setRecordingSeconds(0);
     setRecordingTrigger('button');
-    setVoiceLevels(createIdleVoiceLevels(isFeather ? 20 : 28));
-  }, [isFeather]);
+    setVoiceLevels(createIdleVoiceLevels(voiceLineDensityRef.current));
+  }, []);
 
   const cleanupRecordingResourcesRef = useRef(cleanupRecordingResources);
   cleanupRecordingResourcesRef.current = cleanupRecordingResources;
@@ -578,6 +709,7 @@ export function ChatWorkspace({
     setIsAttachMenuOpen(false);
     setIsGifPickerOpen(false);
     setIsEmojiPickerOpen(false);
+    setIsQuickMessagesOpen(false);
     setIsShareContactOpen(false);
     setShareCodeInput('');
     setShareNameInput('');
@@ -596,6 +728,22 @@ export function ChatWorkspace({
     setIsScheduleModalOpen(false);
     setEditingScheduledItem(null);
     setIsScheduledDrawerOpen(false);
+    setIsChatSettingsOpen(false);
+    setIsGroupMembersOpen(false);
+    setIsGroupInviteOpen(false);
+    setIsCreatePollOpen(false);
+    setAddMemberCodeInput('');
+    setAddMemberError(null);
+    setIsAddingGroupMember(false);
+    setAddMemberHistoryMode('group_default');
+    setApplyToExistingMembers(false);
+    setHistoryPolicyError(null);
+    setHistoryPolicySaved(false);
+    setIsSpaceRecordConfirmOpen(false);
+    if (spaceInEmptyComposerTimerRef.current !== null) {
+      window.clearTimeout(spaceInEmptyComposerTimerRef.current);
+      spaceInEmptyComposerTimerRef.current = null;
+    }
     if (jumpHighlightTimerRef.current !== null) {
       window.clearTimeout(jumpHighlightTimerRef.current);
       jumpHighlightTimerRef.current = null;
@@ -622,6 +770,9 @@ export function ChatWorkspace({
       if (autoSavedTimerRef.current !== null) window.clearTimeout(autoSavedTimerRef.current);
       if (retryConnectTimerRef.current !== null) window.clearTimeout(retryConnectTimerRef.current);
       if (jumpHighlightTimerRef.current !== null) window.clearTimeout(jumpHighlightTimerRef.current);
+      if (spaceInEmptyComposerTimerRef.current !== null) {
+        window.clearTimeout(spaceInEmptyComposerTimerRef.current);
+      }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         discardRecordingRef.current = true;
         mediaRecorderRef.current.stop();
@@ -742,6 +893,7 @@ export function ChatWorkspace({
     setIsAttachMenuOpen(false);
     setIsEmojiPickerOpen(false);
     setIsGifPickerOpen(false);
+    setIsQuickMessagesOpen(false);
     setIsShareContactOpen(false);
     setEditingScheduledItem(editItem);
     setIsScheduleModalOpen(true);
@@ -788,6 +940,7 @@ export function ChatWorkspace({
   const uploadAndSendFiles = async (files: FileList | File[]) => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
     const targetCode = activeThread.code;
+    const isGroup = Boolean(activeThread.isGroup);
     const fileArray = Array.from(files).slice(0, 5);
     if (fileArray.length === 0) return;
 
@@ -802,6 +955,12 @@ export function ChatWorkspace({
         }
         if (file.size > 20 * 1024 * 1024) {
           throw new Error(`"${file.name}" exceeds the 20 MB limit.`);
+        }
+
+        if (isGroup) {
+          const uploaded = await uploadFileToCloudinary(file);
+          onSendAttachmentMessage(targetCode, uploaded);
+          continue;
         }
 
         const res = await fetch('/api/uploads', {
@@ -980,16 +1139,22 @@ export function ChatWorkspace({
 
     setIsGifPickerOpen(false);
     setIsEmojiPickerOpen(false);
+    setIsQuickMessagesOpen(false);
     setIsShareContactOpen(false);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setMicError('Voice recording is not supported in this browser.');
       return;
     }
 
+    const triggerMode: 'button' | 'spacebar' = viaSpacebar ? 'spacebar' : 'button';
+    setIsSpaceRecordConfirmOpen(false);
     setMicError(null);
     discardRecordingRef.current = false;
     isStartingRecordingRef.current = true;
-    const barCount = isFeather ? 20 : 28;
+    recordingTriggerRef.current = triggerMode;
+    setRecordingTrigger(triggerMode);
+    setIsPreparingRecording(true);
+    const barCount = voiceLineDensityRef.current;
     setVoiceLevels(createIdleVoiceLevels(barCount));
 
     try {
@@ -1009,6 +1174,7 @@ export function ChatWorkspace({
       ) {
         stream.getTracks().forEach((track) => track.stop());
         isStartingRecordingRef.current = false;
+        setIsPreparingRecording(false);
         return;
       }
 
@@ -1025,7 +1191,7 @@ export function ChatWorkspace({
             audioCtx.resume().catch(() => {});
           }
           const analyser = audioCtx.createAnalyser();
-          analyser.fftSize = isFeather ? 128 : 256;
+          analyser.fftSize = 256;
           analyser.smoothingTimeConstant = 0.72;
           const source = audioCtx.createMediaStreamSource(stream);
           source.connect(analyser);
@@ -1049,11 +1215,22 @@ export function ChatWorkspace({
             const normalizedLevel = Math.min(1, Math.max(0.06, rms * 4.4));
 
             setVoiceLevels((prev) => {
-              const next = prev.length === barCount ? prev.slice(1) : createIdleVoiceLevels(barCount - 1);
+              const targetCount = voiceLineDensityRef.current;
+              let next: number[];
+              if (prev.length === targetCount) {
+                next = prev.slice(1);
+              } else if (prev.length > targetCount) {
+                next = prev.slice(prev.length - targetCount + 1);
+              } else {
+                next = [
+                  ...createIdleVoiceLevels(Math.max(0, targetCount - 1 - prev.length)),
+                  ...prev,
+                ];
+              }
               next.push(normalizedLevel);
               return next;
             });
-          }, isFeather ? 75 : 42);
+          }, 42);
         } catch {
           // AudioContext optional; recording still proceeds without loudness meters
         }
@@ -1066,7 +1243,7 @@ export function ChatWorkspace({
         'audio/ogg;codecs=opus',
       ];
       const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
-      const targetAudioBitrate = isFeather ? 16000 : 32000;
+      const targetAudioBitrate = 32000;
       let recorder: MediaRecorder;
       try {
         recorder = new MediaRecorder(
@@ -1117,12 +1294,10 @@ export function ChatWorkspace({
         reader.readAsDataURL(blob);
       };
 
-      recorder.start(250);
+      recorder.start(100);
       isStartingRecordingRef.current = false;
       isRecordingRef.current = true;
-      const triggerMode: 'button' | 'spacebar' = viaSpacebar ? 'spacebar' : 'button';
-      recordingTriggerRef.current = triggerMode;
-      setRecordingTrigger(triggerMode);
+      setIsPreparingRecording(false);
       setIsRecording(true);
       setRecordingSeconds(0);
 
@@ -1144,6 +1319,13 @@ export function ChatWorkspace({
     spaceKeyHeldRef.current = false;
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       discardRecordingRef.current = false;
+      try {
+        if (mediaRecorderRef.current.state === 'recording') {
+          mediaRecorderRef.current.requestData();
+        }
+      } catch {
+        // Ignore if requestData is unsupported in browser
+      }
       mediaRecorderRef.current.stop();
     }
   };
@@ -1163,38 +1345,112 @@ export function ChatWorkspace({
   stopVoiceRecordingRef.current = stopAndSendVoiceRecording;
   cancelVoiceRecordingRef.current = cancelVoiceRecording;
 
-  const handleToggleHoldSpaceToRecord = useCallback(() => {
-    setHoldSpaceToRecord((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(HOLD_SPACE_VOICE_STORAGE_KEY, String(next));
-      } catch {
-        // Ignore storage errors
+  const handleUpdateAppPref = useCallback(
+    <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => {
+      setAppPrefs((prev) => ({ ...prev, [key]: value }));
+      persistAppPreference(key, value);
+      if (key === 'holdSpaceToRecord' && value === false) {
+        setIsSpaceRecordConfirmOpen(false);
       }
+    },
+    []
+  );
+
+  const handleUpdateChatSetting = useCallback(
+    <K extends keyof ChatPreferencesOverride>(
+      chatCode: string,
+      key: K,
+      value: NonNullable<ChatPreferencesOverride[K]>
+    ) => {
+      setPerChatOverrides((prev) => {
+        const next: Record<string, ChatPreferencesOverride> = {
+          ...prev,
+          [chatCode]: {
+            ...(prev[chatCode] ?? {}),
+            [key]: value,
+          },
+        };
+        persistPerChatOverrides(next);
+        return next;
+      });
+      if (key === 'holdSpaceToRecord' && value === false) {
+        setIsSpaceRecordConfirmOpen(false);
+      }
+    },
+    []
+  );
+
+  const handleResetChatSettings = useCallback((chatCode: string) => {
+    setPerChatOverrides((prev) => {
+      if (!prev[chatCode]) return prev;
+      const next = { ...prev };
+      delete next[chatCode];
+      persistPerChatOverrides(next);
       return next;
     });
   }, []);
 
-  const handleSetVoiceVisualizerStyle = useCallback((nextStyle: VoiceVisualizerStyle) => {
-    setVoiceVisualizerStyle(nextStyle);
-    try {
-      localStorage.setItem(VOICE_VISUALIZER_STYLE_STORAGE_KEY, nextStyle);
-    } catch {
-      // Ignore storage errors
-    }
+  const handleSaveChatQuickMessages = useCallback((chatCode: string, messages: string[]) => {
+    setQuickMessagesByChat((prev) => {
+      const next = { ...prev, [chatCode]: messages };
+      persistQuickMessagesByChat(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetChatQuickMessages = useCallback((chatCode: string) => {
+    setQuickMessagesByChat((prev) => {
+      if (!prev[chatCode]) return prev;
+      const next = { ...prev };
+      delete next[chatCode];
+      persistQuickMessagesByChat(next);
+      return next;
+    });
+  }, []);
+
+  const handleSendQuickMessage = useCallback(
+    (text: string) => {
+      if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
+      const clean = text.trim();
+      if (!clean) return;
+      if (typingStopTimerRef.current !== null) {
+        window.clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
+      if (isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        onTypingChange(activeThread.code, false);
+      }
+      onSendMessage(activeThread.code, clean);
+    },
+    [activeThread, onSendMessage, onTypingChange]
+  );
+
+  const handleConfirmSpaceRecordStart = useCallback(() => {
+    spaceKeyHeldRef.current = false;
+    setIsSpaceRecordConfirmOpen(false);
+    void startVoiceRecordingRef.current({ viaSpacebar: false });
+  }, []);
+
+  const handleCancelSpaceRecordConfirm = useCallback(() => {
+    spaceKeyHeldRef.current = false;
+    setIsSpaceRecordConfirmOpen(false);
   }, []);
 
   const handleToggleVoiceVisualizerStyle = useCallback(() => {
-    setVoiceVisualizerStyle((prev) => {
-      const next: VoiceVisualizerStyle = prev === 'wave' ? 'lines' : 'wave';
-      try {
-        localStorage.setItem(VOICE_VISUALIZER_STYLE_STORAGE_KEY, next);
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
-  }, []);
+    const nextStyle = voiceVisualizerStyle === 'wave' ? 'lines' : 'wave';
+    if (activeChatCode && perChatOverrides[activeChatCode]?.voiceVisualizerStyle !== undefined) {
+      handleUpdateChatSetting(activeChatCode, 'voiceVisualizerStyle', nextStyle);
+    } else {
+      handleUpdateAppPref('voiceVisualizerStyle', nextStyle);
+    }
+  }, [
+    activeChatCode,
+    handleUpdateAppPref,
+    handleUpdateChatSetting,
+    perChatOverrides,
+    voiceVisualizerStyle,
+  ]);
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Escape') {
@@ -1247,6 +1503,8 @@ export function ChatWorkspace({
           msg.fileName ?? '',
           msg.sharedName ?? '',
           msg.sharedCode ?? '',
+          msg.poll ? [msg.poll.question, ...msg.poll.options.map((o) => o.text)].join(' ') : '',
+          msg.kind === 'poll' ? 'poll' : '',
           msg.kind === 'voice' ? 'voice note audio' : '',
           msg.kind === 'image' ? 'gif meme image' : '',
           msg.kind === 'video' ? 'video' : '',
@@ -1279,11 +1537,11 @@ export function ChatWorkspace({
     const el = messageRowRefs.current.get(activeSearchMatchId);
     if (el) {
       el.scrollIntoView({
-        behavior: isFeather ? 'auto' : 'smooth',
+        behavior: 'smooth',
         block: 'center',
       });
     }
-  }, [isChatSearchOpen, activeSearchMatchId, isFeather]);
+  }, [isChatSearchOpen, activeSearchMatchId]);
 
   const pinnedMessages = useMemo(() => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return [];
@@ -1311,7 +1569,7 @@ export function ChatWorkspace({
       const el = messageRowRefs.current.get(messageId);
       if (el) {
         el.scrollIntoView({
-          behavior: isFeather ? 'auto' : 'smooth',
+          behavior: 'smooth',
           block: 'center',
         });
       }
@@ -1323,7 +1581,7 @@ export function ChatWorkspace({
         setJumpHighlightedMessageId((prev) => (prev === messageId ? null : prev));
       }, 1800);
     },
-    [isFeather]
+    []
   );
 
   const handleToggleChatSearch = useCallback(() => {
@@ -1375,6 +1633,9 @@ export function ChatWorkspace({
     if (msg.kind === 'file') {
       return `File · ${msg.fileName || msg.text || 'Attachment'}`;
     }
+    if (msg.kind === 'poll' && msg.poll) {
+      return `Poll · ${msg.poll.question}`;
+    }
     if (msg.kind === 'contact' && msg.sharedCode) {
       return msg.sharedName
         ? `Friend Code · ${msg.sharedName} (${msg.sharedCode})`
@@ -1400,9 +1661,14 @@ export function ChatWorkspace({
     return () => window.removeEventListener('keydown', handleFindShortcut);
   }, [canMessageActiveThread]);
 
-  // Hold-Spacebar-to-Record keyboard lifecycle (only when not typing or inside modals)
+  // Hold-Spacebar-to-Record keyboard lifecycle (works outside text boxes and on empty composer hold)
   useEffect(() => {
     if (!holdSpaceToRecord || !canMessageActiveThread) {
+      if (spaceInEmptyComposerTimerRef.current !== null) {
+        window.clearTimeout(spaceInEmptyComposerTimerRef.current);
+        spaceInEmptyComposerTimerRef.current = null;
+      }
+      setIsSpaceRecordConfirmOpen(false);
       if (spaceKeyHeldRef.current && recordingTriggerRef.current === 'spacebar') {
         spaceKeyHeldRef.current = false;
         cancelVoiceRecordingRef.current();
@@ -1410,8 +1676,51 @@ export function ChatWorkspace({
       return;
     }
 
+    const beginSpaceHoldFlow = () => {
+      if (isStartingRecordingRef.current || isRecordingRef.current || isSpaceRecordConfirmOpenRef.current) {
+        return;
+      }
+      if (askBeforeSpaceRecordRef.current) {
+        spaceKeyHeldRef.current = false;
+        setIsSpaceRecordConfirmOpen(true);
+        return;
+      }
+      spaceKeyHeldRef.current = true;
+      spaceHoldStartTimeRef.current = Date.now();
+      void startVoiceRecordingRef.current({ viaSpacebar: true });
+    };
+
+    const clearEmptyComposerHoldTimer = () => {
+      if (spaceInEmptyComposerTimerRef.current !== null) {
+        window.clearTimeout(spaceInEmptyComposerTimerRef.current);
+        spaceInEmptyComposerTimerRef.current = null;
+      }
+    };
+
     const handleGlobalKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key === 'Escape' && isRecordingRef.current && recordingTriggerRef.current === 'spacebar') {
+      if (isSpaceRecordConfirmOpenRef.current) {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          setIsSpaceRecordConfirmOpen(false);
+          return;
+        }
+        if (ev.key === 'Enter' || ev.key.toLowerCase() === 'y') {
+          ev.preventDefault();
+          setIsSpaceRecordConfirmOpen(false);
+          void startVoiceRecordingRef.current({ viaSpacebar: false });
+          return;
+        }
+        if (ev.code === 'Space' || ev.key === ' ') {
+          ev.preventDefault();
+          return;
+        }
+      }
+
+      if (
+        ev.key === 'Escape' &&
+        (isRecordingRef.current || isStartingRecordingRef.current) &&
+        recordingTriggerRef.current === 'spacebar'
+      ) {
         ev.preventDefault();
         cancelVoiceRecordingRef.current();
         return;
@@ -1424,10 +1733,16 @@ export function ChatWorkspace({
         isAccountModalOpen ||
         isProfileModalOpen ||
         isScheduleModalOpen ||
-        isSettingsMenuOpen ||
+        isCreateGroupOpen ||
+        isCreatePollOpen ||
+        isGroupMembersOpen ||
+        isGroupInviteOpen ||
+        isAppSettingsOpen ||
+        isChatSettingsOpen ||
         isAttachMenuOpen ||
         isEmojiPickerOpen ||
         isGifPickerOpen ||
+        isQuickMessagesOpen ||
         isShareContactOpen ||
         isAutoPopoverOpen ||
         isMobileMenuOpen ||
@@ -1439,33 +1754,72 @@ export function ChatWorkspace({
       }
 
       const activeEl = document.activeElement;
+      const composerEl = draftInputRef.current;
+      const isFocusedInComposer = Boolean(
+        composerEl && (activeEl === composerEl || ev.target === composerEl)
+      );
+
+      if (isFocusedInComposer && composerEl) {
+        if (composerEl.value.trim().length > 0) {
+          return;
+        }
+        if (ev.repeat) {
+          ev.preventDefault();
+          clearEmptyComposerHoldTimer();
+          setDraft('');
+          composerEl.blur();
+          beginSpaceHoldFlow();
+          return;
+        }
+        if (spaceInEmptyComposerTimerRef.current === null) {
+          spaceInEmptyComposerTimerRef.current = window.setTimeout(() => {
+            spaceInEmptyComposerTimerRef.current = null;
+            const currentBox = draftInputRef.current;
+            if (!currentBox || currentBox.value.trim().length > 0) return;
+            setDraft('');
+            currentBox.blur();
+            beginSpaceHoldFlow();
+          }, 220);
+        }
+        return;
+      }
+
       if (isTextInputElement(activeEl) || isTextInputElement(ev.target)) {
         return;
       }
 
       const interactiveControl =
         activeEl instanceof HTMLElement
-          ? activeEl.closest('button, a[href], summary, [role="button"], [role="switch"], [role="tab"], [role="menuitem"]')
+          ? activeEl.closest(
+              'button, a[href], summary, [role="button"], [role="switch"], [role="tab"], [role="menuitem"]'
+            )
           : null;
-      if (interactiveControl && !interactiveControl.hasAttribute('data-thread-item')) {
+      if (
+        interactiveControl &&
+        !interactiveControl.hasAttribute('data-thread-item') &&
+        !interactiveControl.closest('[data-composer-area]')
+      ) {
         return;
+      }
+      if (interactiveControl instanceof HTMLElement && interactiveControl.closest('[data-composer-area]')) {
+        interactiveControl.blur();
       }
 
       ev.preventDefault();
       if (ev.repeat || spaceKeyHeldRef.current) return;
 
-      spaceKeyHeldRef.current = true;
-      void startVoiceRecordingRef.current({ viaSpacebar: true });
+      beginSpaceHoldFlow();
     };
 
     const finishSpaceHold = () => {
+      clearEmptyComposerHoldTimer();
       if (!spaceKeyHeldRef.current) return;
       spaceKeyHeldRef.current = false;
       if (recordingTriggerRef.current !== 'spacebar') return;
 
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        const heldMs = Date.now() - recordingStartRef.current;
-        if (heldMs < 350) {
+        const heldMs = Date.now() - spaceHoldStartTimeRef.current;
+        if (heldMs < 260) {
           cancelVoiceRecordingRef.current();
         } else {
           stopVoiceRecordingRef.current();
@@ -1475,7 +1829,11 @@ export function ChatWorkspace({
 
     const handleGlobalKeyUp = (ev: globalThis.KeyboardEvent) => {
       if (ev.code === 'Space' || ev.key === ' ') {
-        if (recordingTriggerRef.current === 'spacebar' && isRecordingRef.current) {
+        clearEmptyComposerHoldTimer();
+        if (
+          recordingTriggerRef.current === 'spacebar' &&
+          (isRecordingRef.current || isStartingRecordingRef.current)
+        ) {
           ev.preventDefault();
         }
         finishSpaceHold();
@@ -1486,6 +1844,7 @@ export function ChatWorkspace({
     window.addEventListener('keyup', handleGlobalKeyUp);
     window.addEventListener('blur', finishSpaceHold);
     return () => {
+      clearEmptyComposerHoldTimer();
       window.removeEventListener('keydown', handleGlobalKeyDown);
       window.removeEventListener('keyup', handleGlobalKeyUp);
       window.removeEventListener('blur', finishSpaceHold);
@@ -1497,10 +1856,15 @@ export function ChatWorkspace({
     isAccountModalOpen,
     isProfileModalOpen,
     isScheduleModalOpen,
-    isSettingsMenuOpen,
+    isCreateGroupOpen,
+    isGroupMembersOpen,
+    isGroupInviteOpen,
+    isAppSettingsOpen,
+    isChatSettingsOpen,
     isAttachMenuOpen,
     isEmojiPickerOpen,
     isGifPickerOpen,
+    isQuickMessagesOpen,
     isShareContactOpen,
     isAutoPopoverOpen,
     isMobileMenuOpen,
@@ -1587,7 +1951,8 @@ export function ChatWorkspace({
               type="button"
               onClick={() => {
                 setIsAutoPopoverOpen((prev) => !prev);
-                setIsSettingsMenuOpen(false);
+                setIsAppSettingsOpen(false);
+                setIsChatSettingsOpen(false);
               }}
               aria-expanded={isAutoPopoverOpen}
               aria-haspopup="dialog"
@@ -1733,147 +2098,26 @@ export function ChatWorkspace({
             {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
 
-          {/* Consolidated Workspace Options Popover */}
-          <div className="relative" data-settings-menu>
-            <button
-              type="button"
-              onClick={() => {
-                setIsSettingsMenuOpen((prev) => !prev);
-                setIsAutoPopoverOpen(false);
-              }}
-              aria-expanded={isSettingsMenuOpen}
-              aria-haspopup="menu"
-              aria-label="Open workspace options"
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                isSettingsMenuOpen
-                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              <Settings2 className="h-3.5 w-3.5" />
-              <span>Options</span>
-            </button>
-
-            {isSettingsMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Workspace options"
-                className="absolute right-0 top-10 z-40 w-64 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsSettingsMenuOpen(false);
-                    setIsProfileModalOpen(true);
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <span className="flex items-center gap-2">
-                    <UserAvatar name={profile.name} avatar={profile.avatar} size="xs" />
-                    <span>Profile &amp; Picture</span>
-                  </span>
-                  <Pencil className="h-3.5 w-3.5 text-slate-400" />
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsSettingsMenuOpen(false);
-                    setIsAccountModalOpen(true);
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <span className="flex items-center gap-2">
-                    {accountCode && authToken ? (
-                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
-                      <KeyRound className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                    )}
-                    <span>{accountCode && authToken ? '15-Char Login Code' : 'Set Account Password'}</span>
-                  </span>
-                  {accountCode && authToken && (
-                    <span className="font-mono text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                      Protected
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => onChangePerfMode(isFeather ? 'standard' : 'feather')}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <span className="flex items-center gap-2">
-                    <Feather className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                    <span>Performance Mode</span>
-                  </span>
-                  <span className="font-semibold text-slate-500 dark:text-slate-400">
-                    {isFeather ? 'Feather' : 'Smooth'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={compactMode}
-                  onClick={onToggleCompactMode}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <span className="flex items-center gap-2">
-                    <Rows3 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                    <span>Compact Mode</span>
-                  </span>
-                  <span
-                    className={`font-semibold ${
-                      compactMode
-                        ? 'text-blue-600 dark:text-blue-400'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {compactMode ? 'On' : 'Off'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsSettingsMenuOpen(false);
-                    onToggleFullscreen();
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <span className="flex items-center gap-2">
-                    {isFullscreen ? (
-                      <Shrink className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                    ) : (
-                      <Expand className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                    )}
-                    <span>{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
-                  </span>
-                  <span className="font-mono text-[10px] text-slate-400">F11</span>
-                </button>
-
-                <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsSettingsMenuOpen(false);
-                    onLeaveSession();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>Switch Account / Code</span>
-                </button>
-              </div>
-            )}
-          </div>
+          {/* Whole-App Settings Modal Trigger */}
+          <button
+            type="button"
+            onClick={() => {
+              setIsAppSettingsOpen(true);
+              setIsAutoPopoverOpen(false);
+              setIsChatSettingsOpen(false);
+            }}
+            aria-haspopup="dialog"
+            aria-label="Open App Settings"
+            title="Whole-app settings and defaults"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              isAppSettingsOpen
+                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            <span>App Settings</span>
+          </button>
         </div>
 
         {/* Phone Menu Trigger */}
@@ -1950,7 +2194,7 @@ export function ChatWorkspace({
               </div>
 
               {/* Primary Phone Views */}
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1958,18 +2202,29 @@ export function ChatWorkspace({
                     onSelectChat(null);
                     setIsMobileMenuOpen(false);
                   }}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
-                  <UserCheck className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                  Chats ({sortedThreads.length})
+                  <UserCheck className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span className="truncate">Chats ({sortedThreads.length})</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleOpenNewChat}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-2.5 text-xs font-semibold text-white hover:bg-blue-700"
                 >
-                  <MessageSquarePlus className="h-4 w-4" />
-                  Add Friend
+                  <MessageSquarePlus className="h-4 w-4 shrink-0" />
+                  <span className="truncate">Friend</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsCreateGroupOpen(true);
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-950"
+                >
+                  <Users className="h-4 w-4 shrink-0" />
+                  <span className="truncate">Group</span>
                 </button>
               </div>
 
@@ -2054,7 +2309,7 @@ export function ChatWorkspace({
                 )}
               </div>
 
-              {/* Account, Performance & Theme Controls */}
+              {/* Account & Theme Controls */}
               <div className="space-y-2">
                 <button
                   type="button"
@@ -2077,128 +2332,23 @@ export function ChatWorkspace({
                   </span>
                 </button>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2 dark:border-slate-700 dark:bg-slate-800">
-                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Performance Mode
+                {/* App-wide Settings & Quick Controls */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsAppSettingsOpen(true);
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                >
+                  <span className="flex items-center gap-2">
+                    <Settings2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    <span>App Settings</span>
                   </span>
-                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-900">
-                    <button
-                      type="button"
-                      onClick={() => onChangePerfMode('standard')}
-                      aria-pressed={!isFeather}
-                      className={`min-h-[38px] rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        !isFeather
-                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Smooth
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangePerfMode('feather')}
-                      aria-pressed={isFeather}
-                      className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        isFeather
-                          ? 'bg-white text-amber-700 shadow-sm dark:bg-slate-800 dark:text-amber-300'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      <Feather className="h-3 w-3" />
-                      Feather
-                    </button>
-                  </div>
-                </div>
-
-                {/* Compact Mode Density Toggle */}
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      Compact Mode
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {compactMode ? 'Tighter bubbles, more on screen' : 'Standard bubble spacing'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={compactMode}
-                    aria-label="Toggle Compact Mode"
-                    onClick={onToggleCompactMode}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                      compactMode ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                        compactMode ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Voice Note Preferences */}
-                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        Hold Spacebar to Record
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {holdSpaceToRecord ? 'Active when not typing' : 'Disabled'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={holdSpaceToRecord}
-                      aria-label="Toggle hold Spacebar to record voice note"
-                      onClick={handleToggleHoldSpaceToRecord}
-                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                        holdSpaceToRecord ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                          holdSpaceToRecord ? 'translate-x-6' : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2 dark:border-slate-700/70">
-                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      Voice Lines
-                    </span>
-                    <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-900">
-                      <button
-                        type="button"
-                        onClick={() => handleSetVoiceVisualizerStyle('wave')}
-                        aria-pressed={voiceVisualizerStyle === 'wave'}
-                        className={`min-h-[38px] rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                          voiceVisualizerStyle === 'wave'
-                            ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        Wave
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSetVoiceVisualizerStyle('lines')}
-                        aria-pressed={voiceVisualizerStyle === 'lines'}
-                        className={`min-h-[38px] rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                          voiceVisualizerStyle === 'lines'
-                            ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        Lines
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                  <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    Voice, layout &amp; calls
+                  </span>
+                </button>
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -2249,7 +2399,6 @@ export function ChatWorkspace({
 
       <AccountPasswordModal
         isOpen={isAccountModalOpen}
-        perfMode={perfMode}
         onClose={() => setIsAccountModalOpen(false)}
         profile={profile}
         autoMessageConfig={autoMessageConfig}
@@ -2261,40 +2410,126 @@ export function ChatWorkspace({
 
       <ProfileSettingsModal
         isOpen={isProfileModalOpen}
-        perfMode={perfMode}
         profile={profile}
         onClose={() => setIsProfileModalOpen(false)}
         onSaveProfile={onUpdateProfile}
       />
 
-      {/* Call Overlay & Incoming Call Banner */}
-      {callSession && (
-        <CallOverlay
-          session={callSession}
-          peerAvatar={threads[callSession.peerCode]?.avatar}
-          perfMode={perfMode}
-          localStream={localStream}
-          remoteStream={remoteStream}
-          isMuted={isMuted}
-          isCameraOff={isCameraOff}
-          audioInputs={audioInputs}
-          videoInputs={videoInputs}
-          selectedAudioDeviceId={selectedAudioDeviceId}
-          selectedVideoDeviceId={selectedVideoDeviceId}
-          callReactions={callReactions}
-          isFullscreen={isFullscreen}
-          expandSignal={callExpandSignal}
-          onToggleFullscreen={onToggleFullscreen}
-          onAccept={onAcceptCall}
-          onDecline={onDeclineCall}
-          onEndCall={onEndCall}
-          onToggleMute={onToggleMute}
-          onToggleCamera={onToggleCamera}
-          onSwitchAudioDevice={onSwitchAudioDevice}
-          onSwitchVideoDevice={onSwitchVideoDevice}
-          onSendReaction={onSendCallReaction}
+      <CreateGroupModal
+        isOpen={isCreateGroupOpen}
+        profile={profile}
+        existingContacts={acceptedDirectContacts}
+        onClose={() => setIsCreateGroupOpen(false)}
+        onCreateGroup={async (payload) => {
+          await onCreateGroup(payload);
+          setMobileShowChats(false);
+        }}
+        onJoinGroupByInvite={async (token) => {
+          await onJoinGroupByInvite(token);
+          setMobileShowChats(false);
+        }}
+      />
+
+      {activeThread?.isGroup && (
+        <GroupInviteModal
+          isOpen={isGroupInviteOpen}
+          groupId={activeThread.code}
+          groupName={activeThread.name}
+          memberCount={activeThread.members?.length ?? 1}
+          defaultHistoryPolicy={activeThread.historyPolicy}
+          onClose={() => setIsGroupInviteOpen(false)}
+          onFetchInvite={onFetchGroupInvite}
+          onCreateInvite={onCreateGroupInvite}
+          onRevokeInvite={onRevokeGroupInvite}
         />
       )}
+
+      {activeThread?.isGroup && (
+        <CreatePollModal
+          isOpen={isCreatePollOpen}
+          groupName={activeThread.name}
+          onClose={() => setIsCreatePollOpen(false)}
+          onCreatePoll={(poll) => onSendPollMessage(activeThread.code, poll)}
+        />
+      )}
+
+      <AppSettingsModal
+        isOpen={isAppSettingsOpen}
+        profile={profile}
+        accountCode={accountCode}
+        authToken={authToken}
+        autoMessageConfig={autoMessageConfig}
+        isDark={isDark}
+        compactMode={compactMode}
+        isFullscreen={isFullscreen}
+        appPrefs={appPrefs}
+        onClose={() => setIsAppSettingsOpen(false)}
+        onOpenProfileModal={() => setIsProfileModalOpen(true)}
+        onOpenAccountModal={() => setIsAccountModalOpen(true)}
+        onOpenAutoMessage={() => setIsAutoPopoverOpen(true)}
+        onToggleAwayMode={handleToggleAwayMode}
+        onToggleDark={onToggleDark}
+        onToggleCompactMode={onToggleCompactMode}
+        onToggleFullscreen={onToggleFullscreen}
+        onUpdateAppPref={handleUpdateAppPref}
+        onLeaveSession={onLeaveSession}
+      />
+
+      {/* Call Overlay & Incoming Call Banner */}
+      {callSession && (() => {
+        const callOverride = perChatOverrides[callSession.peerCode];
+        const { resolved: effectiveCallSettings } = resolveEffectiveChatSettings(
+          compactMode,
+          appPrefs,
+          callOverride
+        );
+        return (
+          <CallOverlay
+            session={callSession}
+            selfName={profile.name}
+            selfAvatar={profile.avatar}
+            peerAvatar={threads[callSession.peerCode]?.avatar}
+            localStream={localStream}
+            remoteStream={remoteStream}
+            isMuted={isMuted}
+            isCameraOff={isCameraOff}
+            audioInputs={audioInputs}
+            videoInputs={videoInputs}
+            selectedAudioDeviceId={selectedAudioDeviceId}
+            selectedVideoDeviceId={selectedVideoDeviceId}
+            callReactions={callReactions}
+            isFullscreen={isFullscreen}
+            expandSignal={callExpandSignal}
+            showPfpWhenVideoOff={effectiveCallSettings.showPfpWhenVideoOff}
+            autoMinimizeOnSwitch={effectiveCallSettings.autoMinimizeOnSwitch}
+            onToggleShowPfpWhenVideoOff={() => {
+              const next = !effectiveCallSettings.showPfpWhenVideoOff;
+              if (callOverride?.showPfpWhenVideoOff !== undefined) {
+                handleUpdateChatSetting(callSession.peerCode, 'showPfpWhenVideoOff', next);
+              } else {
+                handleUpdateAppPref('showPfpWhenVideoOff', next);
+              }
+            }}
+            onToggleAutoMinimizeOnSwitch={() => {
+              const next = !effectiveCallSettings.autoMinimizeOnSwitch;
+              if (callOverride?.autoMinimizeOnSwitch !== undefined) {
+                handleUpdateChatSetting(callSession.peerCode, 'autoMinimizeOnSwitch', next);
+              } else {
+                handleUpdateAppPref('autoMinimizeOnSwitch', next);
+              }
+            }}
+            onToggleFullscreen={onToggleFullscreen}
+            onAccept={onAcceptCall}
+            onDecline={onDeclineCall}
+            onEndCall={onEndCall}
+            onToggleMute={onToggleMute}
+            onToggleCamera={onToggleCamera}
+            onSwitchAudioDevice={onSwitchAudioDevice}
+            onSwitchVideoDevice={onSwitchVideoDevice}
+            onSendReaction={onSendCallReaction}
+          />
+        );
+      })()}
 
       {/* Call Status Notice */}
       {callNotice && (
@@ -2380,16 +2615,31 @@ export function ChatWorkspace({
             !activeThread && mobileShowChats ? 'flex' : 'hidden md:flex'
           } w-full shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:w-80`}
         >
-          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3.5 dark:border-slate-800">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Active Chats</h2>
-            <button
-              type="button"
-              onClick={handleOpenNewChat}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white sm:min-h-[34px] whitespace-nowrap shrink-0"
-            >
-              <MessageSquarePlus className="h-3.5 w-3.5" />
-              New Chat
-            </button>
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3.5 dark:border-slate-800">
+            <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">Active Chats</h2>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileShowChats(false);
+                  setIsMobileMenuOpen(false);
+                  setIsCreateGroupOpen(true);
+                }}
+                title="Create a permanent group chat"
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[34px] whitespace-nowrap shrink-0"
+              >
+                <Users className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Group</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenNewChat}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white sm:min-h-[34px] whitespace-nowrap shrink-0"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                New Chat
+              </button>
+            </div>
           </div>
 
           <div className="border-b border-slate-100 px-3 py-2.5 dark:border-slate-800">
@@ -2440,16 +2690,26 @@ export function ChatWorkspace({
                   <UserPlus className="h-7 w-7 text-slate-300 dark:text-slate-600" />
                   <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">No active chats yet</p>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    Enter a friend&apos;s 6-digit numeric code to send a connection request.
+                    Enter a friend&apos;s 6-digit numeric code or create a permanent group chat.
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleOpenNewChat}
-                    className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 sm:min-h-[40px] whitespace-nowrap"
-                  >
-                    <MessageSquarePlus className="h-3.5 w-3.5" />
-                    Add Friend Code
-                  </button>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenNewChat}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 sm:min-h-[40px] whitespace-nowrap"
+                    >
+                      <MessageSquarePlus className="h-3.5 w-3.5" />
+                      Add Friend Code
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCreateGroupOpen(true)}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[40px] whitespace-nowrap"
+                    >
+                      <Users className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      Create Group
+                    </button>
+                  </div>
                 </div>
               )
             ) : (
@@ -2459,6 +2719,7 @@ export function ChatWorkspace({
                   thread={thread}
                   isSelected={thread.code === activeChatCode}
                   scheduledCount={scheduledCountByCode[thread.code] ?? 0}
+                  myCode={profile.code}
                   onSelect={handleSelectThread}
                 />
               ))
@@ -2597,7 +2858,6 @@ export function ChatWorkspace({
                           setFriendCodeInput(nextVal);
                           if (connectError) setConnectError(null);
                         }}
-                        perfMode={perfMode}
                         label="Friend Code Keypad"
                         onDone={() => setIsKeypadMode(false)}
                         doneLabel="Hide Keypad"
@@ -2631,21 +2891,29 @@ export function ChatWorkspace({
                     <ArrowLeft className="h-4 w-4" />
                   </button>
 
-                  <UserAvatar
-                    name={
-                      activeThread.name !== activeThread.code
-                        ? activeThread.name
-                        : `Peer ${activeThread.code}`
-                    }
-                    avatar={activeThread.avatar}
-                    size="md"
-                    presence={activePresence}
-                  />
+                  {activeThread.isGroup ? (
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300">
+                      <Users className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                  ) : (
+                    <UserAvatar
+                      name={
+                        activeThread.name !== activeThread.code
+                          ? activeThread.name
+                          : `Peer ${activeThread.code}`
+                      }
+                      avatar={activeThread.avatar}
+                      size="md"
+                      presence={activePresence}
+                    />
+                  )}
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {activeThread.name !== activeThread.code
+                        {activeThread.isGroup
+                          ? activeThread.name
+                          : activeThread.name !== activeThread.code
                           ? activeThread.name
                           : `Peer ${activeThread.code}`}
                       </h2>
@@ -2653,37 +2921,61 @@ export function ChatWorkspace({
                         {activeThread.code}
                       </span>
                     </div>
-                    <p className="mt-0.5 flex items-center gap-1.5 text-xs">
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          activePresence === 'online'
-                            ? 'bg-emerald-600 dark:bg-emerald-500'
-                            : activePresence === 'away'
-                            ? 'bg-amber-500'
-                            : 'bg-slate-400 dark:bg-slate-500'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span
-                        className={`truncate ${
-                          activeThread.isTyping
-                            ? 'font-medium text-blue-600 dark:text-blue-400'
+                    {activeThread.isGroup ? (
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            activeThread.isTyping ? 'bg-blue-500' : 'bg-blue-500/80'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className={`truncate ${
+                            activeThread.isTyping
+                              ? 'font-medium text-blue-600 dark:text-blue-400'
+                              : ''
+                          }`}
+                        >
+                          {activeThread.isTyping
+                            ? 'Someone is typing...'
+                            : `${activeThread.members?.length ?? 1} ${
+                                (activeThread.members?.length ?? 1) === 1 ? 'member' : 'members'
+                              } · Permanent Group`}
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            activePresence === 'online'
+                              ? 'bg-emerald-600 dark:bg-emerald-500'
+                              : activePresence === 'away'
+                              ? 'bg-amber-500'
+                              : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className={`truncate ${
+                            activeThread.isTyping
+                              ? 'font-medium text-blue-600 dark:text-blue-400'
+                              : activePresence === 'online'
+                              ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                              : activePresence === 'away'
+                              ? 'font-medium text-amber-700 dark:text-amber-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {activeThread.isTyping
+                            ? `${activeThread.name !== activeThread.code ? activeThread.name : activeThread.code} is typing...`
                             : activePresence === 'online'
-                            ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                            ? 'Online'
                             : activePresence === 'away'
-                            ? 'font-medium text-amber-700 dark:text-amber-400'
-                            : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {activeThread.isTyping
-                          ? `${activeThread.name !== activeThread.code ? activeThread.name : activeThread.code} is typing...`
-                          : activePresence === 'online'
-                          ? 'Online'
-                          : activePresence === 'away'
-                          ? 'Away'
-                          : 'Offline'}
-                      </span>
-                    </p>
+                            ? 'Away'
+                            : 'Offline'}
+                        </span>
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -2704,56 +2996,453 @@ export function ChatWorkspace({
                       <Search className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                       <span className="hidden sm:inline md:hidden lg:inline">Search</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={!activeThread.online || Boolean(callSession)}
-                      onClick={() =>
-                        onStartCall(
-                          activeThread.code,
-                          activeThread.name !== activeThread.code
+                    {activeThread.isGroup ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsGroupInviteOpen(true);
+                            setIsGroupMembersOpen(false);
+                            setIsChatSettingsOpen(false);
+                            setIsAutoPopoverOpen(false);
+                          }}
+                          aria-label="Share group invite link or QR code"
+                          title="Invite via link or QR code"
+                          className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-9 sm:w-auto sm:px-3 md:w-9 md:px-0 lg:w-auto lg:px-3 whitespace-nowrap"
+                        >
+                          <QrCode className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-blue-600 dark:text-blue-400" />
+                          <span className="hidden sm:inline md:hidden lg:inline">Invite</span>
+                        </button>
+
+                        <div className="relative" data-group-members-popover>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsGroupMembersOpen((prev) => !prev);
+                              setIsChatSettingsOpen(false);
+                              setIsAutoPopoverOpen(false);
+                              setAddMemberError(null);
+                            }}
+                            aria-expanded={isGroupMembersOpen}
+                            aria-haspopup="dialog"
+                            aria-label="View and add group members"
+                            title="Group members"
+                            className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors sm:h-9 whitespace-nowrap ${
+                              isGroupMembersOpen
+                                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            <Users className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-blue-600 dark:text-blue-400" />
+                            <span className="tabular-nums">{activeThread.members?.length ?? 1}</span>
+                          </button>
+
+                          {isGroupMembersOpen && (
+                            <div
+                              role="dialog"
+                              aria-label="Group members"
+                              className="absolute right-0 top-11 z-40 max-h-[80dvh] w-84 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <Users className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    Group Members ({activeThread.members?.length ?? 1})
+                                  </h3>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setIsGroupMembersOpen(false)}
+                                  aria-label="Close group members"
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                >
+                                  <X className="h-4 w-4" />
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsGroupMembersOpen(false);
+                                  setIsGroupInviteOpen(true);
+                                }}
+                                className="mt-3 flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950"
+                              >
+                                <QrCode className="h-3.5 w-3.5" />
+                                <span>Share Invite Link &amp; QR Code</span>
+                              </button>
+
+                              <div className="mt-3 max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                              {(activeThread.members ?? []).map((member) => (
+                                <div
+                                  key={member.code}
+                                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-2.5 py-2 text-xs dark:border-slate-800 dark:bg-slate-950/60"
+                                >
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <UserAvatar name={member.name} avatar={member.avatar} size="xs" />
+                                    <div className="min-w-0">
+                                      <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                                        {member.code === profile.code ? `${member.name} (You)` : member.name}
+                                      </p>
+                                      <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                                        {member.code}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  {member.role === 'admin' && (
+                                    <span className="shrink-0 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-950/70 dark:text-blue-300">
+                                      Creator
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+
+                            {/* Default History Sharing Policy Section */}
+                            <div className="mt-3 space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                              <div className="flex items-center justify-between gap-2">
+                                <label
+                                  htmlFor="gc-default-history-mode"
+                                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                                >
+                                  <History className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                                  <span>Share Old Messages</span>
+                                </label>
+                                {historyPolicySaved && (
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                    <Check className="h-3 w-3" />
+                                    Saved
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Default for new members:{' '}
+                                <span className="font-medium text-slate-700 dark:text-slate-200">
+                                  {formatHistoryPolicyLabel(activeThread.historyPolicy)}
+                                </span>
+                              </p>
+                              <select
+                                id="gc-default-history-mode"
+                                disabled={isSavingHistoryPolicy}
+                                value={policyMode}
+                                onChange={(e) => {
+                                  setPolicyMode(e.target.value as GroupHistoryShareMode);
+                                  setHistoryPolicyError(null);
+                                  setHistoryPolicySaved(false);
+                                }}
+                                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                              >
+                                <option value="none">New messages only (from join)</option>
+                                <option value="hours_24">Last 24 hours</option>
+                                <option value="days_7">Last 7 days</option>
+                                <option value="days_30">Last 30 days</option>
+                                <option value="custom_date">From a specific date...</option>
+                                <option value="all">All past messages</option>
+                              </select>
+                              {policyMode === 'custom_date' && (
+                                <input
+                                  type="date"
+                                  disabled={isSavingHistoryPolicy}
+                                  max={timestampToDateInputValue(Date.now())}
+                                  value={policyDateStr}
+                                  onChange={(e) => {
+                                    setPolicyDateStr(e.target.value);
+                                    setHistoryPolicyError(null);
+                                    setHistoryPolicySaved(false);
+                                  }}
+                                  aria-label="Default old messages start date"
+                                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                />
+                              )}
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                                  <input
+                                    type="checkbox"
+                                    checked={applyToExistingMembers}
+                                    disabled={isSavingHistoryPolicy}
+                                    onChange={(e) => setApplyToExistingMembers(e.target.checked)}
+                                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                  />
+                                  <span>Apply to current members</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  disabled={isSavingHistoryPolicy}
+                                  onClick={() => {
+                                    let nextPolicy: GroupHistoryPolicy = { mode: policyMode };
+                                    if (policyMode === 'custom_date') {
+                                      const since = dateInputValueToTimestamp(policyDateStr);
+                                      if (!since) {
+                                        setHistoryPolicyError('Pick a valid start date.');
+                                        return;
+                                      }
+                                      nextPolicy = { mode: 'custom_date', since };
+                                    }
+                                    setHistoryPolicyError(null);
+                                    setHistoryPolicySaved(false);
+                                    setIsSavingHistoryPolicy(true);
+                                    void onUpdateGroupHistoryPolicy(
+                                      activeThread.code,
+                                      nextPolicy,
+                                      applyToExistingMembers
+                                    )
+                                      .then(() => {
+                                        setHistoryPolicySaved(true);
+                                        setApplyToExistingMembers(false);
+                                      })
+                                      .catch((err: unknown) => {
+                                        setHistoryPolicyError(
+                                          err instanceof Error ? err.message : 'Unable to save history setting.'
+                                        );
+                                      })
+                                      .finally(() => {
+                                        setIsSavingHistoryPolicy(false);
+                                      });
+                                  }}
+                                  className="inline-flex h-7 shrink-0 items-center rounded-lg bg-slate-900 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-60 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                                >
+                                  {isSavingHistoryPolicy ? 'Saving...' : 'Save'}
+                                </button>
+                              </div>
+                              {historyPolicyError && (
+                                <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                                  {historyPolicyError}
+                                </p>
+                              )}
+                            </div>
+
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                if (isAddingGroupMember) return;
+                                const cleaned = normalizeFriendCode(addMemberCodeInput);
+                                if (!isValidFriendCode(cleaned)) {
+                                  setAddMemberError('Enter a valid 6-digit Friend Code.');
+                                  return;
+                                }
+                                if (activeThread.members?.some((m) => m.code === cleaned)) {
+                                  setAddMemberError(`Friend ${cleaned} is already in this group.`);
+                                  return;
+                                }
+                                let memberHistoryPolicy: GroupHistoryPolicy | undefined;
+                                if (addMemberHistoryMode !== 'group_default') {
+                                  if (addMemberHistoryMode === 'custom_date') {
+                                    const since = dateInputValueToTimestamp(addMemberHistoryDateStr);
+                                    if (!since) {
+                                      setAddMemberError('Pick a valid start date for past messages.');
+                                      return;
+                                    }
+                                    memberHistoryPolicy = { mode: 'custom_date', since };
+                                  } else {
+                                    memberHistoryPolicy = { mode: addMemberHistoryMode };
+                                  }
+                                }
+                                const known = threads[cleaned];
+                                const memberNames: Record<string, string> = {};
+                                if (known && known.name !== known.code) {
+                                  memberNames[cleaned] = known.name;
+                                }
+                                setAddMemberError(null);
+                                setIsAddingGroupMember(true);
+                                void onAddGroupMembers(activeThread.code, {
+                                  memberCodes: [cleaned],
+                                  memberNames,
+                                  historyPolicy: memberHistoryPolicy,
+                                })
+                                  .then(() => {
+                                    setAddMemberCodeInput('');
+                                    setAddMemberHistoryMode('group_default');
+                                  })
+                                  .catch((err: unknown) => {
+                                    setAddMemberError(
+                                      err instanceof Error ? err.message : 'Failed to add member.'
+                                    );
+                                  })
+                                  .finally(() => {
+                                    setIsAddingGroupMember(false);
+                                  });
+                              }}
+                              className="mt-3 space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800"
+                            >
+                              <label
+                                htmlFor="add-gc-member-input"
+                                className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                              >
+                                Add Friend by 6-Digit Code
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  id="add-gc-member-input"
+                                  type="text"
+                                  inputMode="numeric"
+                                  pattern="[0-9]*"
+                                  maxLength={6}
+                                  value={addMemberCodeInput}
+                                  onChange={(e) => {
+                                    setAddMemberCodeInput(normalizeFriendCode(e.target.value));
+                                    if (addMemberError) setAddMemberError(null);
+                                  }}
+                                  placeholder="482910"
+                                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs font-semibold tracking-wider text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 tabular-nums"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={isAddingGroupMember}
+                                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
+                                >
+                                  <UserPlus className="h-3.5 w-3.5" />
+                                  <span>{isAddingGroupMember ? 'Adding...' : 'Add'}</span>
+                                </button>
+                              </div>
+                              <select
+                                aria-label="Old messages shared with added member"
+                                value={addMemberHistoryMode}
+                                disabled={isAddingGroupMember}
+                                onChange={(e) => {
+                                  setAddMemberHistoryMode(
+                                    e.target.value as 'group_default' | GroupHistoryShareMode
+                                  );
+                                  if (addMemberError) setAddMemberError(null);
+                                }}
+                                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                              >
+                                <option value="group_default">
+                                  Old messages: Use group default ({formatHistoryPolicyLabel(activeThread.historyPolicy)})
+                                </option>
+                                <option value="none">New messages only (from join)</option>
+                                <option value="hours_24">Last 24 hours</option>
+                                <option value="days_7">Last 7 days</option>
+                                <option value="days_30">Last 30 days</option>
+                                <option value="custom_date">From a specific date...</option>
+                                <option value="all">All past messages</option>
+                              </select>
+                              {addMemberHistoryMode === 'custom_date' && (
+                                <input
+                                  type="date"
+                                  disabled={isAddingGroupMember}
+                                  max={timestampToDateInputValue(Date.now())}
+                                  value={addMemberHistoryDateStr}
+                                  onChange={(e) => {
+                                    setAddMemberHistoryDateStr(e.target.value);
+                                    if (addMemberError) setAddMemberError(null);
+                                  }}
+                                  aria-label="Share old messages from date for new member"
+                                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                                />
+                              )}
+                              {addMemberError && (
+                                <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                                  {addMemberError}
+                                </p>
+                              )}
+                            </form>
+                          </div>
+                        )}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!activeThread.online || Boolean(callSession)}
+                          onClick={() =>
+                            onStartCall(
+                              activeThread.code,
+                              activeThread.name !== activeThread.code
+                                ? activeThread.name
+                                : `Peer ${activeThread.code}`,
+                              'voice'
+                            )
+                          }
+                          aria-label="Start voice call"
+                          title={
+                            !activeThread.online
+                              ? 'Friend is offline'
+                              : callSession
+                              ? 'Call already active'
+                              : 'Start voice call'
+                          }
+                          className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-9 sm:w-auto sm:px-3 md:w-9 md:px-0 lg:w-auto lg:px-3 whitespace-nowrap"
+                        >
+                          <Phone className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span className="hidden sm:inline md:hidden lg:inline">Voice</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!activeThread.online || Boolean(callSession)}
+                          onClick={() =>
+                            onStartCall(
+                              activeThread.code,
+                              activeThread.name !== activeThread.code
+                                ? activeThread.name
+                                : `Peer ${activeThread.code}`,
+                              'video'
+                            )
+                          }
+                          aria-label="Start video call"
+                          title={
+                            !activeThread.online
+                              ? 'Friend is offline'
+                              : callSession
+                              ? 'Call already active'
+                              : 'Start video call'
+                          }
+                          className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-9 sm:w-auto sm:px-3 md:w-9 md:px-0 lg:w-auto lg:px-3 whitespace-nowrap"
+                        >
+                          <Video className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-blue-600 dark:text-blue-400" />
+                          <span className="hidden sm:inline md:hidden lg:inline">Video</span>
+                        </button>
+                      </>
+                    )}
+
+                    <div className="relative" data-chat-settings-popover>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsChatSettingsOpen((prev) => !prev);
+                          setIsGroupMembersOpen(false);
+                          setIsAutoPopoverOpen(false);
+                        }}
+                        aria-expanded={isChatSettingsOpen}
+                        aria-haspopup="dialog"
+                        aria-label="Open settings for this chat"
+                        title="Settings for this chat"
+                        className={`relative inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition-colors sm:h-9 sm:w-auto sm:px-3 md:w-9 md:px-0 lg:w-auto lg:px-3 whitespace-nowrap ${
+                          isChatSettingsOpen
+                            ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        <SlidersHorizontal className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                        <span className="hidden sm:inline md:hidden lg:inline">Chat Settings</span>
+                        {activeChatCustomCount > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-blue-600 dark:bg-blue-400"
+                          />
+                        )}
+                      </button>
+
+                      <ChatSettingsPopover
+                        isOpen={isChatSettingsOpen}
+                        peerName={
+                          activeThread.isGroup
                             ? activeThread.name
-                            : `Peer ${activeThread.code}`,
-                          'voice'
-                        )
-                      }
-                      aria-label="Start voice call"
-                      title={
-                        !activeThread.online
-                          ? 'Friend is offline'
-                          : callSession
-                          ? 'Call already active'
-                          : 'Start voice call'
-                      }
-                      className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-9 sm:w-auto sm:px-3 md:w-9 md:px-0 lg:w-auto lg:px-3 whitespace-nowrap"
-                    >
-                      <Phone className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span className="hidden sm:inline md:hidden lg:inline">Voice</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!activeThread.online || Boolean(callSession)}
-                      onClick={() =>
-                        onStartCall(
-                          activeThread.code,
-                          activeThread.name !== activeThread.code
+                            : activeThread.name !== activeThread.code
                             ? activeThread.name
-                            : `Peer ${activeThread.code}`,
-                          'video'
-                        )
-                      }
-                      aria-label="Start video call"
-                      title={
-                        !activeThread.online
-                          ? 'Friend is offline'
-                          : callSession
-                          ? 'Call already active'
-                          : 'Start video call'
-                      }
-                      className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-9 sm:w-auto sm:px-3 md:w-9 md:px-0 lg:w-auto lg:px-3 whitespace-nowrap"
-                    >
-                      <Video className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-blue-600 dark:text-blue-400" />
-                      <span className="hidden sm:inline md:hidden lg:inline">Video</span>
-                    </button>
+                            : `Peer ${activeThread.code}`
+                        }
+                        peerCode={activeThread.code}
+                        override={activeChatOverride}
+                        resolved={effectiveChatSettings}
+                        customCount={activeChatCustomCount}
+                        onClose={() => setIsChatSettingsOpen(false)}
+                        onUpdateChatSetting={(key, value) =>
+                          handleUpdateChatSetting(activeThread.code, key, value)
+                        }
+                        onResetChatSettings={() => handleResetChatSettings(activeThread.code)}
+                      />
+                    </div>
                   </div>
                 )}
               </div>
@@ -2947,7 +3636,7 @@ export function ChatWorkspace({
               {/* Message Feed */}
               <div
                 className={`flex-1 overflow-y-auto ${
-                  compactMode ? 'px-3 py-3 sm:px-5 sm:py-3.5' : 'px-4 py-6 sm:px-6'
+                  effectiveCompactMode ? 'px-3 py-3 sm:px-5 sm:py-3.5' : 'px-4 py-6 sm:px-6'
                 }`}
               >
                 {activeThread.connectionStatus !== 'accepted' ? (
@@ -2999,7 +3688,7 @@ export function ChatWorkspace({
                         onClick={() => handleRetryConnectionRequest(activeThread.code)}
                         className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[38px] whitespace-nowrap"
                       >
-                        <RefreshCw className={`h-3.5 w-3.5 ${isRetryingConnect && !isFeather ? 'animate-spin' : ''}`} />
+                        <RefreshCw className={`h-3.5 w-3.5 ${isRetryingConnect ? 'animate-spin' : ''}`} />
                         {isRetryingConnect ? 'Sending Request...' : 'Send Request Again'}
                       </button>
 
@@ -3023,30 +3712,50 @@ export function ChatWorkspace({
                   <div className="mx-auto flex min-h-full max-w-3xl flex-col">
                     {activeThread.messages.length === 0 ? (
                       <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
-                        <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                          Connected with{' '}
-                          <span className="font-semibold text-slate-900 dark:text-slate-100">
-                            {activeThread.name !== activeThread.code ? activeThread.name : activeThread.code}
-                          </span>
-                        </p>
-                        <p className="mt-1 max-w-sm text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                          {activePresence === 'away'
-                            ? 'Your friend is currently away. Sending a message may trigger their Auto Message.'
-                            : activeThread.online
-                            ? 'Your friend is online. Send a message below to start talking.'
-                            : 'This user is offline right now. Messages sent while offline will show a delivery notice.'}
-                        </p>
+                        {activeThread.isGroup ? (
+                          <>
+                            <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                              Group chat:{' '}
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {activeThread.name}
+                              </span>
+                            </p>
+                            <p className="mt-1 max-w-sm text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                              {activeThread.members?.length ?? 1} members in this permanent group. Send a message, photo, or file below.
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                              Connected with{' '}
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {activeThread.name !== activeThread.code ? activeThread.name : activeThread.code}
+                              </span>
+                            </p>
+                            <p className="mt-1 max-w-sm text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                              {activePresence === 'away'
+                                ? 'Your friend is currently away. Sending a message may trigger their Auto Message.'
+                                : activeThread.online
+                                ? 'Your friend is online. Send a message below to start talking.'
+                                : 'This user is offline right now. Messages sent while offline will show a delivery notice.'}
+                            </p>
+                          </>
+                        )}
                       </div>
                     ) : (
-                      <div className={`flex flex-col ${compactMode ? 'space-y-1.5' : 'space-y-4'}`}>
+                      <div className={`flex flex-col ${effectiveCompactMode ? 'space-y-1.5' : 'space-y-4'}`}>
                         {activeThread.messages.map((msg) => (
                           <MessageBubble
                             key={msg.id}
                             message={msg}
                             myCode={profile.code}
                             threadCode={activeThread.code}
-                            perfMode={perfMode}
-                            compactMode={compactMode}
+                            isGroup={activeThread.isGroup}
+                            groupCreatorCode={activeThread.createdByCode}
+                            compactMode={effectiveCompactMode}
+                            voiceVisualizerStyle={voiceVisualizerStyle}
+                            voiceLineDensity={voiceLineDensity}
+                            liveVoiceCaptions={liveVoiceCaptions}
                             contactStatuses={contactStatuses}
                             isPickerOpen={openReactionMessageId === msg.id}
                             isUrlCopied={copiedMediaMessageId === msg.id}
@@ -3064,6 +3773,8 @@ export function ChatWorkspace({
                             onCopyMediaUrl={handleCopyMessageMediaUrl}
                             onPreviewImage={(url, title) => setPreviewImage({ url, title })}
                             onAddContact={handleAddContactFromMessage}
+                            onVotePoll={activeThread.isGroup ? onVoteGroupPoll : undefined}
+                            onToggleClosePoll={activeThread.isGroup ? onCloseGroupPoll : undefined}
                             registerMessageRef={registerMessageRef}
                           />
                         ))}
@@ -3074,35 +3785,26 @@ export function ChatWorkspace({
                     {activeThread.isTyping && (
                       <div
                         className={`${
-                          compactMode ? 'mt-2' : 'mt-4'
+                          effectiveCompactMode ? 'mt-2' : 'mt-4'
                         } flex items-center gap-2 px-1 text-xs text-slate-500 dark:text-slate-400`}
                       >
                         <span
                           className={`inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 ${
-                            compactMode ? 'px-2.5 py-1.5' : 'px-3 py-2'
+                            effectiveCompactMode ? 'px-2.5 py-1.5' : 'px-3 py-2'
                           }`}
                         >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 ${
-                              isFeather ? '' : 'animate-bounce [animation-delay:-0.2s]'
-                            }`}
-                          />
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 ${
-                              isFeather ? '' : 'animate-bounce [animation-delay:-0.1s]'
-                            }`}
-                          />
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 ${
-                              isFeather ? '' : 'animate-bounce'
-                            }`}
-                          />
+                          <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-bounce [animation-delay:-0.2s]" />
+                          <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-bounce [animation-delay:-0.1s]" />
+                          <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-bounce" />
                         </span>
                         <span>
-                          {activeThread.name !== activeThread.code
-                            ? activeThread.name
-                            : activeThread.code}{' '}
-                          is typing...
+                          {activeThread.isGroup
+                            ? 'Someone is typing...'
+                            : `${
+                                activeThread.name !== activeThread.code
+                                  ? activeThread.name
+                                  : activeThread.code
+                              } is typing...`}
                         </span>
                       </div>
                     )}
@@ -3145,7 +3847,7 @@ export function ChatWorkspace({
                     <div className="flex w-full items-center justify-between gap-4 text-white">
                       <span className="truncate text-sm font-medium">{previewImage.title}</span>
                       <div className="flex items-center gap-2 shrink-0">
-                        {previewImage.url.startsWith('/api/uploads/') && (
+                        {previewImage.url.startsWith('/api/uploads/') ? (
                           <a
                             href={`${previewImage.url}&download=1`}
                             download={previewImage.title}
@@ -3153,6 +3855,18 @@ export function ChatWorkspace({
                           >
                             <Download className="h-3.5 w-3.5" />
                             <span>Download</span>
+                          </a>
+                        ) : (previewImage.url.startsWith('https://') ||
+                            previewImage.url.startsWith('http://')) && (
+                          <a
+                            href={previewImage.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download={previewImage.title}
+                            className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-white/15 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/25 sm:h-9 sm:px-3 whitespace-nowrap"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open</span>
                           </a>
                         )}
                         <button
@@ -3178,7 +3892,6 @@ export function ChatWorkspace({
               {activeThread && (
                 <ScheduleMessageModal
                   isOpen={isScheduleModalOpen}
-                  perfMode={perfMode}
                   recipientCode={activeThread.code}
                   recipientName={activeThread.name}
                   recipientAvatar={activeThread.avatar}
@@ -3378,7 +4091,7 @@ export function ChatWorkspace({
                     role="status"
                     className="mx-auto mb-2.5 flex max-w-3xl items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${isFeather ? '' : 'animate-spin'}`} />
+                    <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     <span>Uploading attachment...</span>
                   </div>
                 )}
@@ -3407,9 +4120,7 @@ export function ChatWorkspace({
                   <div className="mx-auto flex max-w-3xl flex-col gap-2.5 rounded-xl border border-red-200 bg-red-50/75 px-3.5 py-2.5 dark:border-red-900/70 dark:bg-red-950/35 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4">
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <span
-                        className={`h-2.5 w-2.5 shrink-0 rounded-full bg-red-600 ${
-                          isFeather ? '' : 'animate-pulse'
-                        }`}
+                        className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-600 animate-pulse"
                         aria-hidden="true"
                       />
                       <span className="shrink-0 font-mono text-xs font-semibold text-red-700 dark:text-red-300 tabular-nums">
@@ -3420,7 +4131,7 @@ export function ChatWorkspace({
                       <VoiceWaveformVisualizer
                         levels={voiceLevels}
                         styleType={voiceVisualizerStyle}
-                        perfMode={perfMode}
+                        density={voiceLineDensity}
                         onToggleStyle={handleToggleVoiceVisualizerStyle}
                       />
                     </div>
@@ -3449,11 +4160,66 @@ export function ChatWorkspace({
                       </button>
                     </div>
                   </div>
+                ) : isPreparingRecording ? (
+                  <div
+                    role="status"
+                    className="mx-auto flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/75 px-3.5 py-2.5 dark:border-red-900/70 dark:bg-red-950/35 sm:px-4"
+                  >
+                    <div className="flex items-center gap-2.5 text-xs font-semibold text-red-700 dark:text-red-300">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-600 animate-pulse" aria-hidden="true" />
+                      <span>Starting microphone...</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={cancelVoiceRecording}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>Cancel</span>
+                    </button>
+                  </div>
+                ) : isSpaceRecordConfirmOpen ? (
+                  <div
+                    role="region"
+                    aria-label="Confirm Spacebar voice recording"
+                    className="mx-auto flex max-w-3xl flex-col gap-2.5 rounded-xl border border-blue-200 bg-blue-50/85 px-3.5 py-2.5 dark:border-blue-900/70 dark:bg-blue-950/45 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
+                        <Mic className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          Start voice note?
+                        </p>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                          Press Enter to start recording or Esc to cancel.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleCancelSpaceRecordConfirm}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:h-9 whitespace-nowrap"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Cancel</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmSpaceRecordStart}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 sm:h-9 whitespace-nowrap"
+                      >
+                        <Mic className="h-3.5 w-3.5" />
+                        <span>Start Recording</span>
+                      </button>
+                    </div>
+                  </div>
                 ) : (
-                  <div className="relative mx-auto max-w-3xl">
+                  <div className="relative mx-auto max-w-3xl" data-composer-area>
                     <EmojiPicker
                       isOpen={isEmojiPickerOpen && canMessageActiveThread}
-                      perfMode={perfMode}
                       variant="composer"
                       title="Emoji Library"
                       onClose={() => setIsEmojiPickerOpen(false)}
@@ -3462,10 +4228,35 @@ export function ChatWorkspace({
 
                     <GifMemePicker
                       isOpen={isGifPickerOpen && canMessageActiveThread}
-                      perfMode={perfMode}
                       onClose={() => setIsGifPickerOpen(false)}
                       onSelectMedia={(item) => void handleSelectGifOrMeme(item)}
                     />
+
+                    {activeThread && (
+                      <QuickMessagePanel
+                        isOpen={isQuickMessagesOpen && canMessageActiveThread}
+                        peerName={
+                          activeThread.name !== activeThread.code
+                            ? activeThread.name
+                            : `Peer ${activeThread.code}`
+                        }
+                        peerCode={activeThread.code}
+                        mode={quickMessagesMode}
+                        messages={activeChatQuickMessages}
+                        isCustomized={isActiveChatQuickCustomized}
+                        onClose={() => setIsQuickMessagesOpen(false)}
+                        onChangeMode={(nextMode: QuickMessagesViewMode) =>
+                          handleUpdateChatSetting(activeThread.code, 'quickMessagesMode', nextMode)
+                        }
+                        onSendQuickMessage={handleSendQuickMessage}
+                        onSaveChatMessages={(msgs) =>
+                          handleSaveChatQuickMessages(activeThread.code, msgs)
+                        }
+                        onResetChatMessages={() =>
+                          handleResetChatQuickMessages(activeThread.code)
+                        }
+                      />
+                    )}
 
                     {/* Unified + Attach Menu Popover */}
                     {isAttachMenuOpen && canMessageActiveThread && (
@@ -3538,6 +4329,21 @@ export function ChatWorkspace({
                           <UserPlus className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
                           <span className="font-semibold">Share Friend Code</span>
                         </button>
+
+                        {activeThread?.isGroup && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setIsAttachMenuOpen(false);
+                              setIsCreatePollOpen(true);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                            <span className="font-semibold">Community Poll</span>
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -3647,7 +4453,6 @@ export function ChatWorkspace({
                                 setShareCodeInput(val);
                                 if (shareCodeError) setShareCodeError(null);
                               }}
-                              perfMode={perfMode}
                               label="Friend Code Keypad"
                             />
                           )}
@@ -3712,6 +4517,7 @@ export function ChatWorkspace({
                                 setIsAttachMenuOpen((prev) => !prev);
                                 setIsEmojiPickerOpen(false);
                                 setIsGifPickerOpen(false);
+                                setIsQuickMessagesOpen(false);
                                 setIsShareContactOpen(false);
                               }}
                               aria-label="Send image, video, file, GIF, or contact"
@@ -3737,6 +4543,7 @@ export function ChatWorkspace({
                                 setIsEmojiPickerOpen((prev) => !prev);
                                 setIsAttachMenuOpen(false);
                                 setIsGifPickerOpen(false);
+                                setIsQuickMessagesOpen(false);
                                 setIsShareContactOpen(false);
                               }}
                               aria-label="Open Emoji library"
@@ -3754,6 +4561,32 @@ export function ChatWorkspace({
                             </button>
                           </div>
 
+                          <div className="shrink-0" data-quick-messages-panel>
+                            <button
+                              type="button"
+                              disabled={!canMessageActiveThread}
+                              onClick={() => {
+                                setIsQuickMessagesOpen((prev) => !prev);
+                                setIsAttachMenuOpen(false);
+                                setIsEmojiPickerOpen(false);
+                                setIsGifPickerOpen(false);
+                                setIsShareContactOpen(false);
+                              }}
+                              aria-label="Open Quick Messages wheel or buttons"
+                              aria-expanded={isQuickMessagesOpen}
+                              aria-haspopup="dialog"
+                              title="Quick messages (wheel or buttons)"
+                              className={`inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto lg:px-3 whitespace-nowrap ${
+                                isQuickMessagesOpen
+                                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <Zap className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                              <span className="hidden lg:inline">Quick</span>
+                            </button>
+                          </div>
+
                           <button
                             type="button"
                             disabled={!canMessageActiveThread}
@@ -3767,17 +4600,19 @@ export function ChatWorkspace({
                         </div>
 
                         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={!canMessageActiveThread}
-                            onClick={() => handleOpenScheduleModal(null)}
-                            aria-label="Schedule message"
-                            title="Schedule message for later"
-                            className="inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 lg:w-auto lg:px-3 whitespace-nowrap shrink-0"
-                          >
-                            <Clock className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                            <span className="hidden lg:inline">Schedule</span>
-                          </button>
+                          {!activeThread.isGroup && (
+                            <button
+                              type="button"
+                              disabled={!canMessageActiveThread}
+                              onClick={() => handleOpenScheduleModal(null)}
+                              aria-label="Schedule message"
+                              title="Schedule message for later"
+                              className="inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 lg:w-auto lg:px-3 whitespace-nowrap shrink-0"
+                            >
+                              <Clock className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                              <span className="hidden lg:inline">Schedule</span>
+                            </button>
+                          )}
 
                           <button
                             type="submit"
@@ -3791,82 +4626,6 @@ export function ChatWorkspace({
                         </div>
                       </div>
                     </form>
-
-                    {canMessageActiveThread && (
-                      <div className="mt-2 hidden items-center justify-between gap-4 text-[11px] text-slate-500 dark:text-slate-400 sm:flex">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={holdSpaceToRecord}
-                            onClick={handleToggleHoldSpaceToRecord}
-                            className="inline-flex items-center gap-2 rounded-md py-0.5 font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 whitespace-nowrap"
-                          >
-                            <span
-                              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
-                                holdSpaceToRecord
-                                  ? 'bg-blue-600'
-                                  : 'bg-slate-300 dark:bg-slate-700'
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
-                                  holdSpaceToRecord ? 'translate-x-3.5' : 'translate-x-0.5'
-                                }`}
-                              />
-                            </span>
-                            <span>
-                              Hold Spacebar to record: {holdSpaceToRecord ? 'On' : 'Off'}
-                            </span>
-                          </button>
-                          {holdSpaceToRecord && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="truncate">
-                                Works outside text boxes (Esc blurs input)
-                              </span>
-                            </>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                            <AudioLines className="h-3.5 w-3.5" />
-                            <span>Voice lines</span>
-                          </span>
-                          <div
-                            role="group"
-                            aria-label="Voice visualizer line style"
-                            className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleSetVoiceVisualizerStyle('wave')}
-                              aria-pressed={voiceVisualizerStyle === 'wave'}
-                              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                voiceVisualizerStyle === 'wave'
-                                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
-                                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                              }`}
-                            >
-                              Wave
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSetVoiceVisualizerStyle('lines')}
-                              aria-pressed={voiceVisualizerStyle === 'lines'}
-                              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                voiceVisualizerStyle === 'lines'
-                                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
-                                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                              }`}
-                            >
-                              Lines
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
                   </div>
                 )}
 
@@ -3878,7 +4637,6 @@ export function ChatWorkspace({
                 )}
                 <EmojiPicker
                   isOpen={Boolean(fullReactionTargetMessageId && activeThread)}
-                  perfMode={perfMode}
                   variant="modal"
                   title="React with Emoji"
                   onClose={() => setFullReactionTargetMessageId(null)}

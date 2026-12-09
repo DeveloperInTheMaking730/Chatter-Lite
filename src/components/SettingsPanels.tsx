@@ -1,0 +1,993 @@
+import { useEffect } from 'react';
+import {
+  AudioLines,
+  Clock,
+  Expand,
+  KeyRound,
+  LogOut,
+  Pencil,
+  RotateCcw,
+  ShieldCheck,
+  Shrink,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import type { AutoMessageConfig, UserProfile } from '../types/chat';
+import type { QuickMessagesViewMode } from './QuickMessagePanel';
+import { UserAvatar } from './UserAvatar';
+import type { VoiceVisualizerStyle } from './VoiceWaveformVisualizer';
+
+export const MIN_VOICE_LINE_DENSITY = 12;
+export const MAX_VOICE_LINE_DENSITY = 64;
+export const DEFAULT_VOICE_LINE_DENSITY = 28;
+
+const HOLD_SPACE_VOICE_STORAGE_KEY = 'chatterlite_hold_space_voice_v1';
+const ASK_BEFORE_SPACE_VOICE_STORAGE_KEY = 'chatterlite_ask_before_space_voice_v1';
+const VOICE_VISUALIZER_STYLE_STORAGE_KEY = 'chatterlite_voice_line_style_v1';
+const VOICE_LINE_DENSITY_STORAGE_KEY = 'chatterlite_voice_line_density_v1';
+const VOICE_LIVE_CAPTIONS_STORAGE_KEY = 'chatterlite_voice_live_captions_v1';
+const SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY = 'chatterlite_call_pfp_cam_off_v1';
+const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
+const QUICK_MESSAGES_MODE_STORAGE_KEY = 'chatterlite_quick_msg_mode_v1';
+const PER_CHAT_SETTINGS_STORAGE_KEY = 'chatterlite_per_chat_settings_v1';
+
+export interface AppPreferences {
+  holdSpaceToRecord: boolean;
+  askBeforeSpaceRecord: boolean;
+  voiceVisualizerStyle: VoiceVisualizerStyle;
+  voiceLineDensity: number;
+  liveVoiceCaptions: boolean;
+  showPfpWhenVideoOff: boolean;
+  autoMinimizeOnSwitch: boolean;
+  quickMessagesMode: QuickMessagesViewMode;
+}
+
+export interface ChatPreferencesOverride {
+  compactMode?: boolean;
+  holdSpaceToRecord?: boolean;
+  askBeforeSpaceRecord?: boolean;
+  voiceVisualizerStyle?: VoiceVisualizerStyle;
+  voiceLineDensity?: number;
+  liveVoiceCaptions?: boolean;
+  showPfpWhenVideoOff?: boolean;
+  autoMinimizeOnSwitch?: boolean;
+  quickMessagesMode?: QuickMessagesViewMode;
+}
+
+export interface ResolvedChatSettings extends AppPreferences {
+  compactMode: boolean;
+}
+
+export function clampVoiceLineDensity(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_VOICE_LINE_DENSITY;
+  return Math.max(MIN_VOICE_LINE_DENSITY, Math.min(MAX_VOICE_LINE_DENSITY, Math.round(value)));
+}
+
+export function readInitialAppPreferences(): AppPreferences {
+  try {
+    const holdSpaceRaw = localStorage.getItem(HOLD_SPACE_VOICE_STORAGE_KEY);
+    const askBeforeRaw = localStorage.getItem(ASK_BEFORE_SPACE_VOICE_STORAGE_KEY);
+    const styleRaw = localStorage.getItem(VOICE_VISUALIZER_STYLE_STORAGE_KEY);
+    const densityRaw = localStorage.getItem(VOICE_LINE_DENSITY_STORAGE_KEY);
+    const liveCaptionsRaw = localStorage.getItem(VOICE_LIVE_CAPTIONS_STORAGE_KEY);
+    const showPfpRaw = localStorage.getItem(SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY);
+    const autoMinRaw = localStorage.getItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY);
+    const quickModeRaw = localStorage.getItem(QUICK_MESSAGES_MODE_STORAGE_KEY);
+
+    return {
+      holdSpaceToRecord: holdSpaceRaw === null ? true : holdSpaceRaw === 'true',
+      askBeforeSpaceRecord: askBeforeRaw === 'true',
+      voiceVisualizerStyle: styleRaw === 'wave' ? 'wave' : 'lines',
+      voiceLineDensity: densityRaw
+        ? clampVoiceLineDensity(Number(densityRaw))
+        : DEFAULT_VOICE_LINE_DENSITY,
+      liveVoiceCaptions: liveCaptionsRaw === null ? true : liveCaptionsRaw === 'true',
+      showPfpWhenVideoOff: showPfpRaw !== 'false',
+      autoMinimizeOnSwitch: autoMinRaw === 'true',
+      quickMessagesMode: quickModeRaw === 'buttons' ? 'buttons' : 'wheel',
+    };
+  } catch {
+    return {
+      holdSpaceToRecord: true,
+      askBeforeSpaceRecord: false,
+      voiceVisualizerStyle: 'lines',
+      voiceLineDensity: DEFAULT_VOICE_LINE_DENSITY,
+      liveVoiceCaptions: true,
+      showPfpWhenVideoOff: true,
+      autoMinimizeOnSwitch: false,
+      quickMessagesMode: 'wheel',
+    };
+  }
+}
+
+export function persistAppPreference<K extends keyof AppPreferences>(
+  key: K,
+  value: AppPreferences[K]
+): void {
+  try {
+    switch (key) {
+      case 'holdSpaceToRecord':
+        localStorage.setItem(HOLD_SPACE_VOICE_STORAGE_KEY, String(value));
+        break;
+      case 'askBeforeSpaceRecord':
+        localStorage.setItem(ASK_BEFORE_SPACE_VOICE_STORAGE_KEY, String(value));
+        break;
+      case 'voiceVisualizerStyle':
+        localStorage.setItem(VOICE_VISUALIZER_STYLE_STORAGE_KEY, String(value));
+        break;
+      case 'voiceLineDensity':
+        localStorage.setItem(VOICE_LINE_DENSITY_STORAGE_KEY, String(value));
+        break;
+      case 'liveVoiceCaptions':
+        localStorage.setItem(VOICE_LIVE_CAPTIONS_STORAGE_KEY, String(value));
+        break;
+      case 'showPfpWhenVideoOff':
+        localStorage.setItem(SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY, String(value));
+        break;
+      case 'autoMinimizeOnSwitch':
+        localStorage.setItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY, String(value));
+        break;
+      case 'quickMessagesMode':
+        localStorage.setItem(QUICK_MESSAGES_MODE_STORAGE_KEY, String(value));
+        break;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function readPerChatOverrides(): Record<string, ChatPreferencesOverride> {
+  try {
+    const raw = localStorage.getItem(PER_CHAT_SETTINGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, ChatPreferencesOverride>;
+    if (!parsed || typeof parsed !== 'object') return {};
+
+    const clean: Record<string, ChatPreferencesOverride> = {};
+    for (const [code, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item: ChatPreferencesOverride = {};
+      if (typeof entry.compactMode === 'boolean') item.compactMode = entry.compactMode;
+      if (typeof entry.holdSpaceToRecord === 'boolean') {
+        item.holdSpaceToRecord = entry.holdSpaceToRecord;
+      }
+      if (typeof entry.askBeforeSpaceRecord === 'boolean') {
+        item.askBeforeSpaceRecord = entry.askBeforeSpaceRecord;
+      }
+      if (entry.voiceVisualizerStyle === 'wave' || entry.voiceVisualizerStyle === 'lines') {
+        item.voiceVisualizerStyle = entry.voiceVisualizerStyle;
+      }
+      if (typeof entry.voiceLineDensity === 'number') {
+        item.voiceLineDensity = clampVoiceLineDensity(entry.voiceLineDensity);
+      }
+      if (typeof entry.liveVoiceCaptions === 'boolean') {
+        item.liveVoiceCaptions = entry.liveVoiceCaptions;
+      }
+      if (typeof entry.showPfpWhenVideoOff === 'boolean') {
+        item.showPfpWhenVideoOff = entry.showPfpWhenVideoOff;
+      }
+      if (typeof entry.autoMinimizeOnSwitch === 'boolean') {
+        item.autoMinimizeOnSwitch = entry.autoMinimizeOnSwitch;
+      }
+      if (entry.quickMessagesMode === 'wheel' || entry.quickMessagesMode === 'buttons') {
+        item.quickMessagesMode = entry.quickMessagesMode;
+      }
+      if (Object.keys(item).length > 0) {
+        clean[code] = item;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function persistPerChatOverrides(map: Record<string, ChatPreferencesOverride>): void {
+  try {
+    localStorage.setItem(PER_CHAT_SETTINGS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resolveEffectiveChatSettings(
+  appCompactMode: boolean,
+  appPrefs: AppPreferences,
+  override?: ChatPreferencesOverride
+): { resolved: ResolvedChatSettings; customCount: number } {
+  const customCount = override ? Object.keys(override).length : 0;
+  return {
+    customCount,
+    resolved: {
+      compactMode: override?.compactMode ?? appCompactMode,
+      holdSpaceToRecord: override?.holdSpaceToRecord ?? appPrefs.holdSpaceToRecord,
+      askBeforeSpaceRecord: override?.askBeforeSpaceRecord ?? appPrefs.askBeforeSpaceRecord,
+      voiceVisualizerStyle: override?.voiceVisualizerStyle ?? appPrefs.voiceVisualizerStyle,
+      voiceLineDensity: override?.voiceLineDensity ?? appPrefs.voiceLineDensity,
+      liveVoiceCaptions: override?.liveVoiceCaptions ?? appPrefs.liveVoiceCaptions,
+      showPfpWhenVideoOff: override?.showPfpWhenVideoOff ?? appPrefs.showPfpWhenVideoOff,
+      autoMinimizeOnSwitch: override?.autoMinimizeOnSwitch ?? appPrefs.autoMinimizeOnSwitch,
+      quickMessagesMode: override?.quickMessagesMode ?? appPrefs.quickMessagesMode,
+    },
+  };
+}
+
+interface SwitchRowProps {
+  label: string;
+  description?: string;
+  checked: boolean;
+  onToggle: () => void;
+  badgeText?: string;
+  disabled?: boolean;
+}
+
+function SettingSwitchRow({
+  label,
+  description,
+  checked,
+  onToggle,
+  badgeText,
+  disabled = false,
+}: SwitchRowProps) {
+  return (
+    <div
+      className={`flex items-center justify-between gap-3 py-2 ${
+        disabled ? 'opacity-50' : ''
+      }`}
+    >
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+            {label}
+          </span>
+          {badgeText && (
+            <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+              {badgeText}
+            </span>
+          )}
+        </div>
+        {description && (
+          <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+            {description}
+          </p>
+        )}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        disabled={disabled}
+        aria-checked={checked}
+        aria-label={label}
+        onClick={(ev) => {
+          if (ev.detail > 0) ev.currentTarget.blur();
+          onToggle();
+        }}
+        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed ${
+          checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+        }`}
+      >
+        <span
+          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+            checked ? 'translate-x-6' : 'translate-x-1'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
+interface AppSettingsModalProps {
+  isOpen: boolean;
+  profile: UserProfile;
+  accountCode: string | null;
+  authToken: string | null;
+  autoMessageConfig: AutoMessageConfig;
+  isDark: boolean;
+  compactMode: boolean;
+  isFullscreen: boolean;
+  appPrefs: AppPreferences;
+  onClose: () => void;
+  onOpenProfileModal: () => void;
+  onOpenAccountModal: () => void;
+  onOpenAutoMessage: () => void;
+  onToggleAwayMode: () => void;
+  onToggleDark: () => void;
+  onToggleCompactMode: () => void;
+  onToggleFullscreen: () => void;
+  onUpdateAppPref: <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => void;
+  onLeaveSession: () => void;
+}
+
+export function AppSettingsModal({
+  isOpen,
+  profile,
+  accountCode,
+  authToken,
+  autoMessageConfig,
+  isDark,
+  compactMode,
+  isFullscreen,
+  appPrefs,
+  onClose,
+  onOpenProfileModal,
+  onOpenAccountModal,
+  onOpenAutoMessage,
+  onToggleAwayMode,
+  onToggleDark,
+  onToggleCompactMode,
+  onToggleFullscreen,
+  onUpdateAppPref,
+  onLeaveSession,
+}: AppSettingsModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-xs sm:p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="App Settings"
+        className="animate-overlay-enter flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="min-w-0">
+            <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              App Settings
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Global defaults across all chats and calls
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close App Settings"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:h-8 sm:w-8"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          {/* Account & Away */}
+          <section className="space-y-1.5">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Account &amp; Status
+            </h3>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenProfileModal();
+                }}
+                className="flex min-h-[44px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:opacity-80"
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <UserAvatar name={profile.name} avatar={profile.avatar} size="sm" />
+                  <span className="min-w-0">
+                    <span className="block truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {profile.name}
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Edit display name and profile picture
+                    </span>
+                  </span>
+                </span>
+                <Pencil className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAccountModal();
+                }}
+                className="flex min-h-[44px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:opacity-80"
+              >
+                <span className="flex items-center gap-2.5">
+                  {accountCode && authToken ? (
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <KeyRound className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                  )}
+                  <span>
+                    <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {accountCode && authToken ? '15-Char Login Code' : 'Set Account Password'}
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      {accountCode && authToken
+                        ? 'Account recovery code protected'
+                        : 'Save chats and sign in anywhere'}
+                    </span>
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {accountCode && authToken ? 'Protected' : 'Set up'}
+                </span>
+              </button>
+
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAutoMessage();
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition-colors hover:opacity-80"
+                >
+                  <Clock className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Away Auto Message
+                    </span>
+                    <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      {autoMessageConfig.enabled ? autoMessageConfig.text : 'Edit automatic away reply'}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoMessageConfig.enabled}
+                  aria-label="Toggle Away Auto Message"
+                  onClick={onToggleAwayMode}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                    autoMessageConfig.enabled
+                      ? 'bg-amber-500'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      autoMessageConfig.enabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
+          {/* Appearance */}
+          <section className="space-y-1">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Appearance
+            </h3>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              <SettingSwitchRow
+                label="Dark Mode"
+                description={isDark ? 'Low-glare dark workspace' : 'Bright daylight workspace'}
+                checked={isDark}
+                onToggle={onToggleDark}
+              />
+              <SettingSwitchRow
+                label="Compact Mode"
+                description={
+                  compactMode ? 'Tighter message spacing across chats' : 'Standard comfortable spacing'
+                }
+                checked={compactMode}
+                onToggle={onToggleCompactMode}
+              />
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  {isFullscreen ? (
+                    <Shrink className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                  ) : (
+                    <Expand className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                  )}
+                  <span>Fullscreen Workspace</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                >
+                  <span>{isFullscreen ? 'Exit' : 'Enter'}</span>
+                  <kbd className="font-mono text-[10px] text-slate-400">F11</kbd>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
+          {/* Voice Messages & Recording */}
+          <section className="space-y-1">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Voice Messages &amp; Recording
+            </h3>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              <SettingSwitchRow
+                label="Hold Spacebar to Talk"
+                description="Hold Space when not typing to record a voice note"
+                checked={appPrefs.holdSpaceToRecord}
+                onToggle={() =>
+                  onUpdateAppPref('holdSpaceToRecord', !appPrefs.holdSpaceToRecord)
+                }
+              />
+              <SettingSwitchRow
+                label="Ask Before Spacebar Voice"
+                description="Show confirmation prompt before starting mic on Space"
+                checked={appPrefs.askBeforeSpaceRecord}
+                disabled={!appPrefs.holdSpaceToRecord}
+                onToggle={() =>
+                  onUpdateAppPref('askBeforeSpaceRecord', !appPrefs.askBeforeSpaceRecord)
+                }
+              />
+
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    <AudioLines className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                    <span>Voice Wave Style</span>
+                  </span>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Choose smooth curves or individual bars
+                  </p>
+                </div>
+                <div
+                  role="group"
+                  aria-label="App default voice visualizer style"
+                  className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800 shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAppPref('voiceVisualizerStyle', 'wave')}
+                    aria-pressed={appPrefs.voiceVisualizerStyle === 'wave'}
+                    className={`min-h-[32px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      appPrefs.voiceVisualizerStyle === 'wave'
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                        : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    Wave
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAppPref('voiceVisualizerStyle', 'lines')}
+                    aria-pressed={appPrefs.voiceVisualizerStyle === 'lines'}
+                    className={`min-h-[32px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      appPrefs.voiceVisualizerStyle === 'lines'
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                        : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    Lines
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="app-voice-density-slider"
+                    className="text-xs font-semibold text-slate-800 dark:text-slate-100"
+                  >
+                    Voice Line Density
+                  </label>
+                  <span className="font-mono text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                    {appPrefs.voiceLineDensity}
+                  </span>
+                </div>
+                <input
+                  id="app-voice-density-slider"
+                  type="range"
+                  min={MIN_VOICE_LINE_DENSITY}
+                  max={MAX_VOICE_LINE_DENSITY}
+                  step={2}
+                  value={appPrefs.voiceLineDensity}
+                  onChange={(e) =>
+                    onUpdateAppPref('voiceLineDensity', clampVoiceLineDensity(Number(e.target.value)))
+                  }
+                  aria-label="Default voice message line density"
+                  className="h-2 w-full cursor-pointer accent-blue-600"
+                />
+              </div>
+
+              <SettingSwitchRow
+                label="Live Voice Captions"
+                description="Automatically transcribe speech while playing voice messages"
+                checked={appPrefs.liveVoiceCaptions}
+                onToggle={() =>
+                  onUpdateAppPref('liveVoiceCaptions', !appPrefs.liveVoiceCaptions)
+                }
+              />
+            </div>
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
+          {/* Video Calls */}
+          <section className="space-y-1">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Video Calls
+            </h3>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              <SettingSwitchRow
+                label="Show PFP When Video Is Off"
+                description="Display your profile picture in your tile when camera is off"
+                checked={appPrefs.showPfpWhenVideoOff}
+                onToggle={() =>
+                  onUpdateAppPref('showPfpWhenVideoOff', !appPrefs.showPfpWhenVideoOff)
+                }
+              />
+              <SettingSwitchRow
+                label="Mini on Switch"
+                description="Auto-minimize video call when switching to another app"
+                checked={appPrefs.autoMinimizeOnSwitch}
+                onToggle={() =>
+                  onUpdateAppPref('autoMinimizeOnSwitch', !appPrefs.autoMinimizeOnSwitch)
+                }
+              />
+            </div>
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
+          {/* Quick Messages */}
+          <section className="space-y-1">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Quick Messages
+            </h3>
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <div className="min-w-0">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  Default Quick Reply View
+                </span>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Radial wheel or quick-send buttons
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-label="App default quick messages view"
+                className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800 shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => onUpdateAppPref('quickMessagesMode', 'wheel')}
+                  aria-pressed={appPrefs.quickMessagesMode === 'wheel'}
+                  className={`min-h-[32px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    appPrefs.quickMessagesMode === 'wheel'
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                      : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Wheel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateAppPref('quickMessagesMode', 'buttons')}
+                  aria-pressed={appPrefs.quickMessagesMode === 'buttons'}
+                  className={`min-h-[32px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    appPrefs.quickMessagesMode === 'buttons'
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                      : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Buttons
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/75 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-950/50">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onLeaveSession();
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40 whitespace-nowrap"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Switch Account / Code</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-blue-600 px-5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ChatSettingsPopoverProps {
+  isOpen: boolean;
+  peerName: string;
+  peerCode: string;
+  override: ChatPreferencesOverride | undefined;
+  resolved: ResolvedChatSettings;
+  customCount: number;
+  onClose: () => void;
+  onUpdateChatSetting: <K extends keyof ChatPreferencesOverride>(
+    key: K,
+    value: NonNullable<ChatPreferencesOverride[K]>
+  ) => void;
+  onResetChatSettings: () => void;
+}
+
+export function ChatSettingsPopover({
+  isOpen,
+  peerName,
+  peerCode,
+  override,
+  resolved,
+  customCount,
+  onClose,
+  onUpdateChatSetting,
+  onResetChatSettings,
+}: ChatSettingsPopoverProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-label={`Chat settings for ${peerName}`}
+      className="fixed inset-x-3 top-16 z-40 max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80 sm:max-h-[75dvh]"
+    >
+      {/* Header */}
+      <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+            <h3 className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+              Chat Settings
+            </h3>
+          </div>
+          <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+            {peerName} · <span className="font-mono tabular-nums">{peerCode}</span>
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {customCount > 0 && (
+            <button
+              type="button"
+              onClick={onResetChatSettings}
+              title="Reset this chat back to App Settings defaults"
+              className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50 whitespace-nowrap"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Reset</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Chat Settings"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Controls */}
+      <div className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+        <SettingSwitchRow
+          label="Compact Mode"
+          description="Tighter bubble spacing in this chat"
+          checked={resolved.compactMode}
+          badgeText={override?.compactMode !== undefined ? 'Custom' : undefined}
+          onToggle={() => onUpdateChatSetting('compactMode', !resolved.compactMode)}
+        />
+
+        <SettingSwitchRow
+          label="Hold Spacebar to Talk"
+          description="Hold Space to record a voice note here"
+          checked={resolved.holdSpaceToRecord}
+          badgeText={override?.holdSpaceToRecord !== undefined ? 'Custom' : undefined}
+          onToggle={() =>
+            onUpdateChatSetting('holdSpaceToRecord', !resolved.holdSpaceToRecord)
+          }
+        />
+
+        <SettingSwitchRow
+          label="Ask Before Spacebar Voice"
+          description="Confirm before recording starts on Space"
+          checked={resolved.askBeforeSpaceRecord}
+          disabled={!resolved.holdSpaceToRecord}
+          badgeText={override?.askBeforeSpaceRecord !== undefined ? 'Custom' : undefined}
+          onToggle={() =>
+            onUpdateChatSetting('askBeforeSpaceRecord', !resolved.askBeforeSpaceRecord)
+          }
+        />
+
+        <div className="flex items-center justify-between gap-3 py-2.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Voice Lines
+              </span>
+              {override?.voiceVisualizerStyle !== undefined && (
+                <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                  Custom
+                </span>
+              )}
+            </div>
+          </div>
+          <div
+            role="group"
+            aria-label="Chat voice visualizer style"
+            className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => onUpdateChatSetting('voiceVisualizerStyle', 'wave')}
+              aria-pressed={resolved.voiceVisualizerStyle === 'wave'}
+              className={`min-h-[30px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                resolved.voiceVisualizerStyle === 'wave'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Wave
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateChatSetting('voiceVisualizerStyle', 'lines')}
+              aria-pressed={resolved.voiceVisualizerStyle === 'lines'}
+              className={`min-h-[30px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                resolved.voiceVisualizerStyle === 'lines'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Lines
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-1.5 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="chat-voice-density-slider"
+                className="text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                Line Density
+              </label>
+              {override?.voiceLineDensity !== undefined && (
+                <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                  Custom
+                </span>
+              )}
+            </div>
+            <span className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+              {resolved.voiceLineDensity}
+            </span>
+          </div>
+          <input
+            id="chat-voice-density-slider"
+            type="range"
+            min={MIN_VOICE_LINE_DENSITY}
+            max={MAX_VOICE_LINE_DENSITY}
+            step={2}
+            value={resolved.voiceLineDensity}
+            onChange={(e) =>
+              onUpdateChatSetting('voiceLineDensity', clampVoiceLineDensity(Number(e.target.value)))
+            }
+            aria-label="Chat voice message line density"
+            className="h-2 w-full cursor-pointer accent-blue-600"
+          />
+        </div>
+
+        <SettingSwitchRow
+          label="Live Voice Captions"
+          description="Speech-to-text while listening in this chat"
+          checked={resolved.liveVoiceCaptions}
+          badgeText={override?.liveVoiceCaptions !== undefined ? 'Custom' : undefined}
+          onToggle={() =>
+            onUpdateChatSetting('liveVoiceCaptions', !resolved.liveVoiceCaptions)
+          }
+        />
+
+        <SettingSwitchRow
+          label="Show PFP When Video Is Off"
+          description="Display your profile picture in calls here"
+          checked={resolved.showPfpWhenVideoOff}
+          badgeText={override?.showPfpWhenVideoOff !== undefined ? 'Custom' : undefined}
+          onToggle={() =>
+            onUpdateChatSetting('showPfpWhenVideoOff', !resolved.showPfpWhenVideoOff)
+          }
+        />
+
+        <SettingSwitchRow
+          label="Mini on Switch"
+          description="Auto-minimize video calls when switching apps"
+          checked={resolved.autoMinimizeOnSwitch}
+          badgeText={override?.autoMinimizeOnSwitch !== undefined ? 'Custom' : undefined}
+          onToggle={() =>
+            onUpdateChatSetting('autoMinimizeOnSwitch', !resolved.autoMinimizeOnSwitch)
+          }
+        />
+
+        <div className="flex items-center justify-between gap-3 py-2.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Quick Replies
+              </span>
+              {override?.quickMessagesMode !== undefined && (
+                <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                  Custom
+                </span>
+              )}
+            </div>
+          </div>
+          <div
+            role="group"
+            aria-label="Chat quick messages view"
+            className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => onUpdateChatSetting('quickMessagesMode', 'wheel')}
+              aria-pressed={resolved.quickMessagesMode === 'wheel'}
+              className={`min-h-[30px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                resolved.quickMessagesMode === 'wheel'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Wheel
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateChatSetting('quickMessagesMode', 'buttons')}
+              aria-pressed={resolved.quickMessagesMode === 'buttons'}
+              className={`min-h-[30px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                resolved.quickMessagesMode === 'buttons'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Buttons
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

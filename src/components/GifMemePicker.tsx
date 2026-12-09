@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Loader2, Search, X } from 'lucide-react';
-import type { MediaItem, MediaProvider, PerformanceMode } from '../types/chat';
+import type { MediaItem, MediaProvider } from '../types/chat';
 
 interface GifMemePickerProps {
   isOpen: boolean;
-  perfMode: PerformanceMode;
   onClose: () => void;
   onSelectMedia: (item: MediaItem) => void;
 }
@@ -17,7 +16,6 @@ const PROVIDER_TABS: Array<{ id: MediaProvider; label: string }> = [
 
 export function GifMemePicker({
   isOpen,
-  perfMode,
   onClose,
   onSelectMedia,
 }: GifMemePickerProps) {
@@ -175,8 +173,7 @@ export function GifMemePicker({
 
   if (!isOpen) return null;
 
-  const isFeather = perfMode === 'feather';
-  const MEME_INITIAL_LIMIT = isFeather ? 24 : 48;
+  const MEME_INITIAL_LIMIT = 48;
   const visibleItems =
     activeTab === 'klipy'
       ? klipyItems
@@ -197,9 +194,7 @@ export function GifMemePicker({
       role="dialog"
       aria-label="GIF and Meme picker"
       data-gif-picker
-      className={`absolute bottom-full right-0 z-40 mb-3 flex w-[22rem] max-w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-[26rem] ${
-        isFeather ? '' : 'animate-overlay-enter'
-      }`}
+      className="animate-overlay-enter absolute bottom-full right-0 z-40 mb-3 flex w-[22rem] max-w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-[26rem]"
     >
       {/* Provider Tabs (KLIPY -> Memes -> GIPHY) */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
@@ -329,9 +324,7 @@ export function GifMemePicker({
                         onError={() =>
                           setBrokenIds((prev) => ({ ...prev, [itemKey]: true }))
                         }
-                        className={`h-full w-full object-cover ${
-                          isFeather ? '' : 'transition-transform duration-200 group-hover:scale-[1.03]'
-                        }`}
+                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                       />
                     )}
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-slate-950/80 px-2 py-1.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus:opacity-100">

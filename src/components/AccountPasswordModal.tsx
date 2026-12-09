@@ -4,13 +4,11 @@ import { copyTextToClipboard, formatAccountCode } from '../lib/friendCode';
 import type {
   AuthenticatedAccount,
   AutoMessageConfig,
-  PerformanceMode,
   UserProfile,
 } from '../types/chat';
 
 interface AccountPasswordModalProps {
   isOpen: boolean;
-  perfMode: PerformanceMode;
   onClose: () => void;
   profile: UserProfile;
   autoMessageConfig: AutoMessageConfig;
@@ -22,7 +20,6 @@ interface AccountPasswordModalProps {
 
 export function AccountPasswordModal({
   isOpen,
-  perfMode,
   onClose,
   profile,
   autoMessageConfig,
@@ -187,13 +184,9 @@ export function AccountPasswordModal({
     }
   };
 
-  const isFeather = perfMode === 'feather';
-
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${
-        isFeather ? 'bg-slate-950/75' : 'bg-slate-950/60 backdrop-blur-xs'
-      }`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -202,9 +195,7 @@ export function AccountPasswordModal({
         role="dialog"
         aria-modal="true"
         aria-label="Account Password and Login Code"
-        className={`w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:p-6 ${
-          isFeather ? '' : 'animate-overlay-enter'
-        }`}
+        className="animate-overlay-enter w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:p-6"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">

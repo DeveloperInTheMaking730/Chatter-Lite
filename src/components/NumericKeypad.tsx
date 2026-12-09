@@ -1,11 +1,9 @@
 import { Delete } from 'lucide-react';
 import { normalizeFriendCode } from '../lib/friendCode';
-import type { PerformanceMode } from '../types/chat';
 
 interface NumericKeypadProps {
   value: string;
   onChange: (nextValue: string) => void;
-  perfMode?: PerformanceMode;
   label?: string;
   onDone?: () => void;
   doneLabel?: string;
@@ -16,13 +14,11 @@ const KEYPAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
 export function NumericKeypad({
   value,
   onChange,
-  perfMode = 'standard',
   label = '6-Digit Keypad',
   onDone,
   doneLabel = 'Done',
 }: NumericKeypadProps) {
   const cleanValue = normalizeFriendCode(value);
-  const isFeather = perfMode === 'feather';
 
   const handleDigit = (digit: string) => {
     if (cleanValue.length >= 6) return;
@@ -39,9 +35,8 @@ export function NumericKeypad({
     onChange('');
   };
 
-  const keyClass = `flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white font-mono text-lg font-semibold text-slate-900 select-none hover:bg-slate-100 active:bg-slate-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 dark:active:bg-slate-700 tabular-nums ${
-    isFeather ? '' : 'transition-colors'
-  }`;
+  const keyClass =
+    'flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white font-mono text-lg font-semibold text-slate-900 select-none transition-colors hover:bg-slate-100 active:bg-slate-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 dark:active:bg-slate-700 tabular-nums';
 
   return (
     <div
@@ -98,9 +93,7 @@ export function NumericKeypad({
           type="button"
           onClick={handleClear}
           disabled={cleanValue.length === 0}
-          className={`flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 ${
-            isFeather ? '' : 'transition-colors'
-          }`}
+          className="flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
         >
           Clear
         </button>
@@ -120,9 +113,7 @@ export function NumericKeypad({
           disabled={cleanValue.length === 0}
           aria-label="Backspace digit"
           title="Delete last digit"
-          className={`flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 ${
-            isFeather ? '' : 'transition-colors'
-          }`}
+          className="flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
         >
           <Delete className="h-4 w-4" />
         </button>

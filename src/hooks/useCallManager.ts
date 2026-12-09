@@ -5,7 +5,6 @@ import type {
   CallReaction,
   CallSession,
   CallType,
-  PerformanceMode,
   ServerOutboundEvent,
   UserProfile,
 } from '../types/chat';
@@ -19,14 +18,12 @@ const RTC_CONFIGURATION: RTCConfiguration = {
 
 const OUTGOING_RING_TIMEOUT_MS = 45000;
 
-function buildVideoConstraints(
-  perfMode: PerformanceMode,
-  deviceId?: string
-): MediaTrackConstraints {
-  const base: MediaTrackConstraints =
-    perfMode === 'feather'
-      ? { width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 15, max: 20 } }
-      : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } };
+function buildVideoConstraints(deviceId?: string): MediaTrackConstraints {
+  const base: MediaTrackConstraints = {
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+    frameRate: { ideal: 24, max: 30 },
+  };
   if (deviceId) {
     base.deviceId = { exact: deviceId };
   }
@@ -36,13 +33,11 @@ function buildVideoConstraints(
 interface UseCallManagerOptions {
   profile: UserProfile | null;
   transportRef: MutableRefObject<ChatTransport | null>;
-  perfMode: PerformanceMode;
 }
 
 export function useCallManager({
   profile,
   transportRef,
-  perfMode,
 }: UseCallManagerOptions) {
   const [callSession, setCallSession] = useState<CallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -57,7 +52,6 @@ export function useCallManager({
   const [callReactions, setCallReactions] = useState<CallReaction[]>([]);
 
   const profileRef = useRef<UserProfile | null>(profile);
-  const perfModeRef = useRef<PerformanceMode>(perfMode);
   const callSessionRef = useRef<CallSession | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -73,10 +67,6 @@ export function useCallManager({
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
-
-  useEffect(() => {
-    perfModeRef.current = perfMode;
-  }, [perfMode]);
 
   const clearRingTimer = useCallback(() => {
     if (ringTimerRef.current !== null) {
@@ -207,8 +197,8 @@ export function useCallManager({
     const id = createMessageId();
     const lane = reactionLaneRef.current % 5;
     reactionLaneRef.current += 1;
-    const maxReactions = perfModeRef.current === 'feather' ? 4 : 10;
-    const lifetimeMs = perfModeRef.current === 'feather' ? 1400 : 2200;
+    const maxReactions = 10;
+    const lifetimeMs = 2200;
 
     setCallReactions((prev) => {
       const next = [...prev, { id, emoji, senderName, isSelf, lane }];
@@ -370,7 +360,7 @@ export function useCallManager({
         }
       }
 
-      const videoConstraints = buildVideoConstraints(perfModeRef.current);
+      const videoConstraints = buildVideoConstraints();
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -669,7 +659,7 @@ export function useCallManager({
       try {
         nextVideoStream = await navigator.mediaDevices.getUserMedia({
           audio: false,
-          video: buildVideoConstraints(perfModeRef.current, deviceId),
+          video: buildVideoConstraints(deviceId),
         });
       } catch {
         try {

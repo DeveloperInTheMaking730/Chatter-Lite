@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { BUILTIN_EMOJI_CATALOG, EMOJI_GROUP_LABELS } from '../lib/emojiData';
-import type { EmojiCategoryId, EmojiItem, PerformanceMode } from '../types/chat';
+import type { EmojiCategoryId, EmojiItem } from '../types/chat';
 
 const RECENT_EMOJIS_STORAGE_KEY = 'chatterlite_recent_emojis_v1';
 const MAX_RECENT_EMOJIS = 24;
@@ -97,7 +97,6 @@ interface CachedPage {
 
 interface EmojiPickerProps {
   isOpen: boolean;
-  perfMode: PerformanceMode;
   variant?: 'composer' | 'modal' | 'call';
   title?: string;
   onClose: () => void;
@@ -106,15 +105,13 @@ interface EmojiPickerProps {
 
 export function EmojiPicker({
   isOpen,
-  perfMode,
   variant = 'composer',
   title = 'Emoji Library',
   onClose,
   onSelectEmoji,
 }: EmojiPickerProps) {
-  const isFeather = perfMode === 'feather';
   const isDarkSurface = variant === 'call';
-  const pageSize = isFeather ? 64 : 120;
+  const pageSize = 120;
 
   const [activeCategory, setActiveCategory] = useState<EmojiCategoryId>('smileys-emotion');
   const [searchQuery, setSearchQuery] = useState('');
@@ -314,7 +311,7 @@ export function EmojiPicker({
       : 'absolute bottom-full right-0 z-40 mb-3 w-[21.5rem] max-w-full sm:w-[25rem]';
 
   const surfaceClass = isDarkSurface
-    ? `border-white/15 text-white ${isFeather ? 'bg-slate-900' : 'bg-slate-900/95 backdrop-blur-xl'}`
+    ? 'border-white/15 bg-slate-900/95 text-white backdrop-blur-xl'
     : 'border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
 
   const headerSurfaceClass = isDarkSurface
@@ -328,9 +325,7 @@ export function EmojiPicker({
       role="dialog"
       aria-label={title}
       data-emoji-picker
-      className={`${containerPositionClass} flex flex-col overflow-hidden rounded-2xl border shadow-2xl ${surfaceClass} ${
-        isFeather ? '' : 'animate-overlay-enter'
-      }`}
+      className={`${containerPositionClass} animate-overlay-enter flex flex-col overflow-hidden rounded-2xl border shadow-2xl ${surfaceClass}`}
     >
       {/* Header */}
       <div className={`flex items-center justify-between gap-2 border-b px-3 py-2 ${headerSurfaceClass}`}>
@@ -489,9 +484,7 @@ export function EmojiPicker({
                   onFocus={() => setHoveredEmoji(emoji)}
                   title={emoji.name}
                   aria-label={emoji.name}
-                  className={`flex h-10 w-full items-center justify-center rounded-lg text-xl leading-none sm:h-9 ${
-                    isFeather ? '' : 'transition-transform hover:scale-110'
-                  } ${
+                  className={`flex h-10 w-full items-center justify-center rounded-lg text-xl leading-none transition-transform hover:scale-110 sm:h-9 ${
                     isDarkSurface
                       ? 'hover:bg-white/15 focus:bg-white/15'
                       : 'hover:bg-slate-100 focus:bg-slate-100 dark:hover:bg-slate-800 dark:focus:bg-slate-800'

@@ -13,15 +13,17 @@ import {
   Shrink,
   SlidersHorizontal,
   SmilePlus,
+  UserRound,
   Video,
   VideoOff,
 } from 'lucide-react';
-import type { CallReaction, CallSession, PerformanceMode } from '../types/chat';
+import type { CallReaction, CallSession } from '../types/chat';
 import { EmojiPicker } from './EmojiPicker';
 import { UserAvatar } from './UserAvatar';
 
 const CALL_REACTIONS = ['👍', '❤️', '😂', '👏', '🎉', '🔥', '😮', '🙌'];
 const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
+const SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY = 'chatterlite_call_pfp_cam_off_v1';
 
 interface PiPVideoElement extends HTMLVideoElement {
   autoPictureInPicture?: boolean;
@@ -35,10 +37,19 @@ function readInitialAutoMinimize(): boolean {
   }
 }
 
+function readInitialShowPfpWhenCamOff(): boolean {
+  try {
+    return localStorage.getItem(SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
 interface CallOverlayProps {
   session: CallSession;
+  selfName: string;
+  selfAvatar?: string;
   peerAvatar?: string;
-  perfMode: PerformanceMode;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
   isMuted: boolean;
@@ -50,6 +61,10 @@ interface CallOverlayProps {
   callReactions: CallReaction[];
   isFullscreen: boolean;
   expandSignal: number;
+  showPfpWhenVideoOff?: boolean;
+  autoMinimizeOnSwitch?: boolean;
+  onToggleShowPfpWhenVideoOff?: () => void;
+  onToggleAutoMinimizeOnSwitch?: () => void;
   onToggleFullscreen: () => void;
   onAccept: () => void;
   onDecline: () => void;
@@ -69,8 +84,9 @@ function formatDuration(totalSeconds: number): string {
 
 export function CallOverlay({
   session,
+  selfName,
+  selfAvatar,
   peerAvatar,
-  perfMode,
   localStream,
   remoteStream,
   isMuted,
@@ -82,6 +98,10 @@ export function CallOverlay({
   callReactions,
   isFullscreen,
   expandSignal,
+  showPfpWhenVideoOff: controlledShowPfp,
+  autoMinimizeOnSwitch: controlledAutoMinimize,
+  onToggleShowPfpWhenVideoOff: controlledToggleShowPfp,
+  onToggleAutoMinimizeOnSwitch: controlledToggleAutoMinimize,
   onToggleFullscreen,
   onAccept,
   onDecline,
@@ -95,9 +115,14 @@ export function CallOverlay({
   const [isMinimized, setIsMinimized] = useState(false);
   const [isVideoSwapped, setIsVideoSwapped] = useState(false);
   const [isImmersiveVideoFullscreen, setIsImmersiveVideoFullscreen] = useState(false);
-  const [autoMinimizeOnSwitch, setAutoMinimizeOnSwitch] = useState<boolean>(
+  const [internalAutoMinimize, setInternalAutoMinimize] = useState<boolean>(
     readInitialAutoMinimize
   );
+  const [internalShowPfp, setInternalShowPfp] = useState<boolean>(
+    readInitialShowPfpWhenCamOff
+  );
+  const autoMinimizeOnSwitch = controlledAutoMinimize ?? internalAutoMinimize;
+  const showPfpWhenVideoOff = controlledShowPfp ?? internalShowPfp;
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [isDeviceMenuOpen, setIsDeviceMenuOpen] = useState(false);
   const [isReactionTrayOpen, setIsReactionTrayOpen] = useState(false);
@@ -109,7 +134,6 @@ export function CallOverlay({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const blurMinimizeTimerRef = useRef<number | null>(null);
 
-  const isFeather = perfMode === 'feather';
   const isVideoCall = session.callType === 'video';
   const isVideoFullscreen = isVideoCall && !isMinimized && (isImmersiveVideoFullscreen || isFullscreen);
 
@@ -246,7 +270,14 @@ export function CallOverlay({
   }, [localStream, isMinimized, isVideoSwapped, session.callType, session.status]);
 
   const handleToggleAutoMinimize = useCallback(() => {
-    setAutoMinimizeOnSwitch((prev) => {
+    if (controlledToggleAutoMinimize) {
+      if (autoMinimizeOnSwitch && document.pictureInPictureElement) {
+        document.exitPictureInPicture().catch(() => {});
+      }
+      controlledToggleAutoMinimize();
+      return;
+    }
+    setInternalAutoMinimize((prev) => {
       const next = !prev;
       try {
         localStorage.setItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY, String(next));
@@ -258,7 +289,23 @@ export function CallOverlay({
       }
       return next;
     });
-  }, []);
+  }, [autoMinimizeOnSwitch, controlledToggleAutoMinimize]);
+
+  const handleToggleShowPfpWhenVideoOff = useCallback(() => {
+    if (controlledToggleShowPfp) {
+      controlledToggleShowPfp();
+      return;
+    }
+    setInternalShowPfp((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, [controlledToggleShowPfp]);
 
   const handleToggleVideoFullscreen = useCallback(async () => {
     const currentlyFullscreen =
@@ -419,17 +466,11 @@ export function CallOverlay({
         role="region"
         aria-live="assertive"
         aria-label="Incoming call"
-        className={`shrink-0 border-b border-emerald-200 bg-emerald-50 px-4 py-3 dark:border-emerald-900/70 dark:bg-emerald-950/50 sm:px-6 ${
-          isFeather ? '' : 'animate-overlay-enter'
-        }`}
+        className="animate-overlay-enter shrink-0 border-b border-emerald-200 bg-emerald-50 px-4 py-3 dark:border-emerald-900/70 dark:bg-emerald-950/50 sm:px-6"
       >
         <div className="mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white ${
-                isFeather ? '' : 'animate-pulse'
-              }`}
-            >
+            <div className="animate-pulse flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
               {isVideo ? <Video className="h-4 w-4" /> : <Phone className="h-4 w-4" />}
             </div>
             <div className="min-w-0 text-sm">
@@ -494,13 +535,11 @@ export function CallOverlay({
         className={
           isMinimized
             ? 'fixed bottom-5 right-5 z-50 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-80'
-            : `fixed inset-0 z-50 flex flex-col overflow-hidden bg-slate-950 text-white ${
-                isFeather ? '' : 'animate-overlay-enter'
-              }`
+            : 'animate-overlay-enter fixed inset-0 z-50 flex flex-col overflow-hidden bg-slate-950 text-white'
         }
       >
-        {/* Ambient radial glow only in Smooth/Standard non-fullscreen mode */}
-        {!isMinimized && !isFeather && !isVideoFullscreen && (
+        {/* Ambient radial glow in non-fullscreen mode */}
+        {!isMinimized && !isVideoFullscreen && (
           <div
             className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_30%,rgba(37,99,235,0.2),transparent_60%)]"
             aria-hidden="true"
@@ -517,11 +556,7 @@ export function CallOverlay({
             }
           >
             <div className="flex min-w-0 items-center gap-3.5">
-              <div
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/15 text-xs font-semibold tracking-wide text-white ${
-                  isFeather ? 'bg-slate-900' : 'bg-white/10 backdrop-blur-md'
-                }`}
-              >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-white/10 text-xs font-semibold tracking-wide text-white backdrop-blur-md">
                 {initials}
               </div>
               <div className="min-w-0">
@@ -536,8 +571,6 @@ export function CallOverlay({
                     className={`h-2 w-2 rounded-full ${
                       session.status === 'connected'
                         ? 'bg-emerald-400'
-                        : isFeather
-                        ? 'bg-amber-400'
                         : 'animate-pulse bg-amber-400'
                     }`}
                     aria-hidden="true"
@@ -551,29 +584,51 @@ export function CallOverlay({
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {isVideoCall && (
-                <button
-                  type="button"
-                  onClick={handleToggleAutoMinimize}
-                  aria-pressed={autoMinimizeOnSwitch}
-                  aria-label={
-                    autoMinimizeOnSwitch
-                      ? 'Disable auto-minimize when switching apps'
-                      : 'Minimize video automatically when switching apps'
-                  }
-                  title="Minimize video to a small corner window when switching to another application"
-                  className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors sm:min-h-[36px] sm:min-w-0 sm:px-3 whitespace-nowrap ${
-                    autoMinimizeOnSwitch
-                      ? 'border-blue-400/70 bg-blue-500/25 text-white hover:bg-blue-500/35'
-                      : isFeather
-                      ? 'border-white/15 bg-slate-900 text-slate-200 hover:bg-slate-800'
-                      : 'border-white/15 bg-white/10 text-slate-200 backdrop-blur-md hover:bg-white/20'
-                  }`}
-                >
-                  <PictureInPicture2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
-                  <span className="hidden md:inline">
-                    Mini on Switch{autoMinimizeOnSwitch ? ' · On' : ''}
-                  </span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleToggleShowPfpWhenVideoOff}
+                    aria-pressed={showPfpWhenVideoOff}
+                    aria-label={
+                      showPfpWhenVideoOff
+                        ? 'Hide profile picture when camera is off'
+                        : 'Show profile picture when camera is off'
+                    }
+                    title="Show your profile picture when your video is off"
+                    className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors sm:min-h-[36px] sm:min-w-0 sm:px-3 whitespace-nowrap ${
+                      showPfpWhenVideoOff
+                        ? 'border-blue-400/70 bg-blue-500/25 text-white hover:bg-blue-500/35'
+                        : 'border-white/15 bg-white/10 text-slate-200 backdrop-blur-md hover:bg-white/20'
+                    }`}
+                  >
+                    <UserRound className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                    <span className="hidden md:inline">
+                      PFP Off Cam · {showPfpWhenVideoOff ? 'On' : 'Off'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleAutoMinimize}
+                    aria-pressed={autoMinimizeOnSwitch}
+                    aria-label={
+                      autoMinimizeOnSwitch
+                        ? 'Disable auto-minimize when switching apps'
+                        : 'Minimize video automatically when switching apps'
+                    }
+                    title="Minimize video to a small corner window when switching to another application"
+                    className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors sm:min-h-[36px] sm:min-w-0 sm:px-3 whitespace-nowrap ${
+                      autoMinimizeOnSwitch
+                        ? 'border-blue-400/70 bg-blue-500/25 text-white hover:bg-blue-500/35'
+                        : 'border-white/15 bg-white/10 text-slate-200 backdrop-blur-md hover:bg-white/20'
+                    }`}
+                  >
+                    <PictureInPicture2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                    <span className="hidden md:inline">
+                      Mini on Switch{autoMinimizeOnSwitch ? ' · On' : ''}
+                    </span>
+                  </button>
+                </>
               )}
 
               <button
@@ -589,11 +644,7 @@ export function CallOverlay({
                     ? 'Exit fullscreen (F11)'
                     : 'Enter fullscreen (F11)'
                 }
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/15 px-2.5 py-2 text-xs font-medium text-white transition-colors sm:min-h-[36px] sm:min-w-0 sm:px-3 whitespace-nowrap ${
-                  isFeather
-                    ? 'bg-slate-900 hover:bg-slate-800'
-                    : 'bg-white/10 backdrop-blur-md hover:bg-white/20'
-                }`}
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-2 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-white/20 sm:min-h-[36px] sm:min-w-0 sm:px-3 whitespace-nowrap"
               >
                 {(isVideoCall ? isVideoFullscreen : isFullscreen) ? (
                   <Shrink className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
@@ -620,11 +671,7 @@ export function CallOverlay({
                   setIsMinimized(true);
                 }}
                 aria-label="Minimize call"
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-xl border border-white/15 px-2.5 py-2 text-xs font-medium text-white transition-colors sm:min-h-[36px] sm:min-w-0 sm:px-3.5 whitespace-nowrap ${
-                  isFeather
-                    ? 'bg-slate-900 hover:bg-slate-800'
-                    : 'bg-white/10 backdrop-blur-md hover:bg-white/20'
-                }`}
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/10 px-2.5 py-2 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-white/20 sm:min-h-[36px] sm:min-w-0 sm:px-3.5 whitespace-nowrap"
                 title="Minimize call to a small window"
               >
                 <Minimize2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
@@ -683,9 +730,9 @@ export function CallOverlay({
                   isVideoSwapped
                     ? isMinimized
                       ? 'group absolute bottom-2 right-2 z-20 aspect-video w-20 cursor-pointer overflow-hidden rounded-lg border border-white/25 bg-slate-950 shadow-xl hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400'
-                      : `group absolute right-4 z-20 aspect-video w-36 cursor-pointer overflow-hidden rounded-2xl border border-white/25 bg-slate-950 shadow-2xl hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400 sm:right-5 sm:w-52 ${
+                      : `group absolute right-4 z-20 aspect-video w-36 cursor-pointer overflow-hidden rounded-2xl border border-white/25 bg-slate-950 shadow-2xl transition-transform hover:scale-[1.02] hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400 sm:right-5 sm:w-52 ${
                           isVideoFullscreen ? 'bottom-24 sm:bottom-24' : 'bottom-4 sm:bottom-5'
-                        } ${isFeather ? '' : 'transition-transform hover:scale-[1.02]'}`
+                        }`
                     : 'group absolute inset-0 z-0 cursor-pointer overflow-hidden bg-slate-950 focus-visible:outline-2 focus-visible:outline-blue-400'
                 }
               >
@@ -702,9 +749,7 @@ export function CallOverlay({
                     <div className="relative flex items-center justify-center">
                       {!isVideoSwapped && !isMinimized && session.status !== 'connected' && (
                         <span
-                          className={`absolute -inset-3 rounded-3xl border border-blue-500/35 ${
-                            isFeather ? '' : 'animate-ping'
-                          }`}
+                          className="animate-ping absolute -inset-3 rounded-3xl border border-blue-500/35"
                           aria-hidden="true"
                         />
                       )}
@@ -785,9 +830,9 @@ export function CallOverlay({
                     ? 'group absolute inset-0 z-0 cursor-pointer overflow-hidden bg-slate-950 focus-visible:outline-2 focus-visible:outline-blue-400'
                     : isMinimized
                     ? 'group absolute bottom-2 right-2 z-20 aspect-video w-20 cursor-pointer overflow-hidden rounded-lg border border-white/25 bg-slate-950 shadow-xl hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400'
-                    : `group absolute right-4 z-20 aspect-video w-36 cursor-pointer overflow-hidden rounded-2xl border border-white/25 bg-slate-950 shadow-2xl hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400 sm:right-5 sm:w-52 ${
+                    : `group absolute right-4 z-20 aspect-video w-36 cursor-pointer overflow-hidden rounded-2xl border border-white/25 bg-slate-950 shadow-2xl transition-transform hover:scale-[1.02] hover:border-blue-400/80 focus-visible:outline-2 focus-visible:outline-blue-400 sm:right-5 sm:w-52 ${
                         isVideoFullscreen ? 'bottom-24 sm:bottom-24' : 'bottom-4 sm:bottom-5'
-                      } ${isFeather ? '' : 'transition-transform hover:scale-[1.02]'}`
+                      }`
                 }
               >
                 <video
@@ -800,12 +845,40 @@ export function CallOverlay({
                   }`}
                 />
                 {(isCameraOff || !hasLocalVideoTrack) && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-slate-900 text-slate-400">
-                    <VideoOff className={isVideoSwapped ? 'h-8 w-8' : 'h-4 w-4'} />
-                    {(!isMinimized || isVideoSwapped) && (
-                      <span className={isVideoSwapped ? 'text-sm font-medium' : 'text-[11px] font-medium'}>
-                        Camera off
-                      </span>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-slate-900 px-2 text-center text-slate-400">
+                    {showPfpWhenVideoOff ? (
+                      <>
+                        <UserAvatar
+                          name={selfName}
+                          avatar={selfAvatar}
+                          size={isVideoSwapped && !isMinimized ? 'xl' : isMinimized ? 'xs' : 'md'}
+                          className="border border-white/20 shadow-lg"
+                        />
+                        {(!isMinimized || isVideoSwapped) && (
+                          <span
+                            className={
+                              isVideoSwapped
+                                ? 'mt-2 text-sm font-medium text-slate-300'
+                                : 'mt-1 text-[10px] font-medium text-slate-300 sm:text-[11px]'
+                            }
+                          >
+                            Camera off
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <VideoOff className={isVideoSwapped ? 'h-8 w-8' : 'h-4 w-4'} />
+                        {(!isMinimized || isVideoSwapped) && (
+                          <span
+                            className={
+                              isVideoSwapped ? 'text-sm font-medium' : 'text-[11px] font-medium'
+                            }
+                          >
+                            Camera off
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -829,9 +902,7 @@ export function CallOverlay({
               <div className="relative flex items-center justify-center">
                 {session.status === 'outgoing' && (
                   <span
-                    className={`absolute -inset-5 rounded-full border border-emerald-400/35 ${
-                      isFeather ? '' : 'animate-ping'
-                    }`}
+                    className="animate-ping absolute -inset-5 rounded-full border border-emerald-400/35"
                     aria-hidden="true"
                   />
                 )}
@@ -849,11 +920,7 @@ export function CallOverlay({
                     className="!h-32 !w-32 !rounded-full border border-white/15 shadow-2xl"
                   />
                 ) : (
-                  <div
-                    className={`relative flex h-32 w-32 items-center justify-center rounded-full border border-white/15 text-3xl font-bold tracking-tight text-white shadow-2xl ${
-                      isFeather ? 'bg-slate-900' : 'bg-white/10 backdrop-blur-md'
-                    }`}
-                  >
+                  <div className="relative flex h-32 w-32 items-center justify-center rounded-full border border-white/15 bg-white/10 text-3xl font-bold tracking-tight text-white shadow-2xl backdrop-blur-md">
                     {initials}
                   </div>
                 )}
@@ -875,40 +942,24 @@ export function CallOverlay({
           {!isMinimized && callReactions.length > 0 && (
             <div
               aria-live="polite"
-              className="pointer-events-none absolute inset-0 overflow-hidden"
+              className="pointer-events-none absolute inset-0 z-25 overflow-hidden"
             >
-              {isFeather ? (
+              {callReactions.map((reaction) => (
                 <div
-                  className={`absolute left-4 flex flex-wrap gap-2 ${
-                    isVideoFullscreen ? 'bottom-24' : 'bottom-4'
+                  key={reaction.id}
+                  style={{ left: `${18 + reaction.lane * 15}%` }}
+                  className={`animate-call-reaction-rise absolute will-change-transform ${
+                    isVideoCall ? 'bottom-24' : 'bottom-10'
                   }`}
                 >
-                  {callReactions.map((reaction) => (
-                    <div
-                      key={reaction.id}
-                      className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-900 px-3 py-1.5 text-sm text-white"
-                    >
-                      <span className="text-lg leading-none">{reaction.emoji}</span>
-                      <span className="text-xs font-medium text-slate-200">
-                        {reaction.senderName}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                callReactions.map((reaction) => (
-                  <div
-                    key={reaction.id}
-                    style={{ left: `${18 + reaction.lane * 15}%` }}
-                    className="animate-call-reaction absolute bottom-8 flex flex-col items-center gap-1"
-                  >
-                    <span className="text-4xl drop-shadow-lg">{reaction.emoji}</span>
-                    <span className="rounded-lg bg-slate-950/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
+                  <div className="animate-call-reaction-fade flex flex-col items-center gap-1 will-change-[transform,opacity]">
+                    <span className="text-4xl leading-none select-none">{reaction.emoji}</span>
+                    <span className="rounded-lg bg-slate-950/85 px-2 py-0.5 text-[11px] font-medium text-white shadow-md">
                       {reaction.senderName}
                     </span>
                   </div>
-                ))
-              )}
+                </div>
+              ))}
             </div>
           )}
         </main>
@@ -965,11 +1016,7 @@ export function CallOverlay({
                 : 'relative z-20 flex shrink-0 justify-center px-3 pb-5 pt-3 sm:px-4 sm:pb-6'
             }
           >
-            <div
-              className={`pointer-events-auto relative flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/15 px-3 py-2.5 shadow-2xl sm:gap-3 sm:px-4 sm:py-3 ${
-                isFeather ? 'bg-slate-900' : 'bg-slate-900/80 backdrop-blur-xl'
-              }`}
-            >
+            <div className="pointer-events-auto relative flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/15 bg-slate-900/80 px-3 py-2.5 shadow-2xl backdrop-blur-xl sm:gap-3 sm:px-4 sm:py-3">
               {/* Mic Mute / Unmute */}
               <button
                 type="button"
@@ -1027,9 +1074,7 @@ export function CallOverlay({
                   <div
                     role="dialog"
                     aria-label="Audio and video input devices"
-                    className={`fixed bottom-24 left-1/2 z-30 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-white/15 p-3.5 text-left shadow-2xl sm:absolute sm:bottom-14 sm:left-1/2 ${
-                      isFeather ? 'bg-slate-900' : 'bg-slate-900/95 backdrop-blur-xl'
-                    }`}
+                    className="fixed bottom-24 left-1/2 z-30 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-white/15 bg-slate-900/95 p-3.5 text-left shadow-2xl backdrop-blur-xl sm:absolute sm:bottom-14 sm:left-1/2"
                   >
                     <div className="space-y-3">
                       <div>
@@ -1109,6 +1154,28 @@ export function CallOverlay({
                               })}
                             </div>
                           )}
+
+                          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                            <span className="text-xs text-slate-200">
+                              Show PFP when camera off
+                            </span>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={showPfpWhenVideoOff}
+                              aria-label="Show profile picture when camera is off"
+                              onClick={handleToggleShowPfpWhenVideoOff}
+                              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                                showPfpWhenVideoOff ? 'bg-blue-600' : 'bg-slate-700'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                  showPfpWhenVideoOff ? 'translate-x-5' : 'translate-x-0.5'
+                                }`}
+                              />
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1146,9 +1213,7 @@ export function CallOverlay({
                   <div
                     role="menu"
                     aria-label="Choose a call reaction"
-                    className={`fixed bottom-24 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 p-2 shadow-2xl sm:absolute sm:bottom-14 sm:left-1/2 sm:flex-nowrap ${
-                      isFeather ? 'bg-slate-900' : 'bg-slate-900/95 backdrop-blur-xl'
-                    }`}
+                    className="fixed bottom-24 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-900/95 p-2 shadow-2xl backdrop-blur-xl sm:absolute sm:bottom-14 sm:left-1/2 sm:flex-nowrap"
                   >
                     {CALL_REACTIONS.map((emoji) => (
                       <button
@@ -1156,11 +1221,7 @@ export function CallOverlay({
                         type="button"
                         role="menuitem"
                         onClick={() => onSendReaction(emoji)}
-                        className={`flex h-10 w-10 items-center justify-center rounded-xl text-lg sm:h-9 sm:w-9 ${
-                          isFeather
-                            ? 'hover:bg-white/15'
-                            : 'transition-transform hover:scale-115 hover:bg-white/15'
-                        }`}
+                        className="flex h-10 w-10 items-center justify-center rounded-xl text-lg transition-transform hover:scale-115 hover:bg-white/15 sm:h-9 sm:w-9"
                       >
                         {emoji}
                       </button>
@@ -1183,7 +1244,6 @@ export function CallOverlay({
 
                 <EmojiPicker
                   isOpen={isFullCallEmojiOpen}
-                  perfMode={perfMode}
                   variant="call"
                   title="Send Call Reaction"
                   onClose={() => setIsFullCallEmojiOpen(false)}

@@ -2,7 +2,7 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export type ThreadConnectionStatus = 'pending_outgoing' | 'accepted' | 'declined' | 'offline';
 
-export type MessageKind = 'text' | 'voice' | 'image' | 'video' | 'file' | 'contact';
+export type MessageKind = 'text' | 'voice' | 'image' | 'video' | 'file' | 'contact' | 'poll';
 
 export type MediaProvider = 'klipy' | 'imgflip' | 'giphy';
 
@@ -48,8 +48,6 @@ export interface EmojiItem {
 export type ReactionAction = 'add' | 'remove';
 
 export type PresenceStatus = 'online' | 'away' | 'offline';
-
-export type PerformanceMode = 'standard' | 'feather';
 
 export type CallType = 'voice' | 'video';
 
@@ -105,6 +103,34 @@ export interface IncomingConnectionRequest {
   timestamp: number;
 }
 
+export interface PollOption {
+  id: string;
+  text: string;
+  votes: string[];
+}
+
+export interface PollData {
+  question: string;
+  allowMultiple: boolean;
+  closed?: boolean;
+  closedAt?: number;
+  closedByCode?: string;
+  options: PollOption[];
+}
+
+export type GroupHistoryShareMode =
+  | 'none'
+  | 'hours_24'
+  | 'days_7'
+  | 'days_30'
+  | 'custom_date'
+  | 'all';
+
+export interface GroupHistoryPolicy {
+  mode: GroupHistoryShareMode;
+  since?: number;
+}
+
 export interface ChatMessage {
   id: string;
   chatCode: string;
@@ -121,6 +147,7 @@ export interface ChatMessage {
   fileMime?: string;
   sharedCode?: string;
   sharedName?: string;
+  poll?: PollData;
   reactions?: Record<string, string[]>;
   timestamp: number;
   status?: 'sending' | 'sent' | 'offline' | 'read';
@@ -131,6 +158,43 @@ export interface ChatMessage {
   pinnedByCode?: string;
   pinnedByName?: string;
   pinnedAt?: number;
+}
+
+export interface GroupMember {
+  code: string;
+  name: string;
+  avatar?: string;
+  role?: 'admin' | 'member';
+  joinedAt: number;
+  historyVisibleSince?: number;
+}
+
+export interface GroupRoomRecord {
+  id: string;
+  name: string;
+  createdByCode: string;
+  createdAt: number;
+  lastActivity: number;
+  historyPolicy?: GroupHistoryPolicy;
+  members: GroupMember[];
+  messages: ChatMessage[];
+}
+
+export interface GroupInviteRecord {
+  token: string;
+  groupId: string;
+  createdAt: number;
+  expiresAt: number;
+  historyPolicy?: GroupHistoryPolicy;
+}
+
+export interface GroupInvitePreview {
+  token: string;
+  groupId: string;
+  groupName: string;
+  memberCount: number;
+  expiresAt: number;
+  historyPolicy?: GroupHistoryPolicy;
 }
 
 export interface ChatThread {
@@ -144,6 +208,10 @@ export interface ChatThread {
   unreadCount: number;
   lastActivity: number;
   messages: ChatMessage[];
+  isGroup?: boolean;
+  createdByCode?: string;
+  historyPolicy?: GroupHistoryPolicy;
+  members?: GroupMember[];
 }
 
 export interface ScheduledMessageRecord {
@@ -322,6 +390,59 @@ export type ServerOutboundEvent =
       type: 'scheduled_error';
       id?: string;
       message: string;
+    }
+  | {
+      type: 'groups_sync';
+      groups: GroupRoomRecord[];
+    }
+  | {
+      type: 'group_joined';
+      group: GroupRoomRecord;
+    }
+  | {
+      type: 'group_members_updated';
+      groupId: string;
+      members: GroupMember[];
+    }
+  | {
+      type: 'group_message';
+      groupId: string;
+      message: ChatMessage;
+    }
+  | {
+      type: 'group_typing';
+      groupId: string;
+      fromCode: string;
+      fromName: string;
+      isTyping: boolean;
+    }
+  | {
+      type: 'group_reaction';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      emoji: string;
+      action: ReactionAction;
+    }
+  | {
+      type: 'group_pin_message';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      fromName?: string;
+      pinned: boolean;
+      pinnedAt: number;
+    }
+  | {
+      type: 'group_poll_updated';
+      groupId: string;
+      messageId: string;
+      poll: PollData;
+    }
+  | {
+      type: 'group_history_policy_updated';
+      groupId: string;
+      historyPolicy: GroupHistoryPolicy;
     };
 
 export type ClientInboundEvent =
@@ -456,4 +577,47 @@ export type ClientInboundEvent =
   | {
       type: 'send_scheduled_now';
       id: string;
+    }
+  | {
+      type: 'group_message';
+      groupId: string;
+      id: string;
+      fromCode: string;
+      fromName: string;
+      kind?: MessageKind;
+      text: string;
+      audioDataUrl?: string;
+      audioDurationSec?: number;
+      mediaUrl?: string;
+      mediaProvider?: MediaProvider;
+      fileName?: string;
+      fileSize?: number;
+      fileMime?: string;
+      sharedCode?: string;
+      sharedName?: string;
+      timestamp: number;
+    }
+  | {
+      type: 'group_typing';
+      groupId: string;
+      fromCode: string;
+      fromName: string;
+      isTyping: boolean;
+    }
+  | {
+      type: 'group_reaction';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      emoji: string;
+      action: ReactionAction;
+    }
+  | {
+      type: 'group_pin_message';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      fromName?: string;
+      pinned: boolean;
+      pinnedAt: number;
     };

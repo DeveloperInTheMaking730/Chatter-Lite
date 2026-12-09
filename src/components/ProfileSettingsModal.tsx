@@ -5,12 +5,11 @@ import {
   PRESET_AVATARS,
   processProfileImageFile,
 } from '../lib/avatars';
-import type { PerformanceMode, UserProfile } from '../types/chat';
+import type { UserProfile } from '../types/chat';
 import { UserAvatar } from './UserAvatar';
 
 interface ProfileSettingsModalProps {
   isOpen: boolean;
-  perfMode: PerformanceMode;
   profile: UserProfile;
   onClose: () => void;
   onSaveProfile: (updates: { name: string; avatar?: string }) => void;
@@ -18,12 +17,10 @@ interface ProfileSettingsModalProps {
 
 export function ProfileSettingsModal({
   isOpen,
-  perfMode,
   profile,
   onClose,
   onSaveProfile,
 }: ProfileSettingsModalProps) {
-  const isFeather = perfMode === 'feather';
   const [nameInput, setNameInput] = useState(profile.name);
   const [selectedAvatar, setSelectedAvatar] = useState<string | undefined>(profile.avatar);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
@@ -93,9 +90,7 @@ export function ProfileSettingsModal({
       }}
     >
       <div
-        className={`w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:p-6 ${
-          isFeather ? '' : 'animate-overlay-enter'
-        }`}
+        className="animate-overlay-enter w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:p-6"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -129,6 +124,7 @@ export function ProfileSettingsModal({
               name={nameInput.trim() || profile.name}
               avatar={selectedAvatar}
               size="lg"
+              className="ring-1 ring-slate-200 dark:ring-slate-700"
             />
             <div className="min-w-0 flex-1 space-y-2">
               <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -189,13 +185,18 @@ export function ProfileSettingsModal({
                     title={preset.label}
                     aria-label={`${preset.label} preset avatar`}
                     aria-pressed={isSelected}
-                    className={`relative flex items-center justify-center rounded-xl p-1 transition-all ${
+                    className={`relative flex aspect-square w-full items-center justify-center rounded-xl p-1 transition-all ${
                       isSelected
                         ? 'ring-2 ring-blue-600 bg-blue-50 dark:bg-blue-950/60 dark:ring-blue-400'
                         : 'hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
-                    <UserAvatar name={preset.label} avatar={value} size="md" />
+                    <UserAvatar
+                      name={preset.label}
+                      avatar={value}
+                      size="md"
+                      className="!h-full !w-full !rounded-lg"
+                    />
                     {isSelected && (
                       <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 text-white shadow">
                         <Check className="h-2.5 w-2.5" />

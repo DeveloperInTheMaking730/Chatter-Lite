@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { CalendarClock, Clock, Send, X } from 'lucide-react';
-import type { PerformanceMode, ScheduledMessageRecord } from '../types/chat';
+import type { ScheduledMessageRecord } from '../types/chat';
 import { UserAvatar } from './UserAvatar';
 
 export function formatScheduledDateTime(timestamp: number): string {
@@ -90,7 +90,6 @@ function parseLocalDateTimeInputs(dateStr: string, timeStr: string): number | nu
 
 interface ScheduleMessageModalProps {
   isOpen: boolean;
-  perfMode: PerformanceMode;
   recipientCode: string;
   recipientName: string;
   recipientAvatar?: string;
@@ -107,7 +106,6 @@ interface ScheduleMessageModalProps {
 
 export function ScheduleMessageModal({
   isOpen,
-  perfMode,
   recipientCode,
   recipientName,
   recipientAvatar,
@@ -116,7 +114,6 @@ export function ScheduleMessageModal({
   onClose,
   onConfirmSchedule,
 }: ScheduleMessageModalProps) {
-  const isFeather = perfMode === 'feather';
   const [messageText, setMessageText] = useState('');
   const [dateValue, setDateValue] = useState('');
   const [timeValue, setTimeValue] = useState('');
@@ -270,9 +267,7 @@ export function ScheduleMessageModal({
       }}
     >
       <div
-        className={`w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:p-6 ${
-          isFeather ? '' : 'animate-overlay-enter'
-        }`}
+        className="animate-overlay-enter w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900 sm:p-6"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
