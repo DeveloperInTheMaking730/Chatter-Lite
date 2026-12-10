@@ -23,6 +23,7 @@ import type {
   PollData,
   PollOption,
   ReactionAction,
+  ReplyPreview,
   ScheduledMessageRecord,
 } from './src/types/chat';
 
@@ -476,6 +477,8 @@ async function startServer() {
           ALTER TABLE group_rooms ADD COLUMN IF NOT EXISTS history_share_since BIGINT;
           ALTER TABLE group_members ADD COLUMN IF NOT EXISTS history_visible_since BIGINT NOT NULL DEFAULT 0;
           ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS poll JSONB;
+          ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS reply_to JSONB;
+          ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS forwarded BOOLEAN NOT NULL DEFAULT FALSE;
           ALTER TABLE group_invites ADD COLUMN IF NOT EXISTS history_share_mode TEXT;
           ALTER TABLE group_invites ADD COLUMN IF NOT EXISTS history_share_since BIGINT;
         `);
@@ -896,6 +899,29 @@ async function startServer() {
     return now;
   }
 
+  function sanitizeReplyPreview(raw: unknown): ReplyPreview | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const r = raw as Record<string, unknown>;
+    const id = typeof r.id === 'string' ? r.id.trim().slice(0, 80) : '';
+    const senderCode = typeof r.senderCode === 'string' ? r.senderCode.trim().slice(0, 40) : '';
+    if (!id || !senderCode) return undefined;
+    const senderName =
+      (typeof r.senderName === 'string' ? r.senderName.trim().slice(0, 40) : '') || senderCode;
+    const rawKind = r.kind;
+    const kind: MessageKind | undefined =
+      rawKind === 'voice' ||
+      rawKind === 'image' ||
+      rawKind === 'video' ||
+      rawKind === 'file' ||
+      rawKind === 'contact' ||
+      rawKind === 'poll' ||
+      rawKind === 'text'
+        ? rawKind
+        : undefined;
+    const text = typeof r.text === 'string' ? r.text.trim().slice(0, 200) : '';
+    return { id, senderCode, senderName, kind, text };
+  }
+
   function sanitizePollData(raw: unknown, allowExistingVotes = false): PollData | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const obj = raw as Record<string, unknown>;
@@ -1013,6 +1039,8 @@ async function startServer() {
       sharedName:
         typeof row.shared_name === 'string' && row.shared_name ? row.shared_name : undefined,
       poll,
+      replyTo: sanitizeReplyPreview(row.reply_to),
+      forwarded: row.forwarded === true ? true : undefined,
       reactions: parsedReactions,
       pinned: Boolean(row.pinned),
       pinnedByCode:
@@ -1214,6 +1242,8 @@ async function startServer() {
         ? raw.sharedName.trim().slice(0, 40) || undefined
         : undefined;
     const poll = kind === 'poll' ? sanitizePollData(raw.poll, false) ?? undefined : undefined;
+    const replyTo = sanitizeReplyPreview(raw.replyTo);
+    const forwarded = raw.forwarded === true ? true : undefined;
     const id =
       typeof raw.id === 'string' && raw.id.trim().length > 0
         ? raw.id.trim().slice(0, 80)
@@ -1261,6 +1291,8 @@ async function startServer() {
       sharedCode,
       sharedName,
       poll,
+      replyTo,
+      forwarded,
       timestamp,
       status: 'sent',
     };
@@ -1279,11 +1311,13 @@ async function startServer() {
       `INSERT INTO group_messages (
         id, group_id, sender_code, sender_name, kind, text,
         media_url, media_provider, file_name, file_size, file_mime,
-        audio_data_url, audio_duration_sec, shared_code, shared_name, poll, timestamp
+        audio_data_url, audio_duration_sec, shared_code, shared_name, poll, timestamp,
+        reply_to, forwarded
       ) VALUES (
         $1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10, $11,
-        $12, $13, $14, $15, $16::jsonb, $17
+        $12, $13, $14, $15, $16::jsonb, $17,
+        $18::jsonb, $19
       ) ON CONFLICT (id) DO NOTHING`,
       [
         message.id,
@@ -1303,6 +1337,8 @@ async function startServer() {
         message.sharedName ?? null,
         message.poll ? JSON.stringify(message.poll) : null,
         message.timestamp,
+        message.replyTo ? JSON.stringify(message.replyTo) : null,
+        message.forwarded === true,
       ]
     );
 
@@ -1541,6 +1577,8 @@ async function startServer() {
         const id = String(event.id || '');
         const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
         const isAutoMessage = Boolean(event.isAutoMessage);
+        const replyTo = sanitizeReplyPreview(event.replyTo);
+        const forwarded = event.forwarded === true ? true : undefined;
 
         if (!CODE_REGEX.test(toCode) || !id) return;
         const isPayloadValid =
@@ -1595,6 +1633,8 @@ async function startServer() {
             fileMime,
             sharedCode,
             sharedName,
+            replyTo,
+            forwarded,
             timestamp,
             isAutoMessage,
           });
