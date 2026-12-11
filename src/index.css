@@ -39,7 +39,7 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    :where(button, [role="button"]):not(:disabled):not([aria-disabled="true"]):active {
+    :where(button, [role="button"]):not(:disabled):not([aria-disabled="true"]):not([data-no-press-scale]):not(svg *):active {
       scale: 0.97;
     }
   }
@@ -63,22 +63,97 @@
 @keyframes msg-enter {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes backdrop-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 
 @keyframes overlay-enter {
   from {
     opacity: 0;
-    transform: scale(0.985);
+    transform: translate3d(0, 6px, 0) scale(0.982);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes popover-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.972);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes banner-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes drawer-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes panel-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes chip-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
   }
   to {
     opacity: 1;
     transform: scale(1);
+  }
+}
+
+@keyframes toast-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -118,8 +193,54 @@
   animation: msg-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.animate-backdrop-enter {
+  animation: backdrop-enter 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 .animate-overlay-enter {
-  animation: overlay-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: overlay-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-popover-enter {
+  animation: popover-enter 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-banner-enter {
+  animation: banner-enter 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-drawer-enter {
+  animation: drawer-enter 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-panel-enter {
+  animation: panel-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-chip-enter {
+  animation: chip-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-toast-enter {
+  animation: toast-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (hover: hover) {
+  .hover-lift {
+    transition:
+      transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .hover-lift:hover:not(:disabled) {
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+.ui-press-subtle:not(:disabled):active {
+  transform: scale(0.988);
 }
 
 .animate-call-reaction-rise {
@@ -128,6 +249,79 @@
 
 .animate-call-reaction-fade {
   animation: call-reaction-fade 2200ms ease-out forwards;
+}
+
+@keyframes poll-bar-shimmer {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateX(120%);
+    opacity: 0;
+  }
+}
+
+@keyframes poll-vote-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes poll-check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-14deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.16) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.animate-poll-bar-shimmer {
+  animation: poll-bar-shimmer 850ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-poll-vote-pop {
+  animation: poll-vote-pop 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-poll-check-pop {
+  animation: poll-check-pop 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.msg-font-default {
+  font-family: var(--font-sans);
+}
+
+.msg-font-serif {
+  font-family: Georgia, "Times New Roman", Cambria, Times, serif;
+}
+
+.msg-font-mono {
+  font-family: var(--font-mono);
+}
+
+.msg-font-rounded {
+  font-family: ui-rounded, "SF Pro Rounded", "Nunito", "Quicksand", "Plus Jakarta Sans", sans-serif;
+}
+
+.msg-font-handwritten {
+  font-family: "Segoe Print", "Bradley Hand", "Comic Sans MS", "Chalkboard SE", cursive;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -2,12 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { JoinGroupInviteModal } from './components/JoinGroupInviteModal';
 import { QuinnAssistant } from './components/QuinnAssistant';
-import { QuinnLoader } from './components/QuinnLoader';
+import { QuinnFloatingButton } from './components/QuinnFloatingButton';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { useCallManager } from './hooks/useCallManager';
 import { sanitizeAvatarValue } from './lib/avatars';
 import { createMessageId, getDefaultWebSocketUrl, isValidFriendCode } from './lib/friendCode';
 import { isValidGroupInviteToken } from './lib/groupInvite';
+import {
+  loadQuinnAutomationSettings,
+  saveQuinnAutomationSettings,
+  sanitizeQuinnAutomationSettings,
+} from './lib/quinnControls';
 import { WebSocketTransport, type ChatTransport } from './lib/transport';
 import type {
   AuthenticatedAccount,
@@ -21,7 +26,10 @@ import type {
   GroupRoomRecord,
   IncomingConnectionRequest,
   MediaItem,
+  MessageFontStyle,
   PollData,
+  QuinnAutomationSettings,
+  QuotedMessageRef,
   ScheduledMessageRecord,
   ServerOutboundEvent,
   UploadedAttachment,
@@ -333,6 +341,10 @@ export default function App() {
   );
   const [callExpandSignal, setCallExpandSignal] = useState(0);
   const [isQuinnOpen, setIsQuinnOpen] = useState(false);
+  const [quinnInitialTab, setQuinnInitialTab] = useState<'chat' | 'controls'>('chat');
+  const [quinnSettings, setQuinnSettings] = useState<QuinnAutomationSettings>(
+    loadQuinnAutomationSettings
+  );
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [connectionDetail, setConnectionDetail] = useState<string | undefined>();
   const [threads, setThreads] = useState<Record<string, ChatThread>>(
@@ -384,6 +396,7 @@ export default function App() {
   const incomingRequestsRef = useRef<IncomingConnectionRequest[]>(incomingRequests);
   const typingClearTimersRef = useRef<Record<string, number>>({});
   const autoMessageConfigRef = useRef<AutoMessageConfig>(autoMessageConfig);
+  const quinnSettingsRef = useRef<QuinnAutomationSettings>(quinnSettings);
   const autoRepliedPeersRef = useRef<Set<string>>(new Set());
   const sentReadReceiptIdsRef = useRef<Set<string>>(new Set());
 
@@ -530,6 +543,47 @@ export default function App() {
   }, [authToken]);
 
   useEffect(() => {
+    quinnSettingsRef.current = quinnSettings;
+  }, [quinnSettings]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/quinn/settings', { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok || controller.signal.aborted) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          settings?: Partial<QuinnAutomationSettings>;
+        };
+        if (!data.settings || controller.signal.aborted) return;
+        const hydrated = sanitizeQuinnAutomationSettings(data.settings);
+        quinnSettingsRef.current = hydrated;
+        setQuinnSettings(hydrated);
+        saveQuinnAutomationSettings(hydrated);
+        if (hydrated.autoAwayReply !== autoMessageConfigRef.current.enabled) {
+          const nextAuto: AutoMessageConfig = {
+            ...autoMessageConfigRef.current,
+            enabled: hydrated.autoAwayReply,
+          };
+          autoMessageConfigRef.current = nextAuto;
+          setAutoMessageConfig(nextAuto);
+          try {
+            sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(nextAuto));
+          } catch {
+            // Ignore storage errors
+          }
+          transportRef.current?.send({
+            type: 'set_presence',
+            presence: nextAuto.enabled ? 'away' : 'online',
+          });
+        }
+      })
+      .catch(() => {
+        // Keep local Quinn settings if offline
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     const bootProfile = initialBootData.storedProfile;
     const bootToken = initialBootData.storedAuth.authToken;
     if (!bootProfile || !bootToken) return;
@@ -586,6 +640,15 @@ export default function App() {
           };
           autoMessageConfigRef.current = syncedAuto;
           setAutoMessageConfig(syncedAuto);
+          if (quinnSettingsRef.current.autoAwayReply !== syncedAuto.enabled) {
+            const syncedQuinn: QuinnAutomationSettings = {
+              ...quinnSettingsRef.current,
+              autoAwayReply: syncedAuto.enabled,
+            };
+            quinnSettingsRef.current = syncedQuinn;
+            setQuinnSettings(syncedQuinn);
+            saveQuinnAutomationSettings(syncedQuinn);
+          }
           try {
             sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(syncedAuto));
           } catch {
@@ -625,6 +688,60 @@ export default function App() {
     setCompactMode((prev) => !prev);
   }, []);
 
+  const handleUpdateQuinnSetting = useCallback(
+    <K extends keyof QuinnAutomationSettings>(key: K, value: QuinnAutomationSettings[K]) => {
+      setQuinnSettings((prev) => {
+        const next = { ...prev, [key]: value };
+        quinnSettingsRef.current = next;
+        saveQuinnAutomationSettings(next);
+        return next;
+      });
+
+      if (key === 'autoAwayReply' && typeof value === 'boolean') {
+        const prevAuto = autoMessageConfigRef.current;
+        if (prevAuto.enabled !== value) {
+          const nextAuto: AutoMessageConfig = {
+            ...prevAuto,
+            enabled: value,
+          };
+          autoRepliedPeersRef.current.clear();
+          autoMessageConfigRef.current = nextAuto;
+          setAutoMessageConfig(nextAuto);
+          try {
+            sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(nextAuto));
+          } catch {
+            // Ignore storage errors
+          }
+          transportRef.current?.send({
+            type: 'set_presence',
+            presence: value ? 'away' : 'online',
+          });
+          if (authTokenRef.current) {
+            void fetch('/api/auth/account', {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authTokenRef.current}`,
+              },
+              body: JSON.stringify({ autoMessageConfig: nextAuto }),
+            }).catch(() => {
+              // Ignore transient network sync failures
+            });
+          }
+        }
+      }
+
+      void fetch('/api/quinn/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [key]: value }),
+      }).catch(() => {
+        // Ignore transient network sync failures
+      });
+    },
+    []
+  );
+
   const handleUpdateAutoMessage = useCallback((nextConfig: AutoMessageConfig) => {
     const normalized: AutoMessageConfig = {
       enabled: nextConfig.enabled,
@@ -636,6 +753,23 @@ export default function App() {
     }
     autoMessageConfigRef.current = normalized;
     setAutoMessageConfig(normalized);
+
+    if (quinnSettingsRef.current.autoAwayReply !== normalized.enabled) {
+      const nextQuinn: QuinnAutomationSettings = {
+        ...quinnSettingsRef.current,
+        autoAwayReply: normalized.enabled,
+      };
+      quinnSettingsRef.current = nextQuinn;
+      setQuinnSettings(nextQuinn);
+      saveQuinnAutomationSettings(nextQuinn);
+      void fetch('/api/quinn/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoAwayReply: normalized.enabled }),
+      }).catch(() => {
+        // Ignore transient network sync failures
+      });
+    }
 
     try {
       sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(normalized));
@@ -718,6 +852,11 @@ export default function App() {
     if (event.type === 'register_error') {
       setConnectionState('error');
       setConnectionDetail(event.message);
+      return;
+    }
+
+    if (event.type === 'profile_update_error') {
+      setScheduleNotice(event.message);
       return;
     }
 
@@ -917,6 +1056,8 @@ export default function App() {
               senderName: event.fromName || peerCode,
               kind: event.kind ?? 'text',
               text: event.text,
+              fontStyle: event.fontStyle,
+              replyTo: event.replyTo,
               audioDataUrl: event.audioDataUrl,
               audioDurationSec: event.audioDurationSec,
               mediaUrl: event.mediaUrl,
@@ -1686,6 +1827,20 @@ export default function App() {
         };
         autoMessageConfigRef.current = restoredAuto;
         setAutoMessageConfig(restoredAuto);
+        if (quinnSettingsRef.current.autoAwayReply !== restoredAuto.enabled) {
+          const syncedQuinn: QuinnAutomationSettings = {
+            ...quinnSettingsRef.current,
+            autoAwayReply: restoredAuto.enabled,
+          };
+          quinnSettingsRef.current = syncedQuinn;
+          setQuinnSettings(syncedQuinn);
+          saveQuinnAutomationSettings(syncedQuinn);
+          void fetch('/api/quinn/settings', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoAwayReply: restoredAuto.enabled }),
+          }).catch(() => {});
+        }
         try {
           sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(restoredAuto));
         } catch {
@@ -1752,43 +1907,117 @@ export default function App() {
     }
   };
 
-  const handleUpdateProfile = useCallback((updates: { name: string; avatar?: string }) => {
-    const current = profileRef.current;
-    if (!current) return;
-    const cleanedName = updates.name.trim().slice(0, 40) || current.name;
-    const cleanedAvatar = sanitizeAvatarValue(updates.avatar);
-    const nextProfile: UserProfile = {
-      ...current,
-      name: cleanedName,
-      avatar: cleanedAvatar,
-    };
-    profileRef.current = nextProfile;
-    setProfile(nextProfile);
+  const handleUpdateProfile = useCallback(
+    async (updates: { name: string; avatar?: string }) => {
+      const current = profileRef.current;
+      if (!current) return;
+      const cleanedName = updates.name.trim().slice(0, 40) || current.name;
+      const cleanedAvatar = sanitizeAvatarValue(updates.avatar);
 
-    try {
-      sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
-    } catch {
-      // Ignore storage errors
-    }
+      if (authTokenRef.current) {
+        const res = await fetch('/api/auth/account', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authTokenRef.current}`,
+          },
+          body: JSON.stringify({
+            name: cleanedName,
+            avatar: cleanedAvatar ?? null,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          throw new Error(data.error || 'Unable to update profile right now.');
+        }
+      }
 
-    transportRef.current?.updateProfile(nextProfile);
+      const nextProfile: UserProfile = {
+        ...current,
+        name: cleanedName,
+        avatar: cleanedAvatar,
+      };
+      profileRef.current = nextProfile;
+      setProfile(nextProfile);
 
-    if (authTokenRef.current) {
-      void fetch('/api/auth/account', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authTokenRef.current}`,
-        },
-        body: JSON.stringify({
-          name: cleanedName,
-          avatar: cleanedAvatar ?? null,
-        }),
-      }).catch(() => {
-        // Ignore transient sync errors
-      });
-    }
-  }, []);
+      try {
+        sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
+      } catch {
+        // Ignore storage errors
+      }
+
+      transportRef.current?.updateProfile(nextProfile);
+    },
+    []
+  );
+
+  const handleAccountUpdated = useCallback(
+    (account: AuthenticatedAccount, newToken?: string) => {
+      const effectiveToken = newToken ?? authTokenRef.current;
+      setAccountCode(account.accountCode);
+      if (newToken) {
+        setAuthToken(newToken);
+      }
+      persistStoredAuth(account.accountCode, effectiveToken);
+
+      const current = profileRef.current;
+      if (!current) return;
+
+      const oldCode = current.code;
+      const nextName = account.name?.trim().slice(0, 40) || current.name;
+      const nextCode =
+        account.friendCode && isValidFriendCode(account.friendCode)
+          ? account.friendCode
+          : current.code;
+      const nextAvatar =
+        'avatar' in account ? sanitizeAvatarValue(account.avatar) : current.avatar;
+
+      const nextProfile: UserProfile = {
+        name: nextName,
+        code: nextCode,
+        avatar: nextAvatar,
+      };
+
+      if (oldCode !== nextCode) {
+        try {
+          const oldThreads = sessionStorage.getItem(`${SESSION_THREADS_PREFIX}${oldCode}`);
+          if (oldThreads !== null) {
+            sessionStorage.setItem(`${SESSION_THREADS_PREFIX}${nextCode}`, oldThreads);
+            sessionStorage.removeItem(`${SESSION_THREADS_PREFIX}${oldCode}`);
+          }
+          const oldActive = sessionStorage.getItem(`${SESSION_ACTIVE_CHAT_PREFIX}${oldCode}`);
+          if (oldActive !== null) {
+            sessionStorage.setItem(`${SESSION_ACTIVE_CHAT_PREFIX}${nextCode}`, oldActive);
+            sessionStorage.removeItem(`${SESSION_ACTIVE_CHAT_PREFIX}${oldCode}`);
+          }
+          const oldScheduled = sessionStorage.getItem(`${SESSION_SCHEDULED_PREFIX}${oldCode}`);
+          if (oldScheduled !== null) {
+            sessionStorage.setItem(`${SESSION_SCHEDULED_PREFIX}${nextCode}`, oldScheduled);
+            sessionStorage.removeItem(`${SESSION_SCHEDULED_PREFIX}${oldCode}`);
+          }
+        } catch {
+          // Ignore storage migration errors
+        }
+        profileRef.current = nextProfile;
+        setProfile(nextProfile);
+        try {
+          sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
+        } catch {
+          // Ignore storage errors
+        }
+      } else if (nextName !== current.name || nextAvatar !== current.avatar) {
+        profileRef.current = nextProfile;
+        setProfile(nextProfile);
+        try {
+          sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
+        } catch {
+          // Ignore storage errors
+        }
+        transportRef.current?.updateProfile(nextProfile);
+      }
+    },
+    []
+  );
 
   const handleSelectChat = useCallback((code: string | null) => {
     setActiveChatCode(code);
@@ -1959,6 +2188,8 @@ export default function App() {
             senderName: currentProfile.name,
             kind: message.kind ?? 'text',
             text: message.text,
+            fontStyle: message.fontStyle,
+            replyTo: message.replyTo,
             audioDataUrl: message.audioDataUrl,
             audioDurationSec: message.audioDurationSec,
             mediaUrl: message.mediaUrl,
@@ -2212,7 +2443,11 @@ export default function App() {
     [joinGroupWithProfile]
   );
 
-  const handleSendMessage = (targetCode: string, text: string) => {
+  const handleSendMessage = (
+    targetCode: string,
+    text: string,
+    options?: { replyTo?: QuotedMessageRef; fontStyle?: MessageFontStyle }
+  ) => {
     if (!profile) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
     if (!isGroup) {
@@ -2227,6 +2462,8 @@ export default function App() {
       senderName: profile.name,
       kind: 'text',
       text,
+      fontStyle: options?.fontStyle,
+      replyTo: options?.replyTo,
       timestamp,
       status: 'sending',
     };
@@ -2267,6 +2504,8 @@ export default function App() {
       toCode: targetCode,
       kind: 'text',
       text,
+      fontStyle: options?.fontStyle,
+      replyTo: options?.replyTo,
       timestamp,
     });
   };
@@ -2274,7 +2513,8 @@ export default function App() {
   const handleSendVoiceMessage = (
     targetCode: string,
     audioDataUrl: string,
-    durationSec: number
+    durationSec: number,
+    options?: { replyTo?: QuotedMessageRef }
   ) => {
     if (!profile) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
@@ -2293,6 +2533,7 @@ export default function App() {
       senderName: profile.name,
       kind: 'voice',
       text: summaryText,
+      replyTo: options?.replyTo,
       audioDataUrl,
       audioDurationSec: Math.max(1, durationSec),
       timestamp,
@@ -2335,13 +2576,18 @@ export default function App() {
       toCode: targetCode,
       kind: 'voice',
       text: summaryText,
+      replyTo: options?.replyTo,
       audioDataUrl,
       audioDurationSec: Math.max(1, durationSec),
       timestamp,
     });
   };
 
-  const handleSendMediaMessage = (targetCode: string, item: MediaItem) => {
+  const handleSendMediaMessage = (
+    targetCode: string,
+    item: MediaItem,
+    options?: { replyTo?: QuotedMessageRef }
+  ) => {
     if (!profile) return;
     let isSafeUrl = false;
     try {
@@ -2367,6 +2613,7 @@ export default function App() {
       senderName: profile.name,
       kind: 'image',
       text: label,
+      replyTo: options?.replyTo,
       mediaUrl: item.url,
       mediaProvider: item.provider,
       timestamp,
@@ -2409,6 +2656,7 @@ export default function App() {
       toCode: targetCode,
       kind: 'image',
       text: label,
+      replyTo: options?.replyTo,
       mediaUrl: item.url,
       mediaProvider: item.provider,
       timestamp,
@@ -2418,7 +2666,8 @@ export default function App() {
   const handleSendAttachmentMessage = (
     targetCode: string,
     attachment: UploadedAttachment,
-    caption?: string
+    caption?: string,
+    options?: { replyTo?: QuotedMessageRef; fontStyle?: MessageFontStyle }
   ) => {
     if (!profile) return;
     const isLocalUpload = attachment.url.startsWith('/api/uploads/');
@@ -2447,6 +2696,8 @@ export default function App() {
       senderName: profile.name,
       kind: attachment.kind,
       text: label,
+      fontStyle: options?.fontStyle,
+      replyTo: options?.replyTo,
       mediaUrl: attachment.url,
       fileName: attachment.fileName,
       fileSize: attachment.fileSize,
@@ -2491,6 +2742,8 @@ export default function App() {
       toCode: targetCode,
       kind: attachment.kind,
       text: label,
+      fontStyle: options?.fontStyle,
+      replyTo: options?.replyTo,
       mediaUrl: attachment.url,
       fileName: attachment.fileName,
       fileSize: attachment.fileSize,
@@ -2502,7 +2755,8 @@ export default function App() {
   const handleSendContactMessage = (
     targetCode: string,
     sharedCode: string,
-    sharedName?: string
+    sharedName?: string,
+    options?: { replyTo?: QuotedMessageRef }
   ) => {
     if (!profile || !isValidFriendCode(sharedCode)) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
@@ -2522,6 +2776,7 @@ export default function App() {
       senderName: profile.name,
       kind: 'contact',
       text: summaryText,
+      replyTo: options?.replyTo,
       sharedCode,
       sharedName: cleanName,
       timestamp,
@@ -2564,6 +2819,7 @@ export default function App() {
       toCode: targetCode,
       kind: 'contact',
       text: summaryText,
+      replyTo: options?.replyTo,
       sharedCode,
       sharedName: cleanName,
       timestamp,
@@ -2983,6 +3239,7 @@ export default function App() {
           initialProfile={null}
           isDark={isDark}
           onToggleDark={handleToggleDark}
+          quinnSettings={quinnSettings}
           pendingGroupInvite={pendingInvitePreview}
           pendingGroupInviteError={pendingInviteError}
           onDismissGroupInvite={() => {
@@ -3069,9 +3326,16 @@ export default function App() {
               setAuthToken(token);
               persistStoredAuth(account.accountCode, token);
             }}
+            onAccountUpdated={handleAccountUpdated}
             onTokenRefreshed={(token) => {
               setAuthToken(token);
               persistStoredAuth(accountCode, token);
+            }}
+            quinnSettings={quinnSettings}
+            onUpdateQuinnSetting={handleUpdateQuinnSetting}
+            onOpenQuinnControls={() => {
+              setQuinnInitialTab('controls');
+              setIsQuinnOpen(true);
             }}
           />
 
@@ -3094,19 +3358,21 @@ export default function App() {
         </>
       )}
 
-            <button
-        type="button"
-        onClick={() => setIsQuinnOpen(true)}
-        aria-label="Open Quinn AI Assistant"
-        className="fixed right-5 bottom-20 z-40 flex items-center gap-2.5 rounded-full border border-slate-200/80 bg-white/95 py-1.5 pr-4 pl-2 text-sm font-semibold text-slate-800 shadow-lg backdrop-blur-md transition hover:-translate-y-0.5 hover:border-blue-400 hover:shadow-xl dark:border-slate-700/80 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:border-sky-500"
-      >
-        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-950">
-          <QuinnLoader thinkingIntensity={22} size={30} label="Quinn AI" />
-        </span>
-        <span>Ask Quinn</span>
-      </button>
+      <QuinnFloatingButton
+        onOpen={() => {
+          setQuinnInitialTab('chat');
+          setIsQuinnOpen(true);
+        }}
+      />
 
-      <QuinnAssistant isOpen={isQuinnOpen} onClose={() => setIsQuinnOpen(false)} />
+      <QuinnAssistant
+        isOpen={isQuinnOpen}
+        initialTab={quinnInitialTab}
+        settings={quinnSettings}
+        autoAwayText={autoMessageConfig.text}
+        onUpdateSetting={handleUpdateQuinnSetting}
+        onClose={() => setIsQuinnOpen(false)}
+      />
     </>
   );
 }

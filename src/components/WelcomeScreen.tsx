@@ -33,7 +33,16 @@ import {
   processProfileImageFile,
 } from '../lib/avatars';
 import { formatHistoryPolicyLabel } from '../lib/groupInvite';
-import type { AuthenticatedAccount, GroupInvitePreview, UserProfile } from '../types/chat';
+import {
+  DEFAULT_QUINN_AUTOMATION_SETTINGS,
+  moderateContentWithQuinn,
+} from '../lib/quinnControls';
+import type {
+  AuthenticatedAccount,
+  GroupInvitePreview,
+  QuinnAutomationSettings,
+  UserProfile,
+} from '../types/chat';
 import { NumericKeypad } from './NumericKeypad';
 import { UserAvatar } from './UserAvatar';
 
@@ -41,6 +50,7 @@ interface WelcomeScreenProps {
   initialProfile: UserProfile | null;
   isDark: boolean;
   onToggleDark: () => void;
+  quinnSettings?: QuinnAutomationSettings;
   pendingGroupInvite?: GroupInvitePreview | null;
   pendingGroupInviteError?: string | null;
   onDismissGroupInvite?: () => void;
@@ -56,6 +66,7 @@ export function WelcomeScreen({
   initialProfile,
   isDark,
   onToggleDark,
+  quinnSettings = DEFAULT_QUINN_AUTOMATION_SETTINGS,
   pendingGroupInvite = null,
   pendingGroupInviteError = null,
   onDismissGroupInvite,
@@ -89,8 +100,8 @@ export function WelcomeScreen({
   } | null>(null);
   const [copiedLoginCode, setCopiedLoginCode] = useState(false);
 
-  // Login with 15-char code state
-  const [loginCodeInput, setLoginCodeInput] = useState('');
+  // Login with Username, 15-char Login Code, or 6-digit Friend Code
+  const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
 
@@ -150,6 +161,32 @@ export function WelcomeScreen({
     }
 
     if (!wantsPassword) {
+      const shouldModerateAvatar = Boolean(
+        quinnSettings.moderateAvatars && avatar && !avatar.startsWith('preset:')
+      );
+      if (quinnSettings.moderateUsernames || shouldModerateAvatar) {
+        setIsSubmitting(true);
+        setError(null);
+        try {
+          const mod = await moderateContentWithQuinn({
+            name: quinnSettings.moderateUsernames ? trimmedName : undefined,
+            avatar: shouldModerateAvatar ? avatar : undefined,
+          });
+          if (!mod.allowed) {
+            setError(mod.reason || 'Name or avatar blocked by Quinn safety moderation.');
+            return;
+          }
+        } catch (err: unknown) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Quinn safety check could not be completed.'
+          );
+          return;
+        } finally {
+          setIsSubmitting(false);
+        }
+      }
       setError(null);
       onEnter({ name: trimmedName, code: cleanCode, avatar });
       return;
@@ -201,10 +238,10 @@ export function WelcomeScreen({
 
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const normalized = normalizeAccountCode(loginCodeInput);
+    const cleaned = loginIdentifier.trim();
 
-    if (!isValidAccountCode(normalized)) {
-      setError('Enter your complete 15-character alphanumeric login code.');
+    if (!cleaned) {
+      setError('Enter your username, 6-digit Friend Code, or 15-character login code.');
       return;
     }
     if (!loginPassword) {
@@ -220,7 +257,7 @@ export function WelcomeScreen({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          accountCode: normalized,
+          identifier: cleaned,
           password: loginPassword,
         }),
       });
@@ -230,7 +267,7 @@ export function WelcomeScreen({
         error?: string;
       };
       if (!res.ok || !data.account || !data.token) {
-        throw new Error(data.error || 'Invalid 15-character code or password.');
+        throw new Error(data.error || 'Invalid credentials or password.');
       }
 
       onEnter(
@@ -242,7 +279,7 @@ export function WelcomeScreen({
         { account: data.account, token: data.token }
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Invalid 15-character code or password.');
+      setError(err instanceof Error ? err.message : 'Invalid credentials or password.');
     } finally {
       setIsSubmitting(false);
     }
@@ -286,16 +323,17 @@ export function WelcomeScreen({
             <div
               role="menu"
               aria-label="App preferences"
-              className="absolute right-0 top-full z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+              className="animate-popover-enter absolute right-0 top-full z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="space-y-3">
                 <button
                   type="button"
+                  data-no-press-scale="true"
                   onClick={() => {
                     onToggleDark();
                     setIsMobileMenuOpen(false);
                   }}
-                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="ui-press-subtle flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <span>{isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}</span>
                   {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -337,7 +375,7 @@ export function WelcomeScreen({
         <div className="lg:col-span-7">
           {(pendingGroupInvite || pendingGroupInviteError) && (
             <div
-              className={`mb-4 flex items-start justify-between gap-3 rounded-2xl border p-4 ${
+              className={`animate-banner-enter mb-4 flex items-start justify-between gap-3 rounded-2xl border p-4 ${
                 pendingGroupInviteError
                   ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
                   : 'border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-100'
@@ -384,7 +422,7 @@ export function WelcomeScreen({
           )}
 
           {createdAuth ? (
-            <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+            <div className="animate-overlay-enter space-y-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/70 dark:text-emerald-400">
                   <ShieldCheck className="h-6 w-6" />
@@ -451,7 +489,7 @@ export function WelcomeScreen({
               </button>
             </div>
           ) : (
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+            <div className="animate-overlay-enter rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
               {/* Mode Tabs: New Session vs Log In with 15-Char Code */}
               <div
                 role="tablist"
@@ -490,12 +528,12 @@ export function WelcomeScreen({
                   }`}
                 >
                   <LogIn className="h-3.5 w-3.5 shrink-0" />
-                  Log In with Code
+                  Log In
                 </button>
               </div>
 
               {activeTab === 'create' ? (
-                <form onSubmit={handleCreateSubmit} className="space-y-5">
+                <form key="create" onSubmit={handleCreateSubmit} className="animate-panel-enter space-y-5">
                   <div>
                     <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                       Create your session
@@ -545,16 +583,16 @@ export function WelcomeScreen({
                     </div>
 
                     {isAvatarPickerOpen && (
-                      <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                      <div className="animate-panel-enter rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/60">
                         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                            Pick a preset or upload JPG/PNG
+                            Pick a preset or upload 4K/8K photo
                           </span>
                           <div className="flex flex-wrap items-center gap-2">
                             <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[32px] sm:px-2.5 whitespace-nowrap">
                               <input
                                 type="file"
-                                accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                                 className="sr-only"
                                 onChange={(ev) => {
                                   const file = ev.target.files?.[0];
@@ -562,8 +600,19 @@ export function WelcomeScreen({
                                   if (!file) return;
                                   setIsProcessingAvatar(true);
                                   setError(null);
-                                  void processProfileImageFile(file)
-                                    .then((url) => setAvatar(url))
+                                  void (async () => {
+                                    const url = await processProfileImageFile(file);
+                                    if (quinnSettings.moderateAvatars) {
+                                      const mod = await moderateContentWithQuinn({ avatar: url });
+                                      if (!mod.allowed) {
+                                        throw new Error(
+                                          mod.reason ||
+                                            'That photo was blocked by Quinn safety moderation.'
+                                        );
+                                      }
+                                    }
+                                    setAvatar(url);
+                                  })()
                                     .catch((err: unknown) =>
                                       setError(
                                         err instanceof Error ? err.message : 'Unable to load image.'
@@ -572,7 +621,9 @@ export function WelcomeScreen({
                                     .finally(() => setIsProcessingAvatar(false));
                                 }}
                               />
-                              <span>{isProcessingAvatar ? 'Loading...' : 'Upload JPG/PNG'}</span>
+                              <span>
+                                {isProcessingAvatar ? 'Optimizing & Checking...' : 'Upload Photo'}
+                              </span>
                             </label>
                             {avatar && (
                               <button
@@ -749,7 +800,7 @@ export function WelcomeScreen({
                     </label>
 
                     {wantsPassword && (
-                      <div className="mt-3.5 space-y-3 border-t border-slate-200 pt-3.5 dark:border-slate-800">
+                      <div className="animate-panel-enter mt-3.5 space-y-3 border-t border-slate-200 pt-3.5 dark:border-slate-800">
                         <div className="relative">
                           <Lock className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
                           <input
@@ -791,7 +842,7 @@ export function WelcomeScreen({
                   {error && (
                     <div
                       role="alert"
-                      className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                      className="animate-banner-enter rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
                     >
                       {error}
                     </div>
@@ -799,8 +850,9 @@ export function WelcomeScreen({
 
                   <button
                     type="submit"
+                    data-no-press-scale="true"
                     disabled={isSubmitting}
-                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    className="ui-press-subtle flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                   >
                     {isSubmitting
                       ? 'Creating Account...'
@@ -811,47 +863,47 @@ export function WelcomeScreen({
                   </button>
                 </form>
               ) : (
-                <form onSubmit={handleLoginSubmit} className="space-y-5">
+                <form key="login" onSubmit={(e) => void handleLoginSubmit(e)} className="animate-panel-enter space-y-5">
                   <div>
                     <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                      Log in with your 15-character code
+                      Log in to your account
                     </h2>
                     <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                      Enter the 15-character alphanumeric code and password you created earlier.
+                      Sign in using your Username, 6-digit Friend Code, or 15-character login code.
                     </p>
                   </div>
 
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <label htmlFor="account-code-login" className="block text-sm font-medium text-slate-700 dark:text-slate-200">
-                        15-Character Account Code
+                        Username, Friend Code, or 15-Char Code
                       </label>
-                      <span
-                        className={`font-mono text-xs tabular-nums ${
-                          loginCodeInput.length === 15
-                            ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                            : 'text-slate-400 dark:text-slate-500'
-                        }`}
-                      >
-                        {loginCodeInput.length}/15
-                      </span>
+                      {loginIdentifier.trim() && (
+                        <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                          {isValidFriendCode(loginIdentifier.trim())
+                            ? '6-digit Friend Code'
+                            : isValidAccountCode(normalizeAccountCode(loginIdentifier))
+                            ? '15-char Login Code'
+                            : 'Username'}
+                        </span>
+                      )}
                     </div>
                     <input
                       id="account-code-login"
                       type="text"
-                      maxLength={19}
+                      maxLength={40}
                       autoFocus
-                      value={loginCodeInput}
+                      value={loginIdentifier}
                       onChange={(e) => {
-                        setLoginCodeInput(normalizeAccountCode(e.target.value));
+                        setLoginIdentifier(e.target.value);
                         if (error) setError(null);
                       }}
-                      placeholder="7K4M9P2X8Q1W5Z3"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 font-mono text-base font-semibold tracking-[0.16em] text-slate-900 placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+                      placeholder="Alex Morgan, 482910, or 7K4M9-P2X8Q-1W5Z3"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
                     />
-                    {loginCodeInput.length > 0 && (
+                    {isValidAccountCode(normalizeAccountCode(loginIdentifier)) && (
                       <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                        Formatted: {formatAccountCode(loginCodeInput)}
+                        Code: {formatAccountCode(normalizeAccountCode(loginIdentifier))}
                       </p>
                     )}
                   </div>
@@ -887,7 +939,7 @@ export function WelcomeScreen({
                   {error && (
                     <div
                       role="alert"
-                      className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                      className="animate-banner-enter rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
                     >
                       {error}
                     </div>
@@ -895,8 +947,9 @@ export function WelcomeScreen({
 
                   <button
                     type="submit"
+                    data-no-press-scale="true"
                     disabled={isSubmitting}
-                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    className="ui-press-subtle flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                   >
                     <LogIn className="h-4 w-4" />
                     {isSubmitting ? 'Signing In...' : 'Log In to Account'}
@@ -910,7 +963,7 @@ export function WelcomeScreen({
 
       <footer className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
         <span>Chatter Lite · Private 1-on-1 messaging</span>
-        <span>Real-time text, voice &amp; video calls</span>
+        <span>Made by Riddhimaan Dev and Krithikesh Sarkar</span>
       </footer>
     </div>
   );

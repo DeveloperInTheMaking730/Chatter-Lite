@@ -256,7 +256,7 @@ export function ScheduleMessageModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+      className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label={editingItem ? 'Edit scheduled message' : 'Schedule message'}
@@ -414,7 +414,7 @@ export function ScheduleMessageModal({
           </div>
 
           {error && (
-            <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+            <p role="alert" className="animate-banner-enter text-xs font-medium text-red-600 dark:text-red-400">
               {error}
             </p>
           )}

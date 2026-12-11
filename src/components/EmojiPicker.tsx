@@ -303,12 +303,14 @@ export function EmojiPicker({
 
   if (!isOpen) return null;
 
-  const containerPositionClass =
+  const positionWrapperClass =
     variant === 'modal'
       ? 'fixed inset-x-3 bottom-20 z-50 mx-auto w-auto max-w-sm sm:inset-auto sm:left-1/2 sm:top-1/2 sm:w-[25rem] sm:-translate-x-1/2 sm:-translate-y-1/2'
       : variant === 'call'
       ? 'fixed bottom-24 left-1/2 z-40 w-[21rem] max-w-[calc(100vw-1.5rem)] -translate-x-1/2 sm:w-[24rem]'
       : 'absolute bottom-full right-0 z-40 mb-3 w-[21.5rem] max-w-full sm:w-[25rem]';
+
+  const enterAnimClass = variant === 'modal' ? 'animate-overlay-enter' : 'animate-popover-enter';
 
   const surfaceClass = isDarkSurface
     ? 'border-white/15 bg-slate-900/95 text-white backdrop-blur-xl'
@@ -321,12 +323,12 @@ export function EmojiPicker({
   const activePreview = hoveredEmoji ?? visibleEmojis[0] ?? null;
 
   return (
-    <div
-      role="dialog"
-      aria-label={title}
-      data-emoji-picker
-      className={`${containerPositionClass} animate-overlay-enter flex flex-col overflow-hidden rounded-2xl border shadow-2xl ${surfaceClass}`}
-    >
+    <div className={positionWrapperClass} data-emoji-picker>
+      <div
+        role="dialog"
+        aria-label={title}
+        className={`${enterAnimClass} flex w-full flex-col overflow-hidden rounded-2xl border shadow-2xl ${surfaceClass}`}
+      >
       {/* Header */}
       <div className={`flex items-center justify-between gap-2 border-b px-3 py-2 ${headerSurfaceClass}`}>
         <div className="flex min-w-0 items-center gap-2">
@@ -473,7 +475,7 @@ export function EmojiPicker({
             </p>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div key={effectiveCategory} className="animate-panel-enter space-y-2.5">
             <div className="grid grid-cols-7 gap-1 sm:grid-cols-8">
               {visibleEmojis.map((emoji) => (
                 <button
@@ -540,6 +542,7 @@ export function EmojiPicker({
             Pick an emoji
           </span>
         )}
+      </div>
       </div>
     </div>
   );

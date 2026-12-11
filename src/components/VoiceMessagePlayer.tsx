@@ -435,7 +435,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
 
       {isTranscriptOpen && (
         <div
-          className={`rounded-lg border px-2.5 py-2 text-xs leading-relaxed ${
+          className={`animate-panel-enter rounded-lg border px-2.5 py-2 text-xs leading-relaxed ${
             isMine
               ? 'border-white/20 bg-white/12 text-white'
               : 'border-slate-200/90 bg-slate-50 text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/75 dark:text-slate-100'

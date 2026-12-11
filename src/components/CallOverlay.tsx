@@ -16,6 +16,8 @@ import {
   UserRound,
   Video,
   VideoOff,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { CallReaction, CallSession } from '../types/chat';
 import { EmojiPicker } from './EmojiPicker';
@@ -63,6 +65,12 @@ interface CallOverlayProps {
   expandSignal: number;
   showPfpWhenVideoOff?: boolean;
   autoMinimizeOnSwitch?: boolean;
+  ringtoneName?: string;
+  isRingtoneSilent?: boolean;
+  isRingtoneMuted?: boolean;
+  isRingtoneBlocked?: boolean;
+  onToggleMuteRingtone?: () => void;
+  onUnlockRingtoneAudio?: () => void;
   onToggleShowPfpWhenVideoOff?: () => void;
   onToggleAutoMinimizeOnSwitch?: () => void;
   onToggleFullscreen: () => void;
@@ -100,6 +108,12 @@ export function CallOverlay({
   expandSignal,
   showPfpWhenVideoOff: controlledShowPfp,
   autoMinimizeOnSwitch: controlledAutoMinimize,
+  ringtoneName,
+  isRingtoneSilent = false,
+  isRingtoneMuted = false,
+  isRingtoneBlocked = false,
+  onToggleMuteRingtone,
+  onUnlockRingtoneAudio,
   onToggleShowPfpWhenVideoOff: controlledToggleShowPfp,
   onToggleAutoMinimizeOnSwitch: controlledToggleAutoMinimize,
   onToggleFullscreen,
@@ -466,7 +480,7 @@ export function CallOverlay({
         role="region"
         aria-live="assertive"
         aria-label="Incoming call"
-        className="animate-overlay-enter shrink-0 border-b border-emerald-200 bg-emerald-50 px-4 py-3 dark:border-emerald-900/70 dark:bg-emerald-950/50 sm:px-6"
+        className="animate-banner-enter shrink-0 border-b border-emerald-200 bg-emerald-50 px-4 py-3 dark:border-emerald-900/70 dark:bg-emerald-950/50 sm:px-6"
       >
         <div className="mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
@@ -481,10 +495,47 @@ export function CallOverlay({
                 </span>{' '}
                 is starting a {isVideo ? 'video' : 'voice'} call
               </p>
+              {ringtoneName && (
+                <p className="mt-0.5 text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                  Ringtone: {ringtoneName}
+                  {isRingtoneMuted ? ' · Silenced' : isRingtoneSilent ? ' · Silent mode' : ''}
+                </p>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isRingtoneBlocked && !isRingtoneMuted && !isRingtoneSilent && onUnlockRingtoneAudio && (
+              <button
+                type="button"
+                onClick={onUnlockRingtoneAudio}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/70 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300 sm:min-h-[36px] whitespace-nowrap"
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                Play Ring
+              </button>
+            )}
+            {!isRingtoneSilent && onToggleMuteRingtone && (
+              <button
+                type="button"
+                onClick={onToggleMuteRingtone}
+                aria-label={isRingtoneMuted ? 'Unmute ringtone' : 'Silence ringtone'}
+                title={isRingtoneMuted ? 'Unmute ringtone' : 'Silence ringtone'}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-emerald-900/70 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:min-h-[36px] whitespace-nowrap"
+              >
+                {isRingtoneMuted ? (
+                  <>
+                    <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+                    <span className="hidden sm:inline">Silenced</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span className="hidden sm:inline">Silence</span>
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={onDecline}
@@ -534,7 +585,7 @@ export function CallOverlay({
         }
         className={
           isMinimized
-            ? 'fixed bottom-5 right-5 z-50 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-80'
+            ? 'animate-overlay-enter fixed bottom-5 right-5 z-50 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-80'
             : 'animate-overlay-enter fixed inset-0 z-50 flex flex-col overflow-hidden bg-slate-950 text-white'
         }
       >
@@ -583,6 +634,24 @@ export function CallOverlay({
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {session.status === 'outgoing' && !isRingtoneSilent && onToggleMuteRingtone && (
+                <button
+                  type="button"
+                  onClick={onToggleMuteRingtone}
+                  aria-label={isRingtoneMuted ? 'Unmute ringback tone' : 'Mute ringback tone'}
+                  title={isRingtoneMuted ? 'Unmute ringback' : 'Mute ringback'}
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-2 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-white/20 sm:min-h-[36px] sm:min-w-0 sm:px-3 whitespace-nowrap"
+                >
+                  {isRingtoneMuted ? (
+                    <VolumeX className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-300" />
+                  ) : (
+                    <Volume2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                  )}
+                  <span className="hidden md:inline">
+                    {isRingtoneMuted ? 'Ringback Off' : 'Ringback On'}
+                  </span>
+                </button>
+              )}
               {isVideoCall && (
                 <>
                   <button
@@ -705,6 +774,7 @@ export function CallOverlay({
               <div
                 role="button"
                 tabIndex={0}
+                data-no-press-scale={!isVideoSwapped ? 'true' : undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleVideoSwap();
@@ -804,6 +874,7 @@ export function CallOverlay({
               <div
                 role="button"
                 tabIndex={0}
+                data-no-press-scale={isVideoSwapped ? 'true' : undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleVideoSwap();
@@ -1071,11 +1142,12 @@ export function CallOverlay({
                 </button>
 
                 {isDeviceMenuOpen && (
-                  <div
-                    role="dialog"
-                    aria-label="Audio and video input devices"
-                    className="fixed bottom-24 left-1/2 z-30 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-white/15 bg-slate-900/95 p-3.5 text-left shadow-2xl backdrop-blur-xl sm:absolute sm:bottom-14 sm:left-1/2"
-                  >
+                  <div className="fixed bottom-24 left-1/2 z-30 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 sm:absolute sm:bottom-14 sm:left-1/2">
+                    <div
+                      role="dialog"
+                      aria-label="Audio and video input devices"
+                      className="animate-popover-enter rounded-2xl border border-white/15 bg-slate-900/95 p-3.5 text-left shadow-2xl backdrop-blur-xl"
+                    >
                     <div className="space-y-3">
                       <div>
                         <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -1179,6 +1251,7 @@ export function CallOverlay({
                         </div>
                       )}
                     </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1210,11 +1283,12 @@ export function CallOverlay({
                 </button>
 
                 {isReactionTrayOpen && !isFullCallEmojiOpen && (
-                  <div
-                    role="menu"
-                    aria-label="Choose a call reaction"
-                    className="fixed bottom-24 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-900/95 p-2 shadow-2xl backdrop-blur-xl sm:absolute sm:bottom-14 sm:left-1/2 sm:flex-nowrap"
-                  >
+                  <div className="fixed bottom-24 left-1/2 z-30 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 sm:absolute sm:bottom-14 sm:left-1/2">
+                    <div
+                      role="menu"
+                      aria-label="Choose a call reaction"
+                      className="animate-popover-enter flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-900/95 p-2 shadow-2xl backdrop-blur-xl sm:flex-nowrap"
+                    >
                     {CALL_REACTIONS.map((emoji) => (
                       <button
                         key={emoji}
@@ -1239,6 +1313,7 @@ export function CallOverlay({
                     >
                       <Plus className="h-4 w-4" />
                     </button>
+                    </div>
                   </div>
                 )}
 

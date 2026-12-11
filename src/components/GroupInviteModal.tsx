@@ -260,7 +260,7 @@ export function GroupInviteModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+      className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="group-invite-modal-title"
@@ -270,7 +270,7 @@ export function GroupInviteModal({
         }
       }}
     >
-      <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="animate-overlay-enter flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400">
@@ -312,7 +312,7 @@ export function GroupInviteModal({
               </p>
             </div>
           ) : invite ? (
-            <>
+            <div key="invite-active" className="animate-panel-enter space-y-4">
               <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/80 p-4 dark:border-slate-800 dark:bg-slate-950/60">
                 <div className="overflow-hidden rounded-xl border border-slate-200 bg-white p-2.5 shadow-xs">
                   {qrDataUrl ? (
@@ -513,9 +513,9 @@ export function GroupInviteModal({
                   </button>
                 </div>
               </div>
-            </>
+            </div>
           ) : (
-            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5 text-center dark:border-slate-800 dark:bg-slate-950/50">
+            <div key="invite-empty" className="animate-panel-enter rounded-2xl border border-slate-200 bg-slate-50/70 p-5 text-center dark:border-slate-800 dark:bg-slate-950/50">
               <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
                 {wasRevoked
                   ? 'Invite link revoked. Previous links and QR codes no longer work.'
@@ -536,7 +536,7 @@ export function GroupInviteModal({
           {error && (
             <p
               role="alert"
-              className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+              className="animate-banner-enter rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
             >
               {error}
             </p>

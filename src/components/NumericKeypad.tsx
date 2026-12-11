@@ -42,7 +42,7 @@ export function NumericKeypad({
     <div
       role="group"
       aria-label={label}
-      className="rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 dark:border-slate-800 dark:bg-slate-950/90"
+      className="animate-panel-enter rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 dark:border-slate-800 dark:bg-slate-950/90"
     >
       <div className="mb-3 flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">

@@ -131,3 +131,81 @@ export function tokenizeMessageText(text: string): MessageTextSegment[] {
 
   return segments;
 }
+
+export type InlineFormattedSegment =
+  | { type: 'plain'; value: string }
+  | { type: 'bold'; children: InlineFormattedSegment[] }
+  | { type: 'italic'; children: InlineFormattedSegment[] }
+  | { type: 'boldItalic'; children: InlineFormattedSegment[] }
+  | { type: 'strike'; children: InlineFormattedSegment[] }
+  | { type: 'code'; value: string };
+
+const INLINE_FORMAT_REGEX =
+  /(`[^`\n]+`|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|~~[^~\n]+?~~|\*[^*\n]+?\*)/g;
+
+/**
+ * Safely parses inline text formatting (**bold**, *italic*, ***bold italic***, ~~strike~~, `code`)
+ * into a structured AST without raw HTML or XSS risk.
+ */
+export function parseInlineFormattedText(text: string, depth = 0): InlineFormattedSegment[] {
+  if (!text) return [];
+  if (depth >= 3) return [{ type: 'plain', value: text }];
+
+  const result: InlineFormattedSegment[] = [];
+  let lastIndex = 0;
+  const regex = new RegExp(INLINE_FORMAT_REGEX.source, 'g');
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(text)) !== null) {
+    const token = match[0];
+    const start = match.index;
+    const end = start + token.length;
+
+    if (start > lastIndex) {
+      result.push({ type: 'plain', value: text.slice(lastIndex, start) });
+    }
+
+    if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      result.push({ type: 'code', value: token.slice(1, -1) });
+    } else if (token.startsWith('***') && token.endsWith('***') && token.length > 6) {
+      const inner = token.slice(3, -3);
+      if (inner.trim()) {
+        result.push({ type: 'boldItalic', children: parseInlineFormattedText(inner, depth + 1) });
+      } else {
+        result.push({ type: 'plain', value: token });
+      }
+    } else if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      const inner = token.slice(2, -2);
+      if (inner.trim()) {
+        result.push({ type: 'bold', children: parseInlineFormattedText(inner, depth + 1) });
+      } else {
+        result.push({ type: 'plain', value: token });
+      }
+    } else if (token.startsWith('~~') && token.endsWith('~~') && token.length > 4) {
+      const inner = token.slice(2, -2);
+      if (inner.trim()) {
+        result.push({ type: 'strike', children: parseInlineFormattedText(inner, depth + 1) });
+      } else {
+        result.push({ type: 'plain', value: token });
+      }
+    } else if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
+      const inner = token.slice(1, -1);
+      if (inner.trim()) {
+        result.push({ type: 'italic', children: parseInlineFormattedText(inner, depth + 1) });
+      } else {
+        result.push({ type: 'plain', value: token });
+      }
+    } else {
+      result.push({ type: 'plain', value: token });
+    }
+
+    lastIndex = end;
+  }
+
+  if (lastIndex < text.length) {
+    result.push({ type: 'plain', value: text.slice(lastIndex) });
+  }
+
+  return result;
+}
+

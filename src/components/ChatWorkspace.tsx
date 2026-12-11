@@ -13,6 +13,7 @@ import {
 import {
   ArrowLeft,
   BarChart3,
+  Bold,
   Check,
   ChevronDown,
   ChevronUp,
@@ -26,8 +27,10 @@ import {
   History,
   Image,
   ImagePlus,
+  Italic,
   KeyRound,
   Link2,
+  ListFilter,
   LogOut,
   Menu,
   MessageSquarePlus,
@@ -40,6 +43,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Reply,
   Search,
   Send,
   Settings2,
@@ -47,8 +51,10 @@ import {
   Shrink,
   SlidersHorizontal,
   Smile,
+  Sparkles,
   Sun,
   Trash2,
+  Type,
   UserCheck,
   UserPlus,
   Users,
@@ -67,6 +73,13 @@ import {
   formatHistoryPolicyLabel,
   timestampToDateInputValue,
 } from '../lib/groupInvite';
+import { compressImageForChat, formatReadableBytes } from '../lib/imageCompression';
+import {
+  getRingtoneById,
+  startCallRingLoop,
+  stopRingtonePreview,
+  unlockRingtoneAudio,
+} from '../lib/ringtones';
 import type {
   AuthenticatedAccount,
   AutoMessageConfig,
@@ -82,8 +95,11 @@ import type {
   GroupInviteRecord,
   IncomingConnectionRequest,
   MediaItem,
+  MessageFontStyle,
   PollData,
   PresenceStatus,
+  QuinnAutomationSettings,
+  QuotedMessageRef,
   ScheduledMessageRecord,
   ThreadConnectionStatus,
   UploadedAttachment,
@@ -149,6 +165,18 @@ function getThreadPresence(thread: ChatThread): PresenceStatus {
   return thread.online ? 'online' : 'offline';
 }
 
+type ChatSearchMode = 'filter' | 'highlight';
+type ChatSearchTypeFilter = 'all' | 'text' | 'media' | 'files' | 'voice' | 'polls';
+
+const CHAT_SEARCH_TYPE_OPTIONS: ReadonlyArray<{ id: ChatSearchTypeFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'text', label: 'Text' },
+  { id: 'media', label: 'Media' },
+  { id: 'files', label: 'Files' },
+  { id: 'voice', label: 'Voice' },
+  { id: 'polls', label: 'Polls' },
+];
+
 interface ChatWorkspaceProps {
   profile: UserProfile;
   isDark: boolean;
@@ -190,19 +218,38 @@ interface ChatWorkspaceProps {
   onToggleDark: () => void;
   onToggleCompactMode: () => void;
   onUpdateAutoMessage: (config: AutoMessageConfig) => void;
-  onUpdateProfile: (updates: { name: string; avatar?: string }) => void;
+  onUpdateProfile: (updates: { name: string; avatar?: string }) => Promise<void> | void;
   onSelectChat: (code: string | null) => void;
   onStartChatWithCode: (targetCode: string, targetName?: string) => void;
   onRespondToConnection: (fromCode: string, accepted: boolean) => void;
-  onSendMessage: (targetCode: string, text: string) => void;
-  onSendVoiceMessage: (targetCode: string, audioDataUrl: string, durationSec: number) => void;
-  onSendMediaMessage: (targetCode: string, item: MediaItem) => void;
+  onSendMessage: (
+    targetCode: string,
+    text: string,
+    options?: { replyTo?: QuotedMessageRef; fontStyle?: MessageFontStyle }
+  ) => void;
+  onSendVoiceMessage: (
+    targetCode: string,
+    audioDataUrl: string,
+    durationSec: number,
+    options?: { replyTo?: QuotedMessageRef }
+  ) => void;
+  onSendMediaMessage: (
+    targetCode: string,
+    item: MediaItem,
+    options?: { replyTo?: QuotedMessageRef }
+  ) => void;
   onSendAttachmentMessage: (
     targetCode: string,
     attachment: UploadedAttachment,
-    caption?: string
+    caption?: string,
+    options?: { replyTo?: QuotedMessageRef; fontStyle?: MessageFontStyle }
   ) => void;
-  onSendContactMessage: (targetCode: string, sharedCode: string, sharedName?: string) => void;
+  onSendContactMessage: (
+    targetCode: string,
+    sharedCode: string,
+    sharedName?: string,
+    options?: { replyTo?: QuotedMessageRef }
+  ) => void;
   onSendPollMessage: (groupId: string, poll: PollData) => Promise<void> | void;
   onVoteGroupPoll: (groupId: string, messageId: string, optionId: string) => void;
   onCloseGroupPoll: (groupId: string, messageId: string, closed: boolean) => void;
@@ -252,7 +299,14 @@ interface ChatWorkspaceProps {
   accountCode: string | null;
   authToken: string | null;
   onAccountAuthenticated: (account: AuthenticatedAccount, token: string) => void;
+  onAccountUpdated: (account: AuthenticatedAccount, newToken?: string) => void;
   onTokenRefreshed: (token: string) => void;
+  quinnSettings: QuinnAutomationSettings;
+  onUpdateQuinnSetting: <K extends keyof QuinnAutomationSettings>(
+    key: K,
+    value: QuinnAutomationSettings[K]
+  ) => void;
+  onOpenQuinnControls: () => void;
 }
 
 export function ChatWorkspace({
@@ -326,12 +380,18 @@ export function ChatWorkspace({
   accountCode,
   authToken,
   onAccountAuthenticated,
+  onAccountUpdated,
   onTokenRefreshed,
+  quinnSettings,
+  onUpdateQuinnSetting,
+  onOpenQuinnControls,
 }: ChatWorkspaceProps) {
   const [friendCodeInput, setFriendCodeInput] = useState('');
   const [connectError, setConnectError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [draft, setDraft] = useState('');
+  const [replyingTo, setReplyingTo] = useState<QuotedMessageRef | null>(null);
+  const [composerFontStyle, setComposerFontStyle] = useState<MessageFontStyle>('default');
   const [copiedMyCode, setCopiedMyCode] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -421,10 +481,15 @@ export function ChatWorkspace({
   const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
   const [isChatSearchOpen, setIsChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [chatSearchMode, setChatSearchMode] = useState<ChatSearchMode>('filter');
+  const [chatSearchTypeFilter, setChatSearchTypeFilter] = useState<ChatSearchTypeFilter>('all');
   const [activeSearchMatchIdx, setActiveSearchMatchIdx] = useState(0);
   const [activePinnedIdx, setActivePinnedIdx] = useState(0);
   const [isPinnedDrawerOpen, setIsPinnedDrawerOpen] = useState(false);
   const [jumpHighlightedMessageId, setJumpHighlightedMessageId] = useState<string | null>(null);
+  const [isCallRingtoneMuted, setIsCallRingtoneMuted] = useState(false);
+  const [isCallRingtoneBlocked, setIsCallRingtoneBlocked] = useState(false);
+  const [ringtoneUnlockNonce, setRingtoneUnlockNonce] = useState(0);
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [editingScheduledItem, setEditingScheduledItem] =
     useState<ScheduledMessageRecord | null>(null);
@@ -439,6 +504,9 @@ export function ChatWorkspace({
   const jumpHighlightTimerRef = useRef<number | null>(null);
   const friendCodeInputRef = useRef<HTMLInputElement | null>(null);
   const draftInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingReplyRef = useRef<{ targetCode: string; quote: QuotedMessageRef } | null>(null);
+  const replyingToRef = useRef<QuotedMessageRef | null>(replyingTo);
+  replyingToRef.current = replyingTo;
   const prevActiveChatRef = useRef<string | null>(activeChatCode);
   const activeChatCodeRef = useRef<string | null>(activeChatCode);
   activeChatCodeRef.current = activeChatCode;
@@ -480,6 +548,24 @@ export function ChatWorkspace({
   useEffect(() => {
     setAutoDraftText(autoMessageConfig.text);
   }, [autoMessageConfig.text]);
+
+  useEffect(() => {
+    setAppPrefs((prev) => {
+      if (
+        prev.liveVoiceCaptions === quinnSettings.liveVoiceCaptions &&
+        prev.autoMinimizeOnSwitch === quinnSettings.autoMinimizeCalls
+      ) {
+        return prev;
+      }
+      persistAppPreference('liveVoiceCaptions', quinnSettings.liveVoiceCaptions);
+      persistAppPreference('autoMinimizeOnSwitch', quinnSettings.autoMinimizeCalls);
+      return {
+        ...prev,
+        liveVoiceCaptions: quinnSettings.liveVoiceCaptions,
+        autoMinimizeOnSwitch: quinnSettings.autoMinimizeCalls,
+      };
+    });
+  }, [quinnSettings.liveVoiceCaptions, quinnSettings.autoMinimizeCalls]);
 
   useEffect(() => {
     if (!isRecordingRef.current) {
@@ -646,12 +732,75 @@ export function ChatWorkspace({
   }, [activeThread?.code, activeThread?.historyPolicy]);
 
   useEffect(() => {
+    setIsCallRingtoneMuted(false);
+    setIsCallRingtoneBlocked(false);
+  }, [callSession?.callId]);
+
+  const callRingtonePeerCode = callSession?.peerCode;
+  const callRingtoneStatus = callSession?.status;
+  const callRingtoneOverrideId = callRingtonePeerCode
+    ? perChatOverrides[callRingtonePeerCode]?.ringtoneId
+    : undefined;
+  const effectiveCallRingtoneId = callRingtoneOverrideId ?? appPrefs.ringtoneId;
+
+  useEffect(() => {
+    const shouldRingIncoming = callRingtoneStatus === 'incoming';
+    const shouldRingOutgoing =
+      callRingtoneStatus === 'outgoing' && appPrefs.ringbackEnabled;
+
+    if (!shouldRingIncoming && !shouldRingOutgoing) {
+      setIsCallRingtoneBlocked(false);
+      return;
+    }
+
+    stopRingtonePreview();
+
+    if (isCallRingtoneMuted || effectiveCallRingtoneId === 'silent') {
+      setIsCallRingtoneBlocked(false);
+      return;
+    }
+
+    const stopLoop = startCallRingLoop(
+      effectiveCallRingtoneId,
+      shouldRingIncoming ? 'incoming' : 'outgoing',
+      appPrefs.ringtoneVolume,
+      (blocked) => setIsCallRingtoneBlocked(blocked)
+    );
+    return () => {
+      stopLoop();
+    };
+  }, [
+    appPrefs.ringbackEnabled,
+    appPrefs.ringtoneVolume,
+    callRingtoneStatus,
+    effectiveCallRingtoneId,
+    isCallRingtoneMuted,
+    ringtoneUnlockNonce,
+  ]);
+
+  useEffect(() => {
     const isThreadSwitch = prevActiveChatRef.current !== activeChatCode;
     prevActiveChatRef.current = activeChatCode;
+    if (isThreadSwitch) {
+      setChatSearchQuery('');
+      setChatSearchTypeFilter('all');
+      setActiveSearchMatchIdx(0);
+    } else if (
+      isChatSearchOpen &&
+      (chatSearchQuery.trim().length > 0 || chatSearchTypeFilter !== 'all')
+    ) {
+      return;
+    }
     messagesEndRef.current?.scrollIntoView({
       behavior: isThreadSwitch ? 'auto' : 'smooth',
     });
-  }, [activeChatCode, activeThread?.messages.length]);
+  }, [
+    activeChatCode,
+    activeThread?.messages.length,
+    isChatSearchOpen,
+    chatSearchQuery,
+    chatSearchTypeFilter,
+  ]);
 
   const cleanupRecordingResources = useCallback(() => {
     recordingAttemptIdRef.current += 1;
@@ -703,6 +852,13 @@ export function ChatWorkspace({
       typingStopTimerRef.current = null;
     }
     setDraft('');
+    setComposerFontStyle('default');
+    if (pendingReplyRef.current && pendingReplyRef.current.targetCode === activeChatCode) {
+      setReplyingTo(pendingReplyRef.current.quote);
+      pendingReplyRef.current = null;
+    } else {
+      setReplyingTo(null);
+    }
     setMicError(null);
     setAttachmentError(null);
     setIsDragOverChat(false);
@@ -884,8 +1040,36 @@ export function ChatWorkspace({
       typingStopTimerRef.current = null;
     }
     emitTyping(false);
-    onSendMessage(activeThread.code, trimmed);
+    const activeReply = replyingTo ?? undefined;
+    const activeFont = composerFontStyle !== 'default' ? composerFontStyle : undefined;
+    onSendMessage(activeThread.code, trimmed, {
+      replyTo: activeReply,
+      fontStyle: activeFont,
+    });
     setDraft('');
+    setReplyingTo(null);
+  };
+
+  const applyFormatWrap = (marker: '**' | '*') => {
+    const el = draftInputRef.current;
+    if (!el) {
+      handleDraftChange(`${draft}${marker}${marker}`);
+      return;
+    }
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const selected = draft.slice(start, end);
+    const wrapped = selected.length > 0 ? `${marker}${selected}${marker}` : `${marker}${marker}`;
+    const nextDraft = `${draft.slice(0, start)}${wrapped}${draft.slice(end)}`;
+    handleDraftChange(nextDraft);
+    const cursorPos =
+      selected.length > 0 ? start + wrapped.length : start + marker.length;
+    window.requestAnimationFrame(() => {
+      if (draftInputRef.current) {
+        draftInputRef.current.focus();
+        draftInputRef.current.setSelectionRange(cursorPos, cursorPos);
+      }
+    });
   };
 
   const handleOpenScheduleModal = (editItem: ScheduledMessageRecord | null = null) => {
@@ -947,19 +1131,48 @@ export function ChatWorkspace({
     setAttachmentError(null);
     setIsAttachMenuOpen(false);
     setIsUploadingAttachment(true);
+    let replyForBatch = replyingToRef.current ?? undefined;
+    let compressedNote: string | null = null;
 
     try {
-      for (const file of fileArray) {
-        if (file.size <= 0) {
-          throw new Error(`"${file.name}" is empty.`);
+      for (const rawFile of fileArray) {
+        if (rawFile.size <= 0) {
+          throw new Error(`"${rawFile.name}" is empty.`);
         }
+        const isImage = rawFile.type.startsWith('image/');
+        const rawCeiling = isImage && quinnSettings.autoCompressImages ? 80 * 1024 * 1024 : 20 * 1024 * 1024;
+        if (rawFile.size > rawCeiling) {
+          throw new Error(
+            isImage && quinnSettings.autoCompressImages
+              ? `"${rawFile.name}" exceeds the 80 MB raw image limit.`
+              : `"${rawFile.name}" exceeds the 20 MB limit.`
+          );
+        }
+
+        let file = rawFile;
+        if (isImage && quinnSettings.autoCompressImages) {
+          const compressed = await compressImageForChat(rawFile);
+          file = compressed.file;
+          if (compressed.wasCompressed) {
+            compressedNote = `Optimized image (${formatReadableBytes(
+              compressed.originalSize
+            )} -> ${formatReadableBytes(compressed.compressedSize)}).`;
+          }
+        }
+
         if (file.size > 20 * 1024 * 1024) {
-          throw new Error(`"${file.name}" exceeds the 20 MB limit.`);
+          throw new Error(`"${file.name}" exceeds the 20 MB limit after compression.`);
         }
+
+        const sendOptions = replyForBatch ? { replyTo: replyForBatch } : undefined;
 
         if (isGroup) {
           const uploaded = await uploadFileToCloudinary(file);
-          onSendAttachmentMessage(targetCode, uploaded);
+          onSendAttachmentMessage(targetCode, uploaded, undefined, sendOptions);
+          if (replyForBatch) {
+            replyForBatch = undefined;
+            setReplyingTo(null);
+          }
           continue;
         }
 
@@ -977,13 +1190,32 @@ export function ChatWorkspace({
         if (!res.ok || !data.url || !data.kind) {
           throw new Error(data.error || `Unable to upload "${file.name}".`);
         }
-        onSendAttachmentMessage(targetCode, {
-          kind: data.kind,
-          url: data.url,
-          fileName: data.fileName || file.name,
-          fileSize: data.fileSize || file.size,
-          fileMime: data.fileMime || file.type || 'application/octet-stream',
-        });
+        onSendAttachmentMessage(
+          targetCode,
+          {
+            kind: data.kind,
+            url: data.url,
+            fileName: data.fileName || file.name,
+            fileSize: data.fileSize || file.size,
+            fileMime: data.fileMime || file.type || 'application/octet-stream',
+          },
+          undefined,
+          sendOptions
+        );
+        if (replyForBatch) {
+          replyForBatch = undefined;
+          setReplyingTo(null);
+        }
+      }
+
+      if (compressedNote) {
+        if (mediaNoticeTimerRef.current !== null) {
+          window.clearTimeout(mediaNoticeTimerRef.current);
+        }
+        setMediaNotice(compressedNote);
+        mediaNoticeTimerRef.current = window.setTimeout(() => {
+          setMediaNotice(null);
+        }, 3200);
       }
     } catch (err: unknown) {
       setAttachmentError(err instanceof Error ? err.message : 'Unable to upload attachment.');
@@ -1035,7 +1267,9 @@ export function ChatWorkspace({
 
   const handleSelectGifOrMeme = async (item: MediaItem) => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
-    onSendMediaMessage(activeThread.code, item);
+    const currentReply = replyingTo ?? undefined;
+    onSendMediaMessage(activeThread.code, item, currentReply ? { replyTo: currentReply } : undefined);
+    setReplyingTo(null);
     setIsGifPickerOpen(false);
 
     const copied = await copyTextToClipboard(item.url);
@@ -1109,7 +1343,14 @@ export function ChatWorkspace({
       setShareCodeError('Enter a valid 6-digit Friend Code (numbers 0-9 only).');
       return;
     }
-    onSendContactMessage(activeThread.code, cleaned, sharedName);
+    const currentReply = replyingTo ?? undefined;
+    onSendContactMessage(
+      activeThread.code,
+      cleaned,
+      sharedName,
+      currentReply ? { replyTo: currentReply } : undefined
+    );
+    setReplyingTo(null);
     setShareCodeInput('');
     setShareNameInput('');
     setShareCodeError(null);
@@ -1288,7 +1529,14 @@ export function ChatWorkspace({
               setMicError('Voice recording is too large to send. Please keep voice notes under ~45 seconds.');
               return;
             }
-            onSendVoiceMessage(targetCode, reader.result, durationSec);
+            const voiceReply = replyingToRef.current ?? undefined;
+            onSendVoiceMessage(
+              targetCode,
+              reader.result,
+              durationSec,
+              voiceReply ? { replyTo: voiceReply } : undefined
+            );
+            setReplyingTo(null);
           }
         };
         reader.readAsDataURL(blob);
@@ -1352,8 +1600,14 @@ export function ChatWorkspace({
       if (key === 'holdSpaceToRecord' && value === false) {
         setIsSpaceRecordConfirmOpen(false);
       }
+      if (key === 'liveVoiceCaptions' && typeof value === 'boolean') {
+        onUpdateQuinnSetting('liveVoiceCaptions', value);
+      }
+      if (key === 'autoMinimizeOnSwitch' && typeof value === 'boolean') {
+        onUpdateQuinnSetting('autoMinimizeCalls', value);
+      }
     },
-    []
+    [onUpdateQuinnSetting]
   );
 
   const handleUpdateChatSetting = useCallback(
@@ -1376,6 +1630,26 @@ export function ChatWorkspace({
       if (key === 'holdSpaceToRecord' && value === false) {
         setIsSpaceRecordConfirmOpen(false);
       }
+    },
+    []
+  );
+
+  const handleClearChatSetting = useCallback(
+    <K extends keyof ChatPreferencesOverride>(chatCode: string, key: K) => {
+      setPerChatOverrides((prev) => {
+        const current = prev[chatCode];
+        if (!current || current[key] === undefined) return prev;
+        const updatedEntry = { ...current };
+        delete updatedEntry[key];
+        const next = { ...prev };
+        if (Object.keys(updatedEntry).length === 0) {
+          delete next[chatCode];
+        } else {
+          next[chatCode] = updatedEntry;
+        }
+        persistPerChatOverrides(next);
+        return next;
+      });
     },
     []
   );
@@ -1408,6 +1682,43 @@ export function ChatWorkspace({
     });
   }, []);
 
+  const handleQuoteMessage = useCallback((quote: QuotedMessageRef) => {
+    setReplyingTo(quote);
+    setIsAttachMenuOpen(false);
+    setIsEmojiPickerOpen(false);
+    setIsGifPickerOpen(false);
+    setIsQuickMessagesOpen(false);
+    setIsShareContactOpen(false);
+    window.requestAnimationFrame(() => {
+      draftInputRef.current?.focus();
+    });
+  }, []);
+
+  const handleReplyPrivately = useCallback(
+    (quote: QuotedMessageRef) => {
+      if (!isValidFriendCode(quote.senderCode) || quote.senderCode === profile.code) return;
+      const currentActive = activeChatCodeRef.current ? threads[activeChatCodeRef.current] : undefined;
+      const enriched: QuotedMessageRef = currentActive?.isGroup
+        ? {
+            ...quote,
+            fromGroupCode: quote.fromGroupCode || currentActive.code,
+            fromGroupName: quote.fromGroupName || currentActive.name,
+          }
+        : quote;
+      pendingReplyRef.current = { targetCode: quote.senderCode, quote: enriched };
+      if (activeChatCodeRef.current === quote.senderCode) {
+        setReplyingTo(enriched);
+        pendingReplyRef.current = null;
+      }
+      setMobileShowChats(false);
+      onStartChatWithCode(quote.senderCode, quote.senderName);
+      window.requestAnimationFrame(() => {
+        draftInputRef.current?.focus();
+      });
+    },
+    [onStartChatWithCode, profile.code, threads]
+  );
+
   const handleSendQuickMessage = useCallback(
     (text: string) => {
       if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
@@ -1421,9 +1732,15 @@ export function ChatWorkspace({
         isTypingSentRef.current = false;
         onTypingChange(activeThread.code, false);
       }
-      onSendMessage(activeThread.code, clean);
+      const currentReply = replyingTo ?? undefined;
+      const currentFont = composerFontStyle !== 'default' ? composerFontStyle : undefined;
+      onSendMessage(activeThread.code, clean, {
+        replyTo: currentReply,
+        fontStyle: currentFont,
+      });
+      setReplyingTo(null);
     },
-    [activeThread, onSendMessage, onTypingChange]
+    [activeThread, composerFontStyle, onSendMessage, onTypingChange, replyingTo]
   );
 
   const handleConfirmSpaceRecordStart = useCallback(() => {
@@ -1453,7 +1770,22 @@ export function ChatWorkspace({
   ]);
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      applyFormatWrap('**');
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+      e.preventDefault();
+      applyFormatWrap('*');
+      return;
+    }
     if (e.key === 'Escape') {
+      if (replyingTo) {
+        e.preventDefault();
+        setReplyingTo(null);
+        return;
+      }
       e.currentTarget.blur();
       return;
     }
@@ -1491,31 +1823,80 @@ export function ChatWorkspace({
     }
   }, []);
 
-  const matchedMessageIds = useMemo(() => {
+  const isSearchFilterActive = Boolean(
+    isChatSearchOpen && (chatSearchQuery.trim().length > 0 || chatSearchTypeFilter !== 'all')
+  );
+
+  const matchedMessages = useMemo(() => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return [];
-    const q = chatSearchQuery.trim().toLowerCase();
-    if (!q) return [];
-    return activeThread.messages
-      .filter((msg) => {
-        const haystackParts = [
-          msg.text,
-          msg.senderName,
-          msg.fileName ?? '',
-          msg.sharedName ?? '',
-          msg.sharedCode ?? '',
-          msg.poll ? [msg.poll.question, ...msg.poll.options.map((o) => o.text)].join(' ') : '',
-          msg.kind === 'poll' ? 'poll' : '',
-          msg.kind === 'voice' ? 'voice note audio' : '',
-          msg.kind === 'image' ? 'gif meme image' : '',
-          msg.kind === 'video' ? 'video' : '',
-          msg.kind === 'file' ? 'file attachment' : '',
-        ];
-        return haystackParts.some((part) => part.toLowerCase().includes(q));
-      })
-      .map((msg) => msg.id);
-  }, [activeThread, chatSearchQuery]);
+    const trimmed = chatSearchQuery.trim().toLowerCase();
+    const hasQuery = trimmed.length > 0;
+    const hasTypeFilter = chatSearchTypeFilter !== 'all';
+    if (!hasQuery && !hasTypeFilter) return [];
+
+    const queryTerms = hasQuery ? trimmed.split(/\s+/).filter(Boolean) : [];
+
+    return activeThread.messages.filter((msg) => {
+      if (hasTypeFilter) {
+        const msgKind = msg.kind ?? 'text';
+        if (chatSearchTypeFilter === 'text' && msgKind !== 'text' && msgKind !== 'contact') {
+          return false;
+        }
+        if (chatSearchTypeFilter === 'media' && msgKind !== 'image' && msgKind !== 'video') {
+          return false;
+        }
+        if (chatSearchTypeFilter === 'files' && msgKind !== 'file') {
+          return false;
+        }
+        if (chatSearchTypeFilter === 'voice' && msgKind !== 'voice') {
+          return false;
+        }
+        if (chatSearchTypeFilter === 'polls' && msgKind !== 'poll') {
+          return false;
+        }
+      }
+
+      if (!hasQuery) return true;
+
+      const haystack = [
+        msg.text,
+        msg.senderName,
+        msg.senderCode,
+        msg.fileName ?? '',
+        msg.sharedName ?? '',
+        msg.sharedCode ?? '',
+        msg.replyTo?.text ?? '',
+        msg.replyTo?.senderName ?? '',
+        msg.replyTo?.fromGroupName ?? '',
+        msg.poll ? [msg.poll.question, ...msg.poll.options.map((o) => o.text)].join(' ') : '',
+        msg.kind === 'poll' ? 'poll' : '',
+        msg.kind === 'voice' ? 'voice note audio' : '',
+        msg.kind === 'image' ? 'gif meme image photo' : '',
+        msg.kind === 'video' ? 'video' : '',
+        msg.kind === 'file' ? 'file attachment document' : '',
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      if (haystack.includes(trimmed)) return true;
+      return queryTerms.every((term) => haystack.includes(term));
+    });
+  }, [activeThread, chatSearchQuery, chatSearchTypeFilter]);
+
+  const matchedMessageIds = useMemo(
+    () => matchedMessages.map((msg) => msg.id),
+    [matchedMessages]
+  );
 
   const matchedMessageIdSet = useMemo(() => new Set(matchedMessageIds), [matchedMessageIds]);
+
+  const displayedMessages = useMemo(() => {
+    if (!activeThread) return [];
+    if (isSearchFilterActive && chatSearchMode === 'filter') {
+      return matchedMessages;
+    }
+    return activeThread.messages;
+  }, [activeThread, chatSearchMode, isSearchFilterActive, matchedMessages]);
 
   useEffect(() => {
     if (matchedMessageIds.length === 0) {
@@ -1523,7 +1904,7 @@ export function ChatWorkspace({
       return;
     }
     setActiveSearchMatchIdx(matchedMessageIds.length - 1);
-  }, [chatSearchQuery, activeChatCode, matchedMessageIds.length]);
+  }, [chatSearchQuery, chatSearchTypeFilter, activeChatCode, matchedMessageIds.length]);
 
   const safeSearchMatchIdx =
     matchedMessageIds.length > 0
@@ -1541,7 +1922,7 @@ export function ChatWorkspace({
         block: 'center',
       });
     }
-  }, [isChatSearchOpen, activeSearchMatchId]);
+  }, [isChatSearchOpen, activeSearchMatchId, chatSearchMode]);
 
   const pinnedMessages = useMemo(() => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return [];
@@ -1584,6 +1965,20 @@ export function ChatWorkspace({
     []
   );
 
+  const handleShowMatchInChat = useCallback(
+    (messageId: string) => {
+      setChatSearchMode('highlight');
+      const idx = matchedMessageIds.indexOf(messageId);
+      if (idx !== -1) {
+        setActiveSearchMatchIdx(idx);
+      }
+      window.requestAnimationFrame(() => {
+        handleJumpToMessage(messageId);
+      });
+    },
+    [handleJumpToMessage, matchedMessageIds]
+  );
+
   const handleToggleChatSearch = useCallback(() => {
     setIsChatSearchOpen((prev) => {
       const next = !prev;
@@ -1594,6 +1989,7 @@ export function ChatWorkspace({
         });
       } else {
         setChatSearchQuery('');
+        setChatSearchTypeFilter('all');
         setActiveSearchMatchIdx(0);
       }
       return next;
@@ -1603,7 +1999,17 @@ export function ChatWorkspace({
   const handleCloseChatSearch = useCallback(() => {
     setIsChatSearchOpen(false);
     setChatSearchQuery('');
+    setChatSearchTypeFilter('all');
     setActiveSearchMatchIdx(0);
+  }, []);
+
+  const handleResetChatSearchFilters = useCallback(() => {
+    setChatSearchQuery('');
+    setChatSearchTypeFilter('all');
+    setActiveSearchMatchIdx(0);
+    window.requestAnimationFrame(() => {
+      chatSearchInputRef.current?.focus();
+    });
   }, []);
 
   const handleStepSearchMatch = useCallback(
@@ -1980,7 +2386,7 @@ export function ChatWorkspace({
               <div
                 role="dialog"
                 aria-label="Auto Message settings"
-                className="absolute right-0 top-10 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                className="animate-popover-enter absolute right-0 top-10 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -2145,7 +2551,7 @@ export function ChatWorkspace({
             id="mobile-workspace-menu"
             data-mobile-menu
             aria-label="Phone navigation menu"
-            className="absolute inset-x-0 top-full z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto border-b border-slate-200 bg-white px-4 py-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:hidden"
+            className="animate-drawer-enter absolute inset-x-0 top-full z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto border-b border-slate-200 bg-white px-4 py-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:hidden"
           >
             <div className="space-y-4">
               {/* Session Identity & Avatar Edit */}
@@ -2268,7 +2674,7 @@ export function ChatWorkspace({
                 </button>
 
                 {isMobileAutoEditorOpen && (
-                  <form onSubmit={handleSaveAutoMessage} className="mt-2.5 space-y-2">
+                  <form onSubmit={handleSaveAutoMessage} className="animate-panel-enter mt-2.5 space-y-2">
                     <textarea
                       rows={2}
                       maxLength={280}
@@ -2313,11 +2719,12 @@ export function ChatWorkspace({
               <div className="space-y-2">
                 <button
                   type="button"
+                  data-no-press-scale="true"
                   onClick={() => {
                     setIsMobileMenuOpen(false);
                     setIsAccountModalOpen(true);
                   }}
-                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="ui-press-subtle flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   <span className="flex items-center gap-2">
                     {accountCode && authToken ? (
@@ -2335,11 +2742,12 @@ export function ChatWorkspace({
                 {/* App-wide Settings & Quick Controls */}
                 <button
                   type="button"
+                  data-no-press-scale="true"
                   onClick={() => {
                     setIsMobileMenuOpen(false);
                     setIsAppSettingsOpen(true);
                   }}
-                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                  className="ui-press-subtle flex min-h-[44px] w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                 >
                   <span className="flex items-center gap-2">
                     <Settings2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
@@ -2374,11 +2782,12 @@ export function ChatWorkspace({
 
                 <button
                   type="button"
+                  data-no-press-scale="true"
                   onClick={() => {
                     setIsMobileMenuOpen(false);
                     onLeaveSession();
                   }}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 px-3.5 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                  className="ui-press-subtle flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 px-3.5 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
                 >
                   <LogOut className="h-4 w-4" />
                   Switch Name or Friend Code
@@ -2391,7 +2800,7 @@ export function ChatWorkspace({
 
       {isMobileMenuOpen && (
         <div
-          className="fixed inset-0 z-30 bg-slate-950/45 md:hidden"
+          className="animate-backdrop-enter fixed inset-0 z-30 bg-slate-950/45 md:hidden"
           aria-hidden="true"
           onClick={() => setIsMobileMenuOpen(false)}
         />
@@ -2404,13 +2813,16 @@ export function ChatWorkspace({
         autoMessageConfig={autoMessageConfig}
         accountCode={accountCode}
         authToken={authToken}
+        quinnSettings={quinnSettings}
         onAccountAuthenticated={onAccountAuthenticated}
+        onAccountUpdated={onAccountUpdated}
         onTokenRefreshed={onTokenRefreshed}
       />
 
       <ProfileSettingsModal
         isOpen={isProfileModalOpen}
         profile={profile}
+        quinnSettings={quinnSettings}
         onClose={() => setIsProfileModalOpen(false)}
         onSaveProfile={onUpdateProfile}
       />
@@ -2467,6 +2879,10 @@ export function ChatWorkspace({
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
         onOpenAccountModal={() => setIsAccountModalOpen(true)}
         onOpenAutoMessage={() => setIsAutoPopoverOpen(true)}
+        onOpenQuinnControls={() => {
+          setIsAppSettingsOpen(false);
+          onOpenQuinnControls();
+        }}
         onToggleAwayMode={handleToggleAwayMode}
         onToggleDark={onToggleDark}
         onToggleCompactMode={onToggleCompactMode}
@@ -2483,6 +2899,7 @@ export function ChatWorkspace({
           appPrefs,
           callOverride
         );
+        const activeRingtoneDef = getRingtoneById(effectiveCallSettings.ringtoneId);
         return (
           <CallOverlay
             session={callSession}
@@ -2502,6 +2919,19 @@ export function ChatWorkspace({
             expandSignal={callExpandSignal}
             showPfpWhenVideoOff={effectiveCallSettings.showPfpWhenVideoOff}
             autoMinimizeOnSwitch={effectiveCallSettings.autoMinimizeOnSwitch}
+            ringtoneName={activeRingtoneDef.name}
+            isRingtoneSilent={activeRingtoneDef.id === 'silent'}
+            isRingtoneMuted={isCallRingtoneMuted}
+            isRingtoneBlocked={isCallRingtoneBlocked}
+            onToggleMuteRingtone={() => setIsCallRingtoneMuted((prev) => !prev)}
+            onUnlockRingtoneAudio={() => {
+              void unlockRingtoneAudio().then((unlocked) => {
+                if (unlocked) {
+                  setIsCallRingtoneBlocked(false);
+                  setRingtoneUnlockNonce((n) => n + 1);
+                }
+              });
+            }}
             onToggleShowPfpWhenVideoOff={() => {
               const next = !effectiveCallSettings.showPfpWhenVideoOff;
               if (callOverride?.showPfpWhenVideoOff !== undefined) {
@@ -2535,7 +2965,7 @@ export function ChatWorkspace({
       {callNotice && (
         <div
           role="status"
-          className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-200 sm:px-6"
+          className="animate-banner-enter shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-200 sm:px-6"
         >
           <div className="mx-auto flex items-center justify-between gap-3">
             <span>{callNotice}</span>
@@ -2557,7 +2987,7 @@ export function ChatWorkspace({
           role="region"
           aria-live="polite"
           aria-label="Incoming connection request"
-          className="shrink-0 border-b border-blue-200 bg-blue-50 px-4 py-3 dark:border-blue-900/80 dark:bg-blue-950/60 sm:px-6"
+          className="animate-banner-enter shrink-0 border-b border-blue-200 bg-blue-50 px-4 py-3 dark:border-blue-900/80 dark:bg-blue-950/60 sm:px-6"
         >
           <div className="mx-auto flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
@@ -2738,7 +3168,7 @@ export function ChatWorkspace({
         >
           {!activeThread ? (
             <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
-              <div className="w-full max-w-xl space-y-6">
+              <div className="animate-panel-enter w-full max-w-xl space-y-6">
                 {sortedThreads.length > 0 && (
                   <div className="flex items-center justify-between md:hidden">
                     <button
@@ -2865,7 +3295,7 @@ export function ChatWorkspace({
                     )}
 
                     {connectError && (
-                      <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+                      <p role="alert" className="animate-banner-enter text-xs font-medium text-red-600 dark:text-red-400">
                         {connectError}
                       </p>
                     )}
@@ -3041,7 +3471,7 @@ export function ChatWorkspace({
                             <div
                               role="dialog"
                               aria-label="Group members"
-                              className="absolute right-0 top-11 z-40 max-h-[80dvh] w-84 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+                              className="animate-popover-enter absolute right-0 top-11 z-40 max-h-[80dvh] w-84 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
@@ -3062,11 +3492,12 @@ export function ChatWorkspace({
 
                               <button
                                 type="button"
+                                data-no-press-scale="true"
                                 onClick={() => {
                                   setIsGroupMembersOpen(false);
                                   setIsGroupInviteOpen(true);
                                 }}
-                                className="mt-3 flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950"
+                                className="ui-press-subtle mt-3 flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 px-3 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950"
                               >
                                 <QrCode className="h-3.5 w-3.5" />
                                 <span>Share Invite Link &amp; QR Code</span>
@@ -3440,6 +3871,9 @@ export function ChatWorkspace({
                         onUpdateChatSetting={(key, value) =>
                           handleUpdateChatSetting(activeThread.code, key, value)
                         }
+                        onClearChatSetting={(key) =>
+                          handleClearChatSetting(activeThread.code, key)
+                        }
                         onResetChatSettings={() => handleResetChatSettings(activeThread.code)}
                       />
                     </div>
@@ -3447,74 +3881,147 @@ export function ChatWorkspace({
                 )}
               </div>
 
-              {/* In-Chat Search Bar */}
+              {/* In-Chat Keyword Search & Filter Bar */}
               {canMessageActiveThread && isChatSearchOpen && (
                 <div
                   role="search"
-                  aria-label="Search messages in this chat"
-                  className="shrink-0 border-b border-slate-200 bg-slate-50/90 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
+                  aria-label="Filter and search messages in this chat"
+                  className="animate-drawer-enter shrink-0 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
                 >
-                  <div className="mx-auto flex max-w-3xl items-center gap-2">
-                    <div className="relative min-w-0 flex-1">
-                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
-                      <input
-                        ref={chatSearchInputRef}
-                        type="search"
-                        value={chatSearchQuery}
-                        onChange={(e) => setChatSearchQuery(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') {
-                            e.preventDefault();
-                            handleCloseChatSearch();
-                          } else if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleStepSearchMatch(e.shiftKey ? -1 : 1);
-                          }
-                        }}
-                        placeholder="Search messages in this chat..."
-                        aria-label="Search messages in this chat"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-                      />
+                  <div className="mx-auto max-w-3xl space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative min-w-[180px] flex-1">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
+                        <input
+                          ref={chatSearchInputRef}
+                          type="search"
+                          value={chatSearchQuery}
+                          onChange={(e) => setChatSearchQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              handleCloseChatSearch();
+                            } else if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleStepSearchMatch(e.shiftKey ? -1 : 1);
+                            }
+                          }}
+                          placeholder="Filter by keyword, sender, filename, or quote..."
+                          aria-label="Filter messages by keyword"
+                          className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+                        />
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="Search display mode"
+                        className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800 shrink-0"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setChatSearchMode('filter')}
+                          aria-pressed={chatSearchMode === 'filter'}
+                          className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            chatSearchMode === 'filter'
+                              ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                              : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          <ListFilter className="h-3 w-3" />
+                          <span>Filter</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setChatSearchMode('highlight')}
+                          aria-pressed={chatSearchMode === 'highlight'}
+                          className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            chatSearchMode === 'highlight'
+                              ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                              : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          <span>Highlight</span>
+                        </button>
+                      </div>
+
+                      {isSearchFilterActive && (
+                        <span className="shrink-0 font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                          {matchedMessageIds.length > 0
+                            ? chatSearchMode === 'filter'
+                              ? `${matchedMessageIds.length} ${matchedMessageIds.length === 1 ? 'match' : 'matches'}`
+                              : `${safeSearchMatchIdx + 1} / ${matchedMessageIds.length}`
+                            : '0 matches'}
+                        </span>
+                      )}
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={matchedMessageIds.length === 0}
+                          onClick={() => handleStepSearchMatch(-1)}
+                          aria-label="Previous match"
+                          title="Previous match (Shift+Enter)"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 sm:h-8 sm:w-8"
+                        >
+                          <ChevronUp className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={matchedMessageIds.length === 0}
+                          onClick={() => handleStepSearchMatch(1)}
+                          aria-label="Next match"
+                          title="Next match (Enter)"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 sm:h-8 sm:w-8"
+                        >
+                          <ChevronDown className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCloseChatSearch}
+                          aria-label="Close message filter"
+                          title="Close search (Esc)"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:h-8 sm:w-8"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
 
-                    {chatSearchQuery.trim().length > 0 && (
-                      <span className="shrink-0 font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                        {matchedMessageIds.length > 0
-                          ? `${safeSearchMatchIdx + 1} / ${matchedMessageIds.length}`
-                          : '0 matches'}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div
+                        role="group"
+                        aria-label="Filter by message type"
+                        className="flex flex-wrap items-center gap-1"
+                      >
+                        {CHAT_SEARCH_TYPE_OPTIONS.map((opt) => {
+                          const active = chatSearchTypeFilter === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setChatSearchTypeFilter(opt.id)}
+                              aria-pressed={active}
+                              className={`min-h-[28px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                active
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white text-slate-600 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        disabled={matchedMessageIds.length === 0}
-                        onClick={() => handleStepSearchMatch(-1)}
-                        aria-label="Previous match"
-                        title="Previous match (Shift+Enter)"
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 sm:h-8 sm:w-8"
-                      >
-                        <ChevronUp className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={matchedMessageIds.length === 0}
-                        onClick={() => handleStepSearchMatch(1)}
-                        aria-label="Next match"
-                        title="Next match (Enter)"
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 sm:h-8 sm:w-8"
-                      >
-                        <ChevronDown className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCloseChatSearch}
-                        aria-label="Close message search"
-                        title="Close search (Esc)"
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:h-8 sm:w-8"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
+                      {isSearchFilterActive && (
+                        <button
+                          type="button"
+                          onClick={handleResetChatSearchFilters}
+                          className="text-[11px] font-semibold text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap"
+                        >
+                          Clear filter
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -3522,7 +4029,7 @@ export function ChatWorkspace({
 
               {/* Pinned Messages Banner */}
               {canMessageActiveThread && currentPinnedMessage && (
-                <div className="shrink-0 border-b border-amber-200/80 bg-amber-50/70 px-3 py-2 dark:border-amber-900/50 dark:bg-amber-950/25 sm:px-6">
+                <div className="animate-banner-enter shrink-0 border-b border-amber-200/80 bg-amber-50/70 px-3 py-2 dark:border-amber-900/50 dark:bg-amber-950/25 sm:px-6">
                   <div className="mx-auto max-w-3xl">
                     <div className="flex items-center justify-between gap-2">
                       <button
@@ -3593,7 +4100,7 @@ export function ChatWorkspace({
                     </div>
 
                     {isPinnedDrawerOpen && pinnedMessages.length > 1 && (
-                      <div className="mt-2 max-h-40 space-y-1 overflow-y-auto border-t border-amber-200/70 pt-2 dark:border-amber-900/50">
+                      <div className="animate-panel-enter mt-2 max-h-40 space-y-1 overflow-y-auto border-t border-amber-200/70 pt-2 dark:border-amber-900/50">
                         {pinnedMessages.map((pinnedMsg, idx) => (
                           <div
                             key={pinnedMsg.id}
@@ -3641,7 +4148,7 @@ export function ChatWorkspace({
               >
                 {activeThread.connectionStatus !== 'accepted' ? (
                   <div className="flex h-full flex-col items-center justify-center text-center">
-                    <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+                    <div className="animate-panel-enter max-w-md rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
                       {activeThread.connectionStatus === 'pending_outgoing' && (
                         <>
                           <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -3742,42 +4249,101 @@ export function ChatWorkspace({
                           </>
                         )}
                       </div>
+                    ) : isSearchFilterActive && chatSearchMode === 'filter' && displayedMessages.length === 0 ? (
+                      <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+                        <div className="animate-panel-enter max-w-sm rounded-2xl border border-slate-200 bg-white px-6 py-5 dark:border-slate-800 dark:bg-slate-900">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            No messages match your filter
+                          </p>
+                          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                            {chatSearchQuery.trim()
+                              ? `No messages containing "${chatSearchQuery.trim()}" were found in this chat.`
+                              : 'No messages of that type exist in this chat yet.'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={handleResetChatSearchFilters}
+                            className="mt-4 inline-flex min-h-[38px] items-center justify-center rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                          >
+                            Clear Search &amp; Filters
+                          </button>
+                        </div>
+                      </div>
                     ) : (
-                      <div className={`flex flex-col ${effectiveCompactMode ? 'space-y-1.5' : 'space-y-4'}`}>
-                        {activeThread.messages.map((msg) => (
-                          <MessageBubble
-                            key={msg.id}
-                            message={msg}
-                            myCode={profile.code}
-                            threadCode={activeThread.code}
-                            isGroup={activeThread.isGroup}
-                            groupCreatorCode={activeThread.createdByCode}
-                            compactMode={effectiveCompactMode}
-                            voiceVisualizerStyle={voiceVisualizerStyle}
-                            voiceLineDensity={voiceLineDensity}
-                            liveVoiceCaptions={liveVoiceCaptions}
-                            contactStatuses={contactStatuses}
-                            isPickerOpen={openReactionMessageId === msg.id}
-                            isUrlCopied={copiedMediaMessageId === msg.id}
-                            searchQuery={isChatSearchOpen ? chatSearchQuery : ''}
-                            isSearchMatch={isChatSearchOpen && matchedMessageIdSet.has(msg.id)}
-                            isActiveSearchMatch={
-                              isChatSearchOpen && activeSearchMatchId === msg.id
-                            }
-                            isJumpHighlighted={jumpHighlightedMessageId === msg.id}
-                            onTogglePicker={handleToggleReactionPicker}
-                            onClosePicker={handleCloseReactionPicker}
-                            onOpenFullReactionPicker={handleOpenFullReactionPicker}
-                            onToggleReaction={onToggleReaction}
-                            onTogglePin={onTogglePinMessage}
-                            onCopyMediaUrl={handleCopyMessageMediaUrl}
-                            onPreviewImage={(url, title) => setPreviewImage({ url, title })}
-                            onAddContact={handleAddContactFromMessage}
-                            onVotePoll={activeThread.isGroup ? onVoteGroupPoll : undefined}
-                            onToggleClosePoll={activeThread.isGroup ? onCloseGroupPoll : undefined}
-                            registerMessageRef={registerMessageRef}
-                          />
-                        ))}
+                      <div className="space-y-3">
+                        {isSearchFilterActive && chatSearchMode === 'filter' && (
+                          <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                            <span className="tabular-nums">
+                              Showing{' '}
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                {displayedMessages.length}
+                              </span>{' '}
+                              of {activeThread.messages.length} messages
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setChatSearchMode('highlight')}
+                              className="font-semibold text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap"
+                            >
+                              Show all in chat
+                            </button>
+                          </div>
+                        )}
+                        <div className={`flex flex-col ${effectiveCompactMode ? 'space-y-1.5' : 'space-y-4'}`}>
+                          {displayedMessages.map((msg) => (
+                            <div key={msg.id} className="space-y-1">
+                              {isSearchFilterActive && chatSearchMode === 'filter' && (
+                                <div
+                                  className={`flex ${
+                                    msg.senderCode === profile.code ? 'justify-end' : 'justify-start'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleShowMatchInChat(msg.id)}
+                                    className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                                  >
+                                    Show in chat
+                                  </button>
+                                </div>
+                              )}
+                              <MessageBubble
+                                message={msg}
+                                myCode={profile.code}
+                                threadCode={activeThread.code}
+                                isGroup={activeThread.isGroup}
+                                groupCreatorCode={activeThread.createdByCode}
+                                compactMode={effectiveCompactMode}
+                                voiceVisualizerStyle={voiceVisualizerStyle}
+                                voiceLineDensity={voiceLineDensity}
+                                liveVoiceCaptions={liveVoiceCaptions}
+                                contactStatuses={contactStatuses}
+                                isPickerOpen={openReactionMessageId === msg.id}
+                                isUrlCopied={copiedMediaMessageId === msg.id}
+                                searchQuery={isChatSearchOpen ? chatSearchQuery : ''}
+                                isSearchMatch={isChatSearchOpen && matchedMessageIdSet.has(msg.id)}
+                                isActiveSearchMatch={
+                                  isChatSearchOpen && activeSearchMatchId === msg.id
+                                }
+                                isJumpHighlighted={jumpHighlightedMessageId === msg.id}
+                                onTogglePicker={handleToggleReactionPicker}
+                                onClosePicker={handleCloseReactionPicker}
+                                onOpenFullReactionPicker={handleOpenFullReactionPicker}
+                                onToggleReaction={onToggleReaction}
+                                onTogglePin={onTogglePinMessage}
+                                onCopyMediaUrl={handleCopyMessageMediaUrl}
+                                onPreviewImage={(url, title) => setPreviewImage({ url, title })}
+                                onAddContact={handleAddContactFromMessage}
+                                onVotePoll={activeThread.isGroup ? onVoteGroupPoll : undefined}
+                                onToggleClosePoll={activeThread.isGroup ? onCloseGroupPoll : undefined}
+                                onQuoteMessage={handleQuoteMessage}
+                                onReplyPrivately={activeThread.isGroup ? handleReplyPrivately : undefined}
+                                onJumpToMessage={handleJumpToMessage}
+                                registerMessageRef={registerMessageRef}
+                              />
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
 
@@ -3818,7 +4384,7 @@ export function ChatWorkspace({
               {isDragOverChat && canMessageActiveThread && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-4 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/90 text-center dark:bg-slate-900/90"
+                  className="animate-backdrop-enter pointer-events-none absolute inset-4 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/90 text-center dark:bg-slate-900/90"
                 >
                   <FileUp className="h-9 w-9 text-blue-600 dark:text-blue-400" />
                   <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -3833,7 +4399,7 @@ export function ChatWorkspace({
               {/* Image Lightbox Modal */}
               {previewImage && (
                 <div
-                  className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4"
+                  className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-xs"
                   role="dialog"
                   aria-modal="true"
                   aria-label={previewImage.title}
@@ -3843,7 +4409,7 @@ export function ChatWorkspace({
                     }
                   }}
                 >
-                  <div className="relative flex max-h-[90dvh] max-w-4xl flex-col items-center gap-3">
+                  <div className="animate-overlay-enter relative flex max-h-[90dvh] max-w-4xl flex-col items-center gap-3">
                     <div className="flex w-full items-center justify-between gap-4 text-white">
                       <span className="truncate text-sm font-medium">{previewImage.title}</span>
                       <div className="flex items-center gap-2 shrink-0">
@@ -3910,7 +4476,7 @@ export function ChatWorkspace({
                 <div
                   role="region"
                   aria-label="Scheduled messages"
-                  className="shrink-0 border-t border-slate-200 bg-slate-50/90 px-4 py-2 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
+                  className="animate-panel-enter shrink-0 border-t border-slate-200 bg-slate-50/90 px-4 py-2 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
                 >
                   <div className="mx-auto max-w-3xl">
                     <div className="flex items-center justify-between gap-2">
@@ -3964,7 +4530,7 @@ export function ChatWorkspace({
                     </div>
 
                     {isScheduledDrawerOpen && (
-                      <div className="mt-2 max-h-52 divide-y divide-slate-200/80 overflow-y-auto border-t border-slate-200 pt-1 dark:divide-slate-800 dark:border-slate-800">
+                      <div className="animate-panel-enter mt-2 max-h-52 divide-y divide-slate-200/80 overflow-y-auto border-t border-slate-200 pt-1 dark:divide-slate-800 dark:border-slate-800">
                         {activeThreadScheduled.map((item) => (
                           <div
                             key={item.id}
@@ -4042,7 +4608,7 @@ export function ChatWorkspace({
                 />
 
                 {micError && (
-                  <div className="mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+                  <div className="animate-toast-enter mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
                     <span>{micError}</span>
                     <button
                       type="button"
@@ -4058,7 +4624,7 @@ export function ChatWorkspace({
                 {scheduleNotice && (
                   <div
                     role="alert"
-                    className="mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300"
+                    className="animate-toast-enter mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300"
                   >
                     <span>{scheduleNotice}</span>
                     <button
@@ -4073,7 +4639,7 @@ export function ChatWorkspace({
                 )}
 
                 {attachmentError && (
-                  <div className="mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+                  <div className="animate-toast-enter mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
                     <span>{attachmentError}</span>
                     <button
                       type="button"
@@ -4089,7 +4655,7 @@ export function ChatWorkspace({
                 {isUploadingAttachment && (
                   <div
                     role="status"
-                    className="mx-auto mb-2.5 flex max-w-3xl items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
+                    className="animate-toast-enter mx-auto mb-2.5 flex max-w-3xl items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
                   >
                     <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     <span>Uploading attachment...</span>
@@ -4099,7 +4665,7 @@ export function ChatWorkspace({
                 {mediaNotice && (
                   <div
                     role="status"
-                    className="mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                    className="animate-toast-enter mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
                   >
                     <span className="flex items-center gap-1.5">
                       <Check className="h-3.5 w-3.5 shrink-0" />
@@ -4117,7 +4683,7 @@ export function ChatWorkspace({
                 )}
 
                 {isRecording ? (
-                  <div className="mx-auto flex max-w-3xl flex-col gap-2.5 rounded-xl border border-red-200 bg-red-50/75 px-3.5 py-2.5 dark:border-red-900/70 dark:bg-red-950/35 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4">
+                  <div className="animate-panel-enter mx-auto flex max-w-3xl flex-col gap-2.5 rounded-xl border border-red-200 bg-red-50/75 px-3.5 py-2.5 dark:border-red-900/70 dark:bg-red-950/35 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4">
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <span
                         className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-600 animate-pulse"
@@ -4163,7 +4729,7 @@ export function ChatWorkspace({
                 ) : isPreparingRecording ? (
                   <div
                     role="status"
-                    className="mx-auto flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/75 px-3.5 py-2.5 dark:border-red-900/70 dark:bg-red-950/35 sm:px-4"
+                    className="animate-panel-enter mx-auto flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/75 px-3.5 py-2.5 dark:border-red-900/70 dark:bg-red-950/35 sm:px-4"
                   >
                     <div className="flex items-center gap-2.5 text-xs font-semibold text-red-700 dark:text-red-300">
                       <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-600 animate-pulse" aria-hidden="true" />
@@ -4182,7 +4748,7 @@ export function ChatWorkspace({
                   <div
                     role="region"
                     aria-label="Confirm Spacebar voice recording"
-                    className="mx-auto flex max-w-3xl flex-col gap-2.5 rounded-xl border border-blue-200 bg-blue-50/85 px-3.5 py-2.5 dark:border-blue-900/70 dark:bg-blue-950/45 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4"
+                    className="animate-panel-enter mx-auto flex max-w-3xl flex-col gap-2.5 rounded-xl border border-blue-200 bg-blue-50/85 px-3.5 py-2.5 dark:border-blue-900/70 dark:bg-blue-950/45 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
@@ -4264,16 +4830,17 @@ export function ChatWorkspace({
                         data-attach-menu
                         role="menu"
                         aria-label="Send attachment or media"
-                        className="absolute bottom-full left-0 z-40 mb-3 w-60 max-w-full rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+                        className="animate-popover-enter absolute bottom-full left-0 z-40 mb-3 w-60 max-w-full rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
                       >
                         <button
                           type="button"
                           role="menuitem"
+                          data-no-press-scale="true"
                           onClick={() => {
                             setIsAttachMenuOpen(false);
                             mediaFileInputRef.current?.click();
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <Image className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
                           <div className="min-w-0">
@@ -4287,11 +4854,12 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           role="menuitem"
+                          data-no-press-scale="true"
                           onClick={() => {
                             setIsAttachMenuOpen(false);
                             anyFileInputRef.current?.click();
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <FileUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                           <div className="min-w-0">
@@ -4307,11 +4875,12 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           role="menuitem"
+                          data-no-press-scale="true"
                           onClick={() => {
                             setIsAttachMenuOpen(false);
                             setIsGifPickerOpen(true);
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <ImagePlus className="h-4 w-4 text-purple-600 dark:text-purple-400 shrink-0" />
                           <span className="font-semibold">GIF &amp; Memes</span>
@@ -4320,11 +4889,12 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           role="menuitem"
+                          data-no-press-scale="true"
                           onClick={() => {
                             setIsAttachMenuOpen(false);
                             setIsShareContactOpen(true);
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <UserPlus className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
                           <span className="font-semibold">Share Friend Code</span>
@@ -4334,11 +4904,12 @@ export function ChatWorkspace({
                           <button
                             type="button"
                             role="menuitem"
+                            data-no-press-scale="true"
                             onClick={() => {
                               setIsAttachMenuOpen(false);
                               setIsCreatePollOpen(true);
                             }}
-                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                            className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                           >
                             <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
                             <span className="font-semibold">Community Poll</span>
@@ -4353,7 +4924,7 @@ export function ChatWorkspace({
                         data-share-contact-popover
                         role="dialog"
                         aria-label="Share a Friend Code"
-                        className="absolute bottom-full left-0 z-40 mb-3 max-h-[70dvh] w-80 max-w-full overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+                        className="animate-popover-enter absolute bottom-full left-0 z-40 mb-3 max-h-[70dvh] w-80 max-w-full overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
@@ -4475,12 +5046,120 @@ export function ChatWorkspace({
 
                           <button
                             type="submit"
-                            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 sm:min-h-[40px] whitespace-nowrap"
+                            data-no-press-scale="true"
+                            className="ui-press-subtle inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 sm:min-h-[40px] whitespace-nowrap"
                           >
                             <Send className="h-3.5 w-3.5" />
                             Send Friend Code
                           </button>
                         </form>
+                      </div>
+                    )}
+
+                    {replyingTo && (
+                      <div
+                        role="status"
+                        className="animate-banner-enter mb-2 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/75 px-3 py-2 text-xs dark:border-blue-900/60 dark:bg-blue-950/35"
+                      >
+                        <div className="min-w-0 flex-1 border-l-2 border-blue-600 pl-2.5 dark:border-blue-400">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Reply className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
+                            <span className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                              Replying to{' '}
+                              {replyingTo.senderCode === profile.code ? 'You' : replyingTo.senderName}
+                            </span>
+                            {replyingTo.fromGroupName && (
+                              <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-950/70 dark:text-purple-300">
+                                Private reply · {replyingTo.fromGroupName}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 truncate text-[11px] text-slate-600 dark:text-slate-300">
+                            {replyingTo.text}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setReplyingTo(null)}
+                          aria-label="Cancel quote reply"
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-blue-100 hover:text-slate-700 dark:hover:bg-blue-900/50 dark:hover:text-slate-200"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Inline Formatting & Font Style Controls */}
+                    {canMessageActiveThread && (
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => applyFormatWrap('**')}
+                            title="Bold (Ctrl/Cmd+B)"
+                            aria-label="Make selected text bold"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          >
+                            <Bold className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyFormatWrap('*')}
+                            title="Italic (Ctrl/Cmd+I)"
+                            aria-label="Make selected text italic"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          >
+                            <Italic className="h-3.5 w-3.5" />
+                          </button>
+
+                          <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+
+                          <label htmlFor="composer-font-select" className="sr-only">
+                            Message font style
+                          </label>
+                          <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                            <Type className="h-3 w-3 text-slate-500 dark:text-slate-400" />
+                            <select
+                              id="composer-font-select"
+                              value={composerFontStyle}
+                              onChange={(e) =>
+                                setComposerFontStyle(e.target.value as MessageFontStyle)
+                              }
+                              className="bg-transparent text-[11px] font-medium text-slate-800 focus:outline-none dark:text-slate-100"
+                            >
+                              <option value="default" className="bg-white dark:bg-slate-900">
+                                Default Font
+                              </option>
+                              <option value="serif" className="bg-white dark:bg-slate-900">
+                                Editorial Serif
+                              </option>
+                              <option value="mono" className="bg-white dark:bg-slate-900">
+                                Monospace
+                              </option>
+                              <option value="rounded" className="bg-white dark:bg-slate-900">
+                                Rounded
+                              </option>
+                              <option value="handwritten" className="bg-white dark:bg-slate-900">
+                                Handwritten
+                              </option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="hidden items-center gap-2 sm:flex">
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                            **bold** · *italic*
+                          </span>
+                          <button
+                            type="button"
+                            onClick={onOpenQuinnControls}
+                            title="Manage Quinn AI & automation features"
+                            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            <span>Quinn Auto</span>
+                          </button>
+                        </div>
                       </div>
                     )}
 
@@ -4504,7 +5183,7 @@ export function ChatWorkspace({
                             ? 'Type a message, paste an image, or drop a file...'
                             : 'Waiting for connection acceptance...'
                         }
-                        className="w-full min-w-0 max-h-36 min-h-[44px] resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900 sm:flex-1 sm:px-4 md:flex-none lg:flex-1"
+                        className={`msg-font-${composerFontStyle} w-full min-w-0 max-h-36 min-h-[44px] resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900 sm:flex-1 sm:px-4 md:flex-none lg:flex-1`}
                       />
 
                       <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end md:justify-between lg:justify-end shrink-0">
@@ -4631,7 +5310,7 @@ export function ChatWorkspace({
 
                 {fullReactionTargetMessageId && activeThread && (
                   <div
-                    className="fixed inset-0 z-40 bg-slate-950/35"
+                    className="animate-backdrop-enter fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-xs"
                     aria-hidden="true"
                   />
                 )}
@@ -4656,6 +5335,11 @@ export function ChatWorkspace({
           )}
         </main>
       </div>
+
+      <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-1.5 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 sm:px-6">
+        <span>Chatter Lite · Private 1-on-1 &amp; group messaging</span>
+        <span>Made by Riddhimaan Dev and Krithikesh Sarkar</span>
+      </footer>
     </div>
   );
 }

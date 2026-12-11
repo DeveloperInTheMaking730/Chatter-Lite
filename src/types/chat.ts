@@ -131,6 +131,28 @@ export interface GroupHistoryPolicy {
   since?: number;
 }
 
+export type MessageFontStyle = 'default' | 'serif' | 'mono' | 'rounded' | 'handwritten';
+
+export interface QuotedMessageRef {
+  id: string;
+  senderCode: string;
+  senderName: string;
+  kind?: MessageKind;
+  text: string;
+  fromGroupCode?: string;
+  fromGroupName?: string;
+}
+
+export interface QuinnAutomationSettings {
+  moderateUsernames: boolean;
+  moderateAvatars: boolean;
+  autoCompressImages: boolean;
+  liveVoiceCaptions: boolean;
+  autoAwayReply: boolean;
+  adaptiveChatStyle: boolean;
+  autoMinimizeCalls: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   chatCode: string;
@@ -138,6 +160,8 @@ export interface ChatMessage {
   senderName: string;
   kind?: MessageKind;
   text: string;
+  fontStyle?: MessageFontStyle;
+  replyTo?: QuotedMessageRef;
   audioDataUrl?: string;
   audioDurationSec?: number;
   mediaUrl?: string;
@@ -233,6 +257,7 @@ export interface DispatchedScheduledMessage extends ScheduledMessageRecord {
 export type ServerOutboundEvent =
   | { type: 'registered'; code: string; name: string; avatar?: string | null }
   | { type: 'register_error'; message: string }
+  | { type: 'profile_update_error'; message: string }
   | {
       type: 'peer_status';
       code: string;
@@ -271,6 +296,8 @@ export type ServerOutboundEvent =
       toCode: string;
       kind?: MessageKind;
       text: string;
+      fontStyle?: MessageFontStyle;
+      replyTo?: QuotedMessageRef;
       audioDataUrl?: string;
       audioDurationSec?: number;
       mediaUrl?: string;
@@ -474,6 +501,8 @@ export type ClientInboundEvent =
       toCode: string;
       kind?: MessageKind;
       text: string;
+      fontStyle?: MessageFontStyle;
+      replyTo?: QuotedMessageRef;
       audioDataUrl?: string;
       audioDurationSec?: number;
       mediaUrl?: string;
@@ -586,6 +615,8 @@ export type ClientInboundEvent =
       fromName: string;
       kind?: MessageKind;
       text: string;
+      fontStyle?: MessageFontStyle;
+      replyTo?: QuotedMessageRef;
       audioDataUrl?: string;
       audioDurationSec?: number;
       mediaUrl?: string;

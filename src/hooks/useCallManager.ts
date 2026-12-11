@@ -251,6 +251,16 @@ export function useCallManager({
           pc.iceConnectionState === 'failed'
         ) {
           if (pc.connectionState !== 'closed') {
+            const me = profileRef.current;
+            if (me) {
+              transportRef.current?.send({
+                type: 'call_end',
+                callId,
+                fromCode: me.code,
+                toCode: peerCode,
+                reason: 'error',
+              });
+            }
             showNotice('Call connection failed. Please try again.');
           }
           cleanupCallResources();

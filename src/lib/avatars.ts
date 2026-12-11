@@ -139,7 +139,7 @@ const CUSTOM_AVATAR_DATA_URL_REGEX =
   /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 
 export const MAX_AVATAR_DATA_URL_CHARS = 52_000;
-export const MAX_AVATAR_INPUT_BYTES = 10 * 1024 * 1024;
+export const MAX_AVATAR_INPUT_BYTES = 80 * 1024 * 1024;
 
 export function makePresetAvatarValue(id: string): string {
   return `preset:${id}`;
@@ -181,19 +181,86 @@ function loadHtmlImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
   });
 }
 
+function drawSteppedSquareCrop(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
+  targetSize: number
+): HTMLCanvasElement {
+  const cropSize = Math.min(srcWidth, srcHeight);
+  const sx = Math.floor((srcWidth - cropSize) / 2);
+  const sy = Math.floor((srcHeight - cropSize) / 2);
+
+  // For 4K/8K images, progressively halve onto an offscreen canvas to avoid single-pass aliasing
+  let currentCanvas = document.createElement('canvas');
+  let currentSize = Math.min(cropSize, Math.max(targetSize * 4, 1024));
+  if (cropSize <= targetSize * 2) {
+    currentSize = targetSize;
+  }
+
+  currentCanvas.width = currentSize;
+  currentCanvas.height = currentSize;
+  const initCtx = currentCanvas.getContext('2d');
+  if (!initCtx) {
+    throw new Error('Canvas image processing is unavailable in this browser.');
+  }
+  initCtx.imageSmoothingEnabled = true;
+  initCtx.imageSmoothingQuality = 'high';
+  initCtx.drawImage(source, sx, sy, cropSize, cropSize, 0, 0, currentSize, currentSize);
+
+  while (currentSize > targetSize * 2) {
+    const nextSize = Math.max(targetSize, Math.floor(currentSize / 2));
+    const stepCanvas = document.createElement('canvas');
+    stepCanvas.width = nextSize;
+    stepCanvas.height = nextSize;
+    const stepCtx = stepCanvas.getContext('2d');
+    if (!stepCtx) break;
+    stepCtx.imageSmoothingEnabled = true;
+    stepCtx.imageSmoothingQuality = 'high';
+    stepCtx.drawImage(currentCanvas, 0, 0, currentSize, currentSize, 0, 0, nextSize, nextSize);
+    currentCanvas.width = 0;
+    currentCanvas.height = 0;
+    currentCanvas = stepCanvas;
+    currentSize = nextSize;
+  }
+
+  if (currentSize !== targetSize) {
+    const finalCanvas = document.createElement('canvas');
+    finalCanvas.width = targetSize;
+    finalCanvas.height = targetSize;
+    const finalCtx = finalCanvas.getContext('2d');
+    if (!finalCtx) {
+      return currentCanvas;
+    }
+    finalCtx.imageSmoothingEnabled = true;
+    finalCtx.imageSmoothingQuality = 'high';
+    finalCtx.drawImage(currentCanvas, 0, 0, currentSize, currentSize, 0, 0, targetSize, targetSize);
+    currentCanvas.width = 0;
+    currentCanvas.height = 0;
+    return finalCanvas;
+  }
+
+  return currentCanvas;
+}
+
 /**
- * Validates a user-selected JPG or PNG file, center-crops it to a square,
- * resizes it cleanly on a canvas, and returns a compact JPEG/PNG Data URL.
+ * Validates a user-selected JPG, PNG, or WebP file (including 4K/8K photos),
+ * center-crops it to a square with stepped downsampling, and returns a compact JPEG/PNG Data URL.
  */
 export async function processProfileImageFile(file: File): Promise<string> {
   const lowerName = file.name.toLowerCase();
   const isAllowedMime =
     file.type === 'image/jpeg' ||
     file.type === 'image/png' ||
-    (!file.type && (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.png')));
+    file.type === 'image/webp' ||
+    (!file.type &&
+      (lowerName.endsWith('.jpg') ||
+        lowerName.endsWith('.jpeg') ||
+        lowerName.endsWith('.png') ||
+        lowerName.endsWith('.webp')));
 
   if (!isAllowedMime) {
-    throw new Error('Please choose a .jpg or .png image file.');
+    throw new Error('Please choose a .jpg, .png, or .webp image file.');
   }
 
   if (file.size <= 0) {
@@ -201,49 +268,65 @@ export async function processProfileImageFile(file: File): Promise<string> {
   }
 
   if (file.size > MAX_AVATAR_INPUT_BYTES) {
-    throw new Error('Image file must be 10 MB or smaller.');
+    throw new Error('Image file must be 80 MB or smaller.');
   }
 
-  const img = await loadHtmlImageFromBlob(file);
-  const srcWidth = img.naturalWidth || img.width;
-  const srcHeight = img.naturalHeight || img.height;
-  if (!srcWidth || !srcHeight) {
-    throw new Error('Invalid image dimensions.');
-  }
+  let bitmap: ImageBitmap | null = null;
+  let htmlImg: HTMLImageElement | null = null;
+  let srcWidth = 0;
+  let srcHeight = 0;
 
-  const cropSize = Math.min(srcWidth, srcHeight);
-  const sx = Math.floor((srcWidth - cropSize) / 2);
-  const sy = Math.floor((srcHeight - cropSize) / 2);
-
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Canvas image processing is unavailable in this browser.');
-  }
-
-  const sizes = [160, 128, 96];
-  const isPng = file.type === 'image/png' || lowerName.endsWith('.png');
-
-  for (const targetSize of sizes) {
-    canvas.width = targetSize;
-    canvas.height = targetSize;
-    ctx.clearRect(0, 0, targetSize, targetSize);
-    ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, targetSize, targetSize);
-
-    if (isPng) {
-      const pngUrl = canvas.toDataURL('image/png');
-      if (pngUrl.length <= MAX_AVATAR_DATA_URL_CHARS && isCustomAvatarDataUrl(pngUrl)) {
-        return pngUrl;
+  try {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(file);
+        srcWidth = bitmap.width;
+        srcHeight = bitmap.height;
+      } catch {
+        bitmap = null;
       }
     }
 
-    for (const quality of [0.85, 0.72, 0.58]) {
-      const jpegUrl = canvas.toDataURL('image/jpeg', quality);
-      if (jpegUrl.length <= MAX_AVATAR_DATA_URL_CHARS && isCustomAvatarDataUrl(jpegUrl)) {
-        return jpegUrl;
+    if (!bitmap) {
+      htmlImg = await loadHtmlImageFromBlob(file);
+      srcWidth = htmlImg.naturalWidth || htmlImg.width;
+      srcHeight = htmlImg.naturalHeight || htmlImg.height;
+    }
+
+    const source: CanvasImageSource | null = bitmap ?? htmlImg;
+    if (!source || !srcWidth || !srcHeight) {
+      throw new Error('Invalid image dimensions.');
+    }
+
+    const sizes = [192, 160, 128, 96];
+    const isPng = file.type === 'image/png' || lowerName.endsWith('.png');
+
+    for (const targetSize of sizes) {
+      const canvas = drawSteppedSquareCrop(source, srcWidth, srcHeight, targetSize);
+      try {
+        if (isPng) {
+          const pngUrl = canvas.toDataURL('image/png');
+          if (pngUrl.length <= MAX_AVATAR_DATA_URL_CHARS && isCustomAvatarDataUrl(pngUrl)) {
+            return pngUrl;
+          }
+        }
+
+        for (const quality of [0.88, 0.78, 0.68, 0.56]) {
+          const jpegUrl = canvas.toDataURL('image/jpeg', quality);
+          if (jpegUrl.length <= MAX_AVATAR_DATA_URL_CHARS && isCustomAvatarDataUrl(jpegUrl)) {
+            return jpegUrl;
+          }
+        }
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
       }
     }
-  }
 
-  throw new Error('Image is too detailed to fit avatar size limits. Please try a simpler JPG or PNG.');
+    throw new Error('Image is too detailed to fit avatar size limits. Please try a simpler image.');
+  } finally {
+    if (bitmap) {
+      bitmap.close();
+    }
+  }
 }

@@ -10,10 +10,21 @@ import {
   ShieldCheck,
   Shrink,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from 'lucide-react';
+import {
+  clampRingtoneVolume,
+  DEFAULT_RINGTONE_ID,
+  DEFAULT_RINGTONE_VOLUME,
+  getRingtoneById,
+  sanitizeRingtoneId,
+  stopRingtonePreview,
+  type RingtoneId,
+} from '../lib/ringtones';
 import type { AutoMessageConfig, UserProfile } from '../types/chat';
 import type { QuickMessagesViewMode } from './QuickMessagePanel';
+import { RingtoneLibraryPanel } from './RingtoneLibraryPanel';
 import { UserAvatar } from './UserAvatar';
 import type { VoiceVisualizerStyle } from './VoiceWaveformVisualizer';
 
@@ -29,6 +40,9 @@ const VOICE_LIVE_CAPTIONS_STORAGE_KEY = 'chatterlite_voice_live_captions_v1';
 const SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY = 'chatterlite_call_pfp_cam_off_v1';
 const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
 const QUICK_MESSAGES_MODE_STORAGE_KEY = 'chatterlite_quick_msg_mode_v1';
+const RINGTONE_ID_STORAGE_KEY = 'chatterlite_ringtone_id_v1';
+const RINGTONE_VOLUME_STORAGE_KEY = 'chatterlite_ringtone_volume_v1';
+const RINGBACK_ENABLED_STORAGE_KEY = 'chatterlite_ringback_enabled_v1';
 const PER_CHAT_SETTINGS_STORAGE_KEY = 'chatterlite_per_chat_settings_v1';
 
 export interface AppPreferences {
@@ -40,6 +54,9 @@ export interface AppPreferences {
   showPfpWhenVideoOff: boolean;
   autoMinimizeOnSwitch: boolean;
   quickMessagesMode: QuickMessagesViewMode;
+  ringtoneId: RingtoneId;
+  ringtoneVolume: number;
+  ringbackEnabled: boolean;
 }
 
 export interface ChatPreferencesOverride {
@@ -52,6 +69,7 @@ export interface ChatPreferencesOverride {
   showPfpWhenVideoOff?: boolean;
   autoMinimizeOnSwitch?: boolean;
   quickMessagesMode?: QuickMessagesViewMode;
+  ringtoneId?: RingtoneId;
 }
 
 export interface ResolvedChatSettings extends AppPreferences {
@@ -73,6 +91,9 @@ export function readInitialAppPreferences(): AppPreferences {
     const showPfpRaw = localStorage.getItem(SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY);
     const autoMinRaw = localStorage.getItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY);
     const quickModeRaw = localStorage.getItem(QUICK_MESSAGES_MODE_STORAGE_KEY);
+    const ringtoneIdRaw = localStorage.getItem(RINGTONE_ID_STORAGE_KEY);
+    const ringtoneVolumeRaw = localStorage.getItem(RINGTONE_VOLUME_STORAGE_KEY);
+    const ringbackRaw = localStorage.getItem(RINGBACK_ENABLED_STORAGE_KEY);
 
     return {
       holdSpaceToRecord: holdSpaceRaw === null ? true : holdSpaceRaw === 'true',
@@ -85,6 +106,11 @@ export function readInitialAppPreferences(): AppPreferences {
       showPfpWhenVideoOff: showPfpRaw !== 'false',
       autoMinimizeOnSwitch: autoMinRaw === 'true',
       quickMessagesMode: quickModeRaw === 'buttons' ? 'buttons' : 'wheel',
+      ringtoneId: ringtoneIdRaw ? sanitizeRingtoneId(ringtoneIdRaw) : DEFAULT_RINGTONE_ID,
+      ringtoneVolume: ringtoneVolumeRaw
+        ? clampRingtoneVolume(Number(ringtoneVolumeRaw))
+        : DEFAULT_RINGTONE_VOLUME,
+      ringbackEnabled: ringbackRaw === null ? true : ringbackRaw === 'true',
     };
   } catch {
     return {
@@ -96,6 +122,9 @@ export function readInitialAppPreferences(): AppPreferences {
       showPfpWhenVideoOff: true,
       autoMinimizeOnSwitch: false,
       quickMessagesMode: 'wheel',
+      ringtoneId: DEFAULT_RINGTONE_ID,
+      ringtoneVolume: DEFAULT_RINGTONE_VOLUME,
+      ringbackEnabled: true,
     };
   }
 }
@@ -129,6 +158,15 @@ export function persistAppPreference<K extends keyof AppPreferences>(
         break;
       case 'quickMessagesMode':
         localStorage.setItem(QUICK_MESSAGES_MODE_STORAGE_KEY, String(value));
+        break;
+      case 'ringtoneId':
+        localStorage.setItem(RINGTONE_ID_STORAGE_KEY, String(value));
+        break;
+      case 'ringtoneVolume':
+        localStorage.setItem(RINGTONE_VOLUME_STORAGE_KEY, String(value));
+        break;
+      case 'ringbackEnabled':
+        localStorage.setItem(RINGBACK_ENABLED_STORAGE_KEY, String(value));
         break;
     }
   } catch {
@@ -172,6 +210,9 @@ export function readPerChatOverrides(): Record<string, ChatPreferencesOverride> 
       if (entry.quickMessagesMode === 'wheel' || entry.quickMessagesMode === 'buttons') {
         item.quickMessagesMode = entry.quickMessagesMode;
       }
+      if (typeof entry.ringtoneId === 'string') {
+        item.ringtoneId = sanitizeRingtoneId(entry.ringtoneId);
+      }
       if (Object.keys(item).length > 0) {
         clean[code] = item;
       }
@@ -208,6 +249,9 @@ export function resolveEffectiveChatSettings(
       showPfpWhenVideoOff: override?.showPfpWhenVideoOff ?? appPrefs.showPfpWhenVideoOff,
       autoMinimizeOnSwitch: override?.autoMinimizeOnSwitch ?? appPrefs.autoMinimizeOnSwitch,
       quickMessagesMode: override?.quickMessagesMode ?? appPrefs.quickMessagesMode,
+      ringtoneId: override?.ringtoneId ?? appPrefs.ringtoneId,
+      ringtoneVolume: appPrefs.ringtoneVolume,
+      ringbackEnabled: appPrefs.ringbackEnabled,
     },
   };
 }
@@ -290,6 +334,7 @@ interface AppSettingsModalProps {
   onOpenProfileModal: () => void;
   onOpenAccountModal: () => void;
   onOpenAutoMessage: () => void;
+  onOpenQuinnControls?: () => void;
   onToggleAwayMode: () => void;
   onToggleDark: () => void;
   onToggleCompactMode: () => void;
@@ -312,6 +357,7 @@ export function AppSettingsModal({
   onOpenProfileModal,
   onOpenAccountModal,
   onOpenAutoMessage,
+  onOpenQuinnControls,
   onToggleAwayMode,
   onToggleDark,
   onToggleCompactMode,
@@ -320,7 +366,10 @@ export function AppSettingsModal({
   onLeaveSession,
 }: AppSettingsModalProps) {
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      stopRingtonePreview();
+      return;
+    }
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -328,14 +377,17 @@ export function AppSettingsModal({
       }
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      stopRingtonePreview();
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-xs sm:p-4"
+      className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-xs sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -376,11 +428,12 @@ export function AppSettingsModal({
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               <button
                 type="button"
+                data-no-press-scale="true"
                 onClick={() => {
                   onClose();
                   onOpenProfileModal();
                 }}
-                className="flex min-h-[44px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:opacity-80"
+                className="ui-press-subtle flex min-h-[44px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:opacity-80"
               >
                 <span className="flex min-w-0 items-center gap-2.5">
                   <UserAvatar name={profile.name} avatar={profile.avatar} size="sm" />
@@ -398,11 +451,12 @@ export function AppSettingsModal({
 
               <button
                 type="button"
+                data-no-press-scale="true"
                 onClick={() => {
                   onClose();
                   onOpenAccountModal();
                 }}
-                className="flex min-h-[44px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:opacity-80"
+                className="ui-press-subtle flex min-h-[44px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:opacity-80"
               >
                 <span className="flex items-center gap-2.5">
                   {accountCode && authToken ? (
@@ -618,10 +672,10 @@ export function AppSettingsModal({
 
           <hr className="border-slate-200 dark:border-slate-800" />
 
-          {/* Video Calls */}
-          <section className="space-y-1">
+          {/* Video & Call Ringtones */}
+          <section className="space-y-2.5">
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Video Calls
+              Calls &amp; Ringtone Library
             </h3>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               <SettingSwitchRow
@@ -638,6 +692,19 @@ export function AppSettingsModal({
                 checked={appPrefs.autoMinimizeOnSwitch}
                 onToggle={() =>
                   onUpdateAppPref('autoMinimizeOnSwitch', !appPrefs.autoMinimizeOnSwitch)
+                }
+              />
+            </div>
+
+            <div className="pt-1">
+              <RingtoneLibraryPanel
+                selectedRingtoneId={appPrefs.ringtoneId}
+                volume={appPrefs.ringtoneVolume}
+                ringbackEnabled={appPrefs.ringbackEnabled}
+                onSelectRingtone={(id) => onUpdateAppPref('ringtoneId', id)}
+                onChangeVolume={(vol) => onUpdateAppPref('ringtoneVolume', vol)}
+                onToggleRingback={() =>
+                  onUpdateAppPref('ringbackEnabled', !appPrefs.ringbackEnabled)
                 }
               />
             </div>
@@ -691,6 +758,41 @@ export function AppSettingsModal({
               </div>
             </div>
           </section>
+
+          {onOpenQuinnControls && (
+            <>
+              <hr className="border-slate-200 dark:border-slate-800" />
+              <section className="space-y-1.5">
+                <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Automation &amp; Safety
+                </h3>
+                <button
+                  type="button"
+                  data-no-press-scale="true"
+                  onClick={() => {
+                    onClose();
+                    onOpenQuinnControls();
+                  }}
+                  className="ui-press-subtle flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-left transition-colors hover:bg-blue-100/70 dark:border-blue-900/60 dark:bg-blue-950/35 dark:hover:bg-blue-950/60"
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Sparkles className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Quinn AI &amp; Auto Controls
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        Moderation, 4K compression, captions &amp; away automation
+                      </span>
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                    Manage
+                  </span>
+                </button>
+              </section>
+            </>
+          )}
         </div>
 
         {/* Footer */}
@@ -732,6 +834,7 @@ interface ChatSettingsPopoverProps {
     key: K,
     value: NonNullable<ChatPreferencesOverride[K]>
   ) => void;
+  onClearChatSetting?: <K extends keyof ChatPreferencesOverride>(key: K) => void;
   onResetChatSettings: () => void;
 }
 
@@ -744,10 +847,14 @@ export function ChatSettingsPopover({
   customCount,
   onClose,
   onUpdateChatSetting,
+  onClearChatSetting,
   onResetChatSettings,
 }: ChatSettingsPopoverProps) {
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      stopRingtonePreview();
+      return;
+    }
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -755,16 +862,20 @@ export function ChatSettingsPopover({
       }
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      stopRingtonePreview();
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+  const activeRingtoneDef = getRingtoneById(resolved.ringtoneId);
 
   return (
     <div
       role="dialog"
       aria-label={`Chat settings for ${peerName}`}
-      className="fixed inset-x-3 top-16 z-40 max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80 sm:max-h-[75dvh]"
+      className="animate-popover-enter fixed inset-x-3 top-16 z-40 max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80 sm:max-h-[75dvh]"
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
@@ -986,6 +1097,23 @@ export function ChatSettingsPopover({
               Buttons
             </button>
           </div>
+        </div>
+        <div className="py-2.5">
+          <div className="mb-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Ringtone for this chat ({activeRingtoneDef.name})
+          </div>
+          <RingtoneLibraryPanel
+            compact
+            selectedRingtoneId={resolved.ringtoneId}
+            volume={resolved.ringtoneVolume}
+            isCustomized={override?.ringtoneId !== undefined}
+            onSelectRingtone={(id) => onUpdateChatSetting('ringtoneId', id)}
+            onResetOverride={
+              override?.ringtoneId !== undefined && onClearChatSetting
+                ? () => onClearChatSetting('ringtoneId')
+                : undefined
+            }
+          />
         </div>
       </div>
     </div>

@@ -208,7 +208,7 @@ export function CreateGroupModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+      className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-group-title"
@@ -218,7 +218,7 @@ export function CreateGroupModal({
         }
       }}
     >
-      <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="animate-overlay-enter flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400">
@@ -289,7 +289,7 @@ export function CreateGroupModal({
         <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
             {mode === 'join' ? (
-              <div>
+              <div key="join" className="animate-panel-enter">
                 <label
                   htmlFor="group-invite-link-input"
                   className="text-xs font-semibold text-slate-700 dark:text-slate-200"
@@ -313,7 +313,7 @@ export function CreateGroupModal({
                 </p>
               </div>
             ) : (
-              <>
+              <div key="create" className="animate-panel-enter space-y-4">
             <div>
               <div className="flex items-center justify-between">
                 <label
@@ -431,8 +431,9 @@ export function CreateGroupModal({
                       <button
                         key={contact.code}
                         type="button"
+                        data-no-press-scale="true"
                         onClick={() => toggleContactMember(contact)}
-                        className={`flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                        className={`ui-press-subtle flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
                           isPicked
                             ? 'border-blue-500 bg-blue-50/80 text-blue-900 dark:border-blue-600 dark:bg-blue-950/50 dark:text-blue-100'
                             : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-200 dark:hover:bg-slate-800'
@@ -473,7 +474,7 @@ export function CreateGroupModal({
                 {selectedMembers.map((member) => (
                   <span
                     key={member.code}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    className="animate-chip-enter inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   >
                     <span className="max-w-[120px] truncate">{member.name}</span>
                     <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
@@ -534,13 +535,13 @@ export function CreateGroupModal({
                 />
               )}
             </div>
-              </>
+              </div>
             )}
 
             {error && (
               <p
                 role="alert"
-                className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                className="animate-banner-enter rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
               >
                 {error}
               </p>

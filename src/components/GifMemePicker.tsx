@@ -194,7 +194,7 @@ export function GifMemePicker({
       role="dialog"
       aria-label="GIF and Meme picker"
       data-gif-picker
-      className="animate-overlay-enter absolute bottom-full right-0 z-40 mb-3 flex w-[22rem] max-w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-[26rem]"
+      className="animate-popover-enter absolute bottom-full right-0 z-40 mb-3 flex w-[22rem] max-w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-[26rem]"
     >
       {/* Provider Tabs (KLIPY -> Memes -> GIPHY) */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
@@ -296,7 +296,7 @@ export function GifMemePicker({
             </p>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div key={activeTab} className="animate-panel-enter space-y-3">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {visibleItems.map((item) => {
                 const itemKey = `${item.provider}-${item.id}`;

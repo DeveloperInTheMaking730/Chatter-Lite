@@ -58,13 +58,20 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
     <button
       type="button"
       data-thread-item
+      data-no-press-scale="true"
       onClick={() => onSelect(thread.code)}
-      className={`chat-item-vis flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors ${
+      className={`chat-item-vis ui-press-subtle relative flex w-full items-start gap-3 px-4 py-3.5 text-left transition-[background-color,transform] duration-150 ${
         isSelected
-          ? 'bg-blue-50/70 dark:bg-blue-950/40'
+          ? 'bg-blue-50/75 dark:bg-blue-950/45'
           : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
       }`}
     >
+      <span
+        aria-hidden="true"
+        className={`absolute inset-y-2 left-0 w-[3px] rounded-r-full bg-blue-600 transition-transform duration-150 dark:bg-blue-400 ${
+          isSelected ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
+        }`}
+      />
       {isGroup ? (
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300">
           <Users className="h-5 w-5" aria-hidden="true" />

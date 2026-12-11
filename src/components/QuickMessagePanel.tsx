@@ -269,7 +269,7 @@ export function QuickMessagePanel({
       data-quick-messages-panel
       role="dialog"
       aria-label={`Quick messages for ${peerName}`}
-      className="animate-overlay-enter absolute bottom-full left-0 z-40 mb-3 flex max-h-[65dvh] w-[calc(100vw-1.5rem)] max-w-[24.5rem] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+      className="animate-popover-enter absolute bottom-full left-0 z-40 mb-3 flex max-h-[65dvh] w-[calc(100vw-1.5rem)] max-w-[24.5rem] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/85 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/65">
@@ -381,7 +381,7 @@ export function QuickMessagePanel({
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-3.5">
         {isEditing ? (
-          <div className="space-y-3">
+          <div key="editing" className="animate-panel-enter space-y-3">
             <div className="flex items-center justify-between gap-2">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {draftItems.length}/{MAX_QUICK_MESSAGES_PER_CHAT} quick replies saved for this chat
@@ -479,7 +479,7 @@ export function QuickMessagePanel({
             )}
           </div>
         ) : mode === 'wheel' ? (
-          <div className="flex flex-col items-center">
+          <div key="wheel" className="animate-panel-enter flex flex-col items-center">
             <div className="relative flex w-full max-w-[300px] items-center justify-center">
               {messages.length === 1 ? (
                 <button
@@ -619,14 +619,15 @@ export function QuickMessagePanel({
             </div>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div key="buttons" className="animate-panel-enter space-y-2.5">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {messages.map((msg, idx) => (
                 <button
                   key={`${idx}-${msg}`}
                   type="button"
+                  data-no-press-scale="true"
                   onClick={() => handleSend(msg)}
-                  className="group flex min-h-[44px] items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/75 px-3 py-2 text-left text-xs font-medium text-slate-800 transition-colors hover:border-blue-500 hover:bg-blue-50/70 hover:text-blue-800 dark:border-slate-700 dark:bg-slate-800/75 dark:text-slate-100 dark:hover:border-blue-500 dark:hover:bg-blue-950/50 dark:hover:text-blue-200 sm:min-h-[40px]"
+                  className="ui-press-subtle hover-lift group flex min-h-[44px] items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/75 px-3 py-2 text-left text-xs font-medium text-slate-800 hover:border-blue-500 hover:bg-blue-50/70 hover:text-blue-800 dark:border-slate-700 dark:bg-slate-800/75 dark:text-slate-100 dark:hover:border-blue-500 dark:hover:bg-blue-950/50 dark:hover:text-blue-200 sm:min-h-[40px]"
                 >
                   <span className="line-clamp-2 min-w-0 leading-snug">{msg}</span>
                   <Send className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-colors group-hover:text-blue-600 dark:text-slate-500 dark:group-hover:text-blue-400" />
