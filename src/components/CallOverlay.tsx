@@ -627,7 +627,8 @@ export function CallOverlay({
                     aria-hidden="true"
                   />
                   <span>
-                    {isVideoCall ? 'Video Call' : 'Voice Call'} · {statusLabel}
+                    {isVideoCall ? 'Video Call' : 'Voice Call'} ·{' '}
+                    {session.status === 'connected' ? `Call time ${statusLabel}` : statusLabel}
                   </span>
                 </p>
               </div>
@@ -955,7 +956,7 @@ export function CallOverlay({
                 )}
                 {(!isMinimized || !isVideoSwapped) && (
                   <span
-                    className={`pointer-events-none absolute font-medium text-white/85 drop-shadow ${
+                    className={`pointer-events-none absolute max-w-[calc(100%-1rem)] truncate rounded-md bg-slate-950/65 px-1.5 py-0.5 font-medium text-white/90 tabular-nums drop-shadow ${
                       isVideoSwapped
                         ? isVideoFullscreen
                           ? 'bottom-24 left-6 text-xs'
@@ -963,7 +964,9 @@ export function CallOverlay({
                         : 'bottom-1.5 left-2 text-[10px] sm:bottom-2 sm:left-2.5 sm:text-[11px]'
                     }`}
                   >
-                    You
+                    {!isMinimized && session.status === 'connected' && isMuted
+                      ? 'You · Muted'
+                      : 'You'}
                   </span>
                 )}
               </div>
@@ -1006,6 +1009,11 @@ export function CallOverlay({
               <p className="mt-4 font-mono text-base font-medium text-emerald-400 tabular-nums">
                 {statusLabel}
               </p>
+              {session.status === 'connected' && (
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Recording call time{isMuted ? ' · Mic muted' : ''}
+                </p>
+              )}
             </div>
           )}
 
@@ -1042,7 +1050,7 @@ export function CallOverlay({
               <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
                 {session.peerName}
               </p>
-              <p className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
+              <p className="truncate font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
                 {isVideoCall ? 'Video' : 'Voice'} · {statusLabel}
               </p>
             </div>

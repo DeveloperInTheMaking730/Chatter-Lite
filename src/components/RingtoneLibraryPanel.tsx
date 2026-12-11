@@ -8,6 +8,7 @@ import {
   playRingtonePreview,
   RINGTONE_LIBRARY,
   stopRingtonePreview,
+  updateRingtonePreviewVolume,
   type RingtoneId,
 } from '../lib/ringtones';
 
@@ -128,7 +129,11 @@ export function RingtoneLibraryPanel({
             max={MAX_RINGTONE_VOLUME}
             step={0.05}
             value={effectiveVolume}
-            onChange={(e) => onChangeVolume(clampRingtoneVolume(Number(e.target.value)))}
+            onChange={(e) => {
+              const nextVol = clampRingtoneVolume(Number(e.target.value));
+              updateRingtonePreviewVolume(nextVol);
+              onChangeVolume(nextVol);
+            }}
             aria-label="Ringtone volume"
             className="h-2 w-full cursor-pointer accent-blue-600"
           />
@@ -139,7 +144,7 @@ export function RingtoneLibraryPanel({
         role="radiogroup"
         aria-label="Call ringtone selection"
         className={`divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/60 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/50 ${
-          compact ? 'max-h-52 overflow-y-auto' : ''
+          compact ? 'max-h-52 overflow-y-auto' : 'max-h-72 overflow-y-auto'
         }`}
       >
         {RINGTONE_LIBRARY.map((tone) => {

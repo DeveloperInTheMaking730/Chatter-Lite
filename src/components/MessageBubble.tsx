@@ -12,13 +12,17 @@ import {
   Lock,
   Mail,
   MessageSquare,
+  Phone,
   Pin,
   PinOff,
   Plus,
   Reply,
+  ShieldAlert,
   SmilePlus,
   UserPlus,
+  Video,
 } from 'lucide-react';
+import { decryptUploadedFileToBlobUrl } from '../lib/e2ee';
 import { formatTime } from '../lib/friendCode';
 import {
   parseInlineFormattedText,
@@ -191,6 +195,12 @@ function getMessageFontClass(fontStyle?: MessageFontStyle): string {
 }
 
 function getQuotedSnippet(msg: ChatMessage): string {
+  if (msg.e2eeStatus === 'key_pending') {
+    return 'Encrypted message';
+  }
+  if (msg.e2eeStatus === 'decrypt_failed') {
+    return 'Encrypted message (unavailable)';
+  }
   if (msg.kind === 'voice') {
     return `Voice note (${msg.audioDurationSec ?? 0}s)`;
   }
@@ -291,6 +301,40 @@ export const MessageBubble = memo(function MessageBubble({
     left: number;
     width: number;
   } | null>(null);
+
+  const needsFileDecryption = Boolean(
+    message.fileEncryption &&
+      isSafeMediaUrl(message.mediaUrl) &&
+      message.e2eeStatus !== 'key_pending' &&
+      message.e2eeStatus !== 'decrypt_failed'
+  );
+  const [decryptedMediaUrl, setDecryptedMediaUrl] = useState<string | null>(null);
+  const [mediaDecryptError, setMediaDecryptError] = useState(false);
+
+  useEffect(() => {
+    if (!needsFileDecryption || !message.mediaUrl || !message.fileEncryption) {
+      setDecryptedMediaUrl(null);
+      setMediaDecryptError(false);
+      return;
+    }
+    let cancelled = false;
+    setDecryptedMediaUrl(null);
+    setMediaDecryptError(false);
+    void decryptUploadedFileToBlobUrl(message.mediaUrl, message.fileEncryption)
+      .then((blobUrl) => {
+        if (!cancelled) {
+          setDecryptedMediaUrl(blobUrl);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMediaDecryptError(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsFileDecryption, message.mediaUrl, message.fileEncryption]);
 
   // Track real-time poll vote changes so bars and vote counters animate smoothly
   const [animatedPollOptionIds, setAnimatedPollOptionIds] = useState<string[]>([]);
@@ -478,6 +522,8 @@ export const MessageBubble = memo(function MessageBubble({
       : '';
 
   const isLocalUpload = Boolean(message.mediaUrl && UPLOAD_MEDIA_URL_REGEX.test(message.mediaUrl));
+  const resolvedMediaUrl = needsFileDecryption ? decryptedMediaUrl : message.mediaUrl;
+  const isEncryptedUploadReady = Boolean(needsFileDecryption && decryptedMediaUrl);
   const formattedSize = formatFileSize(message.fileSize);
   const messageFontClass = getMessageFontClass(message.fontStyle);
 
@@ -525,6 +571,26 @@ export const MessageBubble = memo(function MessageBubble({
         <span className="font-mono text-[11px] tabular-nums">
           {formatTime(message.timestamp)}
         </span>
+        {(message.e2ee || message.e2eeStatus === 'decrypted') && (
+          <span
+            title={
+              message.e2eeStatus === 'key_pending'
+                ? 'Waiting for peer encryption key'
+                : message.e2eeStatus === 'decrypt_failed'
+                ? 'Unable to decrypt message'
+                : 'End-to-end encrypted'
+            }
+            className={`inline-flex items-center ${
+              message.e2eeStatus === 'decrypt_failed'
+                ? 'text-red-500 dark:text-red-400'
+                : message.e2eeStatus === 'key_pending'
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-emerald-600/85 dark:text-emerald-400/85'
+            }`}
+          >
+            <Lock className="h-2.5 w-2.5 shrink-0" aria-label="End-to-end encrypted" />
+          </span>
+        )}
         {message.isAutoMessage && (
           <>
             <span aria-hidden="true">·</span>
@@ -626,7 +692,25 @@ export const MessageBubble = memo(function MessageBubble({
               </p>
             </button>
           )}
-          {message.kind === 'voice' && message.audioDataUrl ? (
+          {message.e2eeStatus === 'key_pending' ? (
+            <span
+              className={`inline-flex items-center gap-1.5 italic ${
+                isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>Encrypted message — waiting for key exchange</span>
+            </span>
+          ) : message.e2eeStatus === 'decrypt_failed' ? (
+            <span
+              className={`inline-flex items-center gap-1.5 italic ${
+                isMine ? 'text-blue-100' : 'text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span>Unable to decrypt this message (different encryption key)</span>
+            </span>
+          ) : message.kind === 'voice' && message.audioDataUrl ? (
             <VoiceMessagePlayer
               audioDataUrl={message.audioDataUrl}
               durationSec={message.audioDurationSec}
@@ -635,13 +719,28 @@ export const MessageBubble = memo(function MessageBubble({
               lineDensity={voiceLineDensity}
               liveCaptionsEnabled={liveVoiceCaptions}
             />
-          ) : message.kind === 'image' && isSafeMediaUrl(message.mediaUrl) ? (
+          ) : (message.kind === 'image' || message.kind === 'video' || message.kind === 'file') &&
+            needsFileDecryption &&
+            !resolvedMediaUrl ? (
+            <div
+              className={`flex items-center gap-2 text-xs ${
+                isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {mediaDecryptError
+                  ? `Unable to decrypt ${message.fileName || 'attachment'}.`
+                  : `Decrypting ${message.fileName || 'attachment'}...`}
+              </span>
+            </div>
+          ) : message.kind === 'image' && resolvedMediaUrl && (isEncryptedUploadReady || isSafeMediaUrl(resolvedMediaUrl)) ? (
             <div className={compactMode ? 'space-y-1' : 'space-y-1.5'}>
               <button
                 type="button"
                 onClick={() =>
                   onPreviewImage?.(
-                    message.mediaUrl!,
+                    resolvedMediaUrl,
                     message.fileName || message.text || 'Image'
                   )
                 }
@@ -649,7 +748,7 @@ export const MessageBubble = memo(function MessageBubble({
                 className="block w-full overflow-hidden rounded-xl bg-slate-100/80 text-left dark:bg-slate-950/70"
               >
                 <img
-                  src={message.mediaUrl}
+                  src={resolvedMediaUrl}
                   alt={message.fileName || message.text || 'Shared image'}
                   loading="lazy"
                   decoding="async"
@@ -671,9 +770,22 @@ export const MessageBubble = memo(function MessageBubble({
                     : message.fileName || message.text}
                   {formattedSize ? ` · ${formattedSize}` : ''}
                 </span>
-                {isLocalUpload ? (
+                {isEncryptedUploadReady ? (
                   <a
-                    href={getFileDownloadHref(message.mediaUrl)}
+                    href={resolvedMediaUrl}
+                    download={message.fileName || 'image'}
+                    className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:py-0.5 ${
+                      isMine
+                        ? 'hover:bg-blue-500/50 text-white'
+                        : 'hover:bg-slate-100 text-slate-600 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Save</span>
+                  </a>
+                ) : isLocalUpload ? (
+                  <a
+                    href={getFileDownloadHref(resolvedMediaUrl)}
                     download={message.fileName || 'image'}
                     className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:py-0.5 ${
                       isMine
@@ -686,7 +798,7 @@ export const MessageBubble = memo(function MessageBubble({
                   </a>
                 ) : message.fileName ? (
                   <a
-                    href={message.mediaUrl}
+                    href={resolvedMediaUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     download={message.fileName}
@@ -702,7 +814,7 @@ export const MessageBubble = memo(function MessageBubble({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => onCopyMediaUrl(message.id, message.mediaUrl!)}
+                    onClick={() => onCopyMediaUrl(message.id, resolvedMediaUrl)}
                     title="Copy direct image URL"
                     className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:py-0.5 ${
                       isMine
@@ -725,10 +837,10 @@ export const MessageBubble = memo(function MessageBubble({
                 )}
               </div>
             </div>
-          ) : message.kind === 'video' && isSafeMediaUrl(message.mediaUrl) ? (
+          ) : message.kind === 'video' && resolvedMediaUrl && (isEncryptedUploadReady || isSafeMediaUrl(resolvedMediaUrl)) ? (
             <div className={compactMode ? 'space-y-1' : 'space-y-1.5'}>
               <video
-                src={message.mediaUrl}
+                src={resolvedMediaUrl}
                 controls
                 playsInline
                 preload="metadata"
@@ -755,10 +867,10 @@ export const MessageBubble = memo(function MessageBubble({
                   )}
                 </span>
                 <a
-                  href={getFileDownloadHref(message.mediaUrl)}
+                  href={isEncryptedUploadReady ? resolvedMediaUrl : getFileDownloadHref(resolvedMediaUrl)}
                   download={message.fileName || 'video'}
-                  target={isLocalUpload ? undefined : '_blank'}
-                  rel={isLocalUpload ? undefined : 'noopener noreferrer'}
+                  target={isLocalUpload || isEncryptedUploadReady ? undefined : '_blank'}
+                  rel={isLocalUpload || isEncryptedUploadReady ? undefined : 'noopener noreferrer'}
                   className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:py-0.5 ${
                     isMine
                       ? 'hover:bg-blue-500/50 text-white'
@@ -770,7 +882,7 @@ export const MessageBubble = memo(function MessageBubble({
                 </a>
               </div>
             </div>
-          ) : message.kind === 'file' && isSafeMediaUrl(message.mediaUrl) ? (
+          ) : message.kind === 'file' && resolvedMediaUrl && (isEncryptedUploadReady || isSafeMediaUrl(resolvedMediaUrl)) ? (
             <div className="flex w-full min-w-0 items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <div
@@ -803,10 +915,10 @@ export const MessageBubble = memo(function MessageBubble({
               </div>
 
               <a
-                href={getFileDownloadHref(message.mediaUrl)}
+                href={isEncryptedUploadReady ? resolvedMediaUrl : getFileDownloadHref(resolvedMediaUrl)}
                 download={message.fileName || 'attachment'}
-                target={isLocalUpload ? undefined : '_blank'}
-                rel={isLocalUpload ? undefined : 'noopener noreferrer'}
+                target={isLocalUpload || isEncryptedUploadReady ? undefined : '_blank'}
+                rel={isLocalUpload || isEncryptedUploadReady ? undefined : 'noopener noreferrer'}
                 aria-label={`Download ${message.fileName || 'file'}`}
                 className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap sm:h-8 sm:px-2.5 ${
                   isMine
@@ -1032,6 +1144,48 @@ export const MessageBubble = memo(function MessageBubble({
                         {isClosed ? 'Reopen Poll' : 'Close Poll'}
                       </button>
                     )}
+                  </div>
+                </div>
+              );
+            })()
+          ) : message.callRecord ? (
+            (() => {
+              const callRec = message.callRecord;
+              const secs = Math.max(0, Math.floor(callRec.durationSec));
+              const hrs = Math.floor(secs / 3600);
+              const mins = Math.floor((secs % 3600) / 60);
+              const remSecs = secs % 60;
+              const formattedDur =
+                hrs > 0
+                  ? `${hrs}:${mins.toString().padStart(2, '0')}:${remSecs.toString().padStart(2, '0')}`
+                  : `${mins.toString().padStart(2, '0')}:${remSecs.toString().padStart(2, '0')}`;
+              return (
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                      isMine
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    }`}
+                  >
+                    {callRec.callType === 'video' ? (
+                      <Video className="h-4 w-4" />
+                    ) : (
+                      <Phone className="h-4 w-4" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold">
+                      {callRec.callType === 'video' ? 'Video Call' : 'Voice Call'} ·{' '}
+                      {callRec.direction === 'outgoing' ? 'Outgoing' : 'Incoming'}
+                    </p>
+                    <p
+                      className={`font-mono text-[11px] tabular-nums ${
+                        isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Call duration: {formattedDur}
+                    </p>
                   </div>
                 </div>
               );

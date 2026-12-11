@@ -17,16 +17,18 @@ export function sanitizeQuinnAutomationSettings(
   fallback: QuinnAutomationSettings = DEFAULT_QUINN_AUTOMATION_SETTINGS
 ): QuinnAutomationSettings {
   if (!raw || typeof raw !== 'object') {
-    return { ...fallback };
+    return {
+      ...fallback,
+      moderateUsernames: true,
+      moderateAvatars: true,
+      autoCompressImages: true,
+    };
   }
   const obj = raw as Record<string, unknown>;
   return {
-    moderateUsernames:
-      typeof obj.moderateUsernames === 'boolean' ? obj.moderateUsernames : fallback.moderateUsernames,
-    moderateAvatars:
-      typeof obj.moderateAvatars === 'boolean' ? obj.moderateAvatars : fallback.moderateAvatars,
-    autoCompressImages:
-      typeof obj.autoCompressImages === 'boolean' ? obj.autoCompressImages : fallback.autoCompressImages,
+    moderateUsernames: true,
+    moderateAvatars: true,
+    autoCompressImages: true,
     liveVoiceCaptions:
       typeof obj.liveVoiceCaptions === 'boolean' ? obj.liveVoiceCaptions : fallback.liveVoiceCaptions,
     autoAwayReply:

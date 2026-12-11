@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Users } from 'lucide-react';
+import { Lock, Users } from 'lucide-react';
 import { formatTime } from '../lib/friendCode';
 import type { ChatThread, PresenceStatus } from '../types/chat';
 import { UserAvatar } from './UserAvatar';
@@ -7,6 +7,20 @@ import { UserAvatar } from './UserAvatar';
 function getThreadPresence(thread: ChatThread): PresenceStatus {
   if (thread.presence) return thread.presence;
   return thread.online ? 'online' : 'offline';
+}
+
+function formatSidebarTypingLabel(thread: ChatThread, fallbackName: string): string {
+  const names = Object.values(thread.typingPeers ?? {})
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (!thread.isGroup) {
+    if (names.length > 0) return `${names[0]} is typing...`;
+    return `${fallbackName} is typing...`;
+  }
+  if (names.length === 0) return 'Someone is typing...';
+  if (names.length === 1) return `${names[0]} is typing...`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} are typing...`;
+  return `${names[0]}, ${names[1]} +${names.length - 2} typing...`;
 }
 
 interface ThreadSidebarItemProps {
@@ -34,7 +48,11 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
   const presence = getThreadPresence(thread);
 
   const rawPreview = lastMessage
-    ? lastMessage.kind === 'poll' && lastMessage.poll
+    ? lastMessage.e2eeStatus === 'key_pending'
+      ? 'Encrypted message...'
+      : lastMessage.e2eeStatus === 'decrypt_failed'
+      ? 'Unable to decrypt message'
+      : lastMessage.kind === 'poll' && lastMessage.poll
       ? `Poll · ${lastMessage.poll.question}`
       : lastMessage.kind === 'video'
       ? `Video · ${lastMessage.fileName || lastMessage.text}`
@@ -105,6 +123,9 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
               <span className="tabular-nums">
                 {memberCount} {memberCount === 1 ? 'member' : 'members'}
               </span>
+              {Boolean(thread.wrappedKeys && Object.keys(thread.wrappedKeys).length > 0) && (
+                <Lock className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              )}
             </>
           ) : (
             <>
@@ -125,6 +146,9 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
                   ? 'Away'
                   : 'Offline'}
               </span>
+              {Boolean(thread.peerPublicKey) && (
+                <Lock className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              )}
               {scheduledCount > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -140,7 +164,9 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
         <div className="mt-1 flex items-center justify-between gap-2">
           <p className="truncate text-xs text-slate-600 dark:text-slate-300">
             {thread.isTyping ? (
-              <span className="font-medium text-blue-600 dark:text-blue-400">Typing...</span>
+              <span className="font-medium text-blue-600 dark:text-blue-400">
+                {formatSidebarTypingLabel(thread, displayName)}
+              </span>
             ) : thread.connectionStatus === 'pending_outgoing' ? (
               <span className="text-amber-700 dark:text-amber-400">Awaiting acceptance...</span>
             ) : thread.connectionStatus === 'declined' ? (

@@ -31,6 +31,7 @@ import {
   KeyRound,
   Link2,
   ListFilter,
+  Lock,
   LogOut,
   Menu,
   MessageSquarePlus,
@@ -47,6 +48,7 @@ import {
   Search,
   Send,
   Settings2,
+  ShieldAlert,
   ShieldCheck,
   Shrink,
   SlidersHorizontal,
@@ -62,7 +64,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { uploadFileToCloudinary } from '../lib/cloudinary';
+import { computeSafetyFingerprint, encryptFileForUpload } from '../lib/e2ee';
 import {
   copyTextToClipboard,
   isValidFriendCode,
@@ -163,6 +165,20 @@ function isTextInputElement(el: EventTarget | Element | null): boolean {
 function getThreadPresence(thread: ChatThread): PresenceStatus {
   if (thread.presence) return thread.presence;
   return thread.online ? 'online' : 'offline';
+}
+
+function formatTypingStatusLabel(thread: ChatThread): string {
+  const names = Object.values(thread.typingPeers ?? {})
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (!thread.isGroup) {
+    const fallback = thread.name !== thread.code ? thread.name : thread.code;
+    return `${names[0] || fallback} is typing...`;
+  }
+  if (names.length === 0) return 'Someone is typing...';
+  if (names.length === 1) return `${names[0]} is typing...`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} are typing...`;
+  return `${names[0]}, ${names[1]} +${names.length - 2} typing...`;
 }
 
 type ChatSearchMode = 'filter' | 'highlight';
@@ -307,6 +323,8 @@ interface ChatWorkspaceProps {
     value: QuinnAutomationSettings[K]
   ) => void;
   onOpenQuinnControls: () => void;
+  myPublicKey?: string | null;
+  onRefreshPeerKey?: (code: string) => void;
 }
 
 export function ChatWorkspace({
@@ -385,6 +403,8 @@ export function ChatWorkspace({
   quinnSettings,
   onUpdateQuinnSetting,
   onOpenQuinnControls,
+  myPublicKey,
+  onRefreshPeerKey,
 }: ChatWorkspaceProps) {
   const [friendCodeInput, setFriendCodeInput] = useState('');
   const [connectError, setConnectError] = useState<string | null>(null);
@@ -495,6 +515,9 @@ export function ChatWorkspace({
     useState<ScheduledMessageRecord | null>(null);
   const [isScheduledDrawerOpen, setIsScheduledDrawerOpen] = useState(false);
   const [scheduleClockTick, setScheduleClockTick] = useState(() => Date.now());
+  const [isE2EEPopoverOpen, setIsE2EEPopoverOpen] = useState(false);
+  const [safetyFingerprint, setSafetyFingerprint] = useState<string | null>(null);
+  const [isRefreshingPeerKey, setIsRefreshingPeerKey] = useState(false);
 
   const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
   const anyFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -510,9 +533,12 @@ export function ChatWorkspace({
   const prevActiveChatRef = useRef<string | null>(activeChatCode);
   const activeChatCodeRef = useRef<string | null>(activeChatCode);
   activeChatCodeRef.current = activeChatCode;
+  const onTypingChangeRef = useRef(onTypingChange);
+  onTypingChangeRef.current = onTypingChange;
   const recordingAttemptIdRef = useRef(0);
   const typingStopTimerRef = useRef<number | null>(null);
   const isTypingSentRef = useRef(false);
+  const typingLastSentAtRef = useRef(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -586,6 +612,7 @@ export function ChatWorkspace({
       !isQuickMessagesOpen &&
       !isMobileMenuOpen &&
       !isShareContactOpen &&
+      !isE2EEPopoverOpen &&
       !previewImage
     ) {
       return;
@@ -625,6 +652,9 @@ export function ChatWorkspace({
       if (isShareContactOpen && !target?.closest('[data-share-contact-popover]')) {
         setIsShareContactOpen(false);
       }
+      if (isE2EEPopoverOpen && !target?.closest('[data-e2ee-popover]')) {
+        setIsE2EEPopoverOpen(false);
+      }
     };
     const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
       if (ev.key === 'Escape') {
@@ -639,6 +669,7 @@ export function ChatWorkspace({
         setIsQuickMessagesOpen(false);
         setIsMobileMenuOpen(false);
         setIsShareContactOpen(false);
+        setIsE2EEPopoverOpen(false);
         setPreviewImage(null);
       }
     };
@@ -660,6 +691,7 @@ export function ChatWorkspace({
     isQuickMessagesOpen,
     isMobileMenuOpen,
     isShareContactOpen,
+    isE2EEPopoverOpen,
     previewImage,
   ]);
 
@@ -722,6 +754,33 @@ export function ChatWorkspace({
 
   const activeThread = activeChatCode ? threads[activeChatCode] ?? null : null;
   const activeIncomingRequest = incomingRequests[0] ?? null;
+
+  useEffect(() => {
+    if (!isE2EEPopoverOpen || !activeThread || activeThread.isGroup) {
+      setSafetyFingerprint(null);
+      return;
+    }
+    if (!myPublicKey || !activeThread.peerPublicKey) {
+      setSafetyFingerprint(null);
+      return;
+    }
+    let cancelled = false;
+    void computeSafetyFingerprint(
+      profile.code,
+      myPublicKey,
+      activeThread.code,
+      activeThread.peerPublicKey
+    )
+      .then((fp) => {
+        if (!cancelled) setSafetyFingerprint(fp);
+      })
+      .catch(() => {
+        if (!cancelled) setSafetyFingerprint(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isE2EEPopoverOpen, activeThread, myPublicKey, profile.code]);
 
   useEffect(() => {
     const policy = activeThread?.historyPolicy;
@@ -797,6 +856,7 @@ export function ChatWorkspace({
   }, [
     activeChatCode,
     activeThread?.messages.length,
+    activeThread?.isTyping,
     isChatSearchOpen,
     chatSearchQuery,
     chatSearchTypeFilter,
@@ -847,6 +907,7 @@ export function ChatWorkspace({
 
   useEffect(() => {
     isTypingSentRef.current = false;
+    typingLastSentAtRef.current = 0;
     if (typingStopTimerRef.current !== null) {
       window.clearTimeout(typingStopTimerRef.current);
       typingStopTimerRef.current = null;
@@ -888,6 +949,8 @@ export function ChatWorkspace({
     setIsGroupMembersOpen(false);
     setIsGroupInviteOpen(false);
     setIsCreatePollOpen(false);
+    setIsE2EEPopoverOpen(false);
+    setIsRefreshingPeerKey(false);
     setAddMemberCodeInput('');
     setAddMemberError(null);
     setIsAddingGroupMember(false);
@@ -914,6 +977,13 @@ export function ChatWorkspace({
     } else {
       cleanupRecordingResourcesRef.current();
     }
+    return () => {
+      if (activeChatCode && isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        typingLastSentAtRef.current = 0;
+        onTypingChangeRef.current(activeChatCode, false);
+      }
+    };
   }, [activeChatCode]);
 
   useEffect(() => {
@@ -1007,9 +1077,17 @@ export function ChatWorkspace({
 
   const emitTyping = (isTyping: boolean) => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
-    if (isTypingSentRef.current !== isTyping) {
-      isTypingSentRef.current = isTyping;
-      onTypingChange(activeThread.code, isTyping);
+    if (isTyping) {
+      const now = Date.now();
+      if (!isTypingSentRef.current || now - typingLastSentAtRef.current >= 1800) {
+        isTypingSentRef.current = true;
+        typingLastSentAtRef.current = now;
+        onTypingChange(activeThread.code, true);
+      }
+    } else if (isTypingSentRef.current) {
+      isTypingSentRef.current = false;
+      typingLastSentAtRef.current = 0;
+      onTypingChange(activeThread.code, false);
     }
   };
 
@@ -1024,10 +1102,22 @@ export function ChatWorkspace({
       }
       typingStopTimerRef.current = window.setTimeout(() => {
         emitTyping(false);
-      }, 2000);
+      }, 2500);
     } else {
+      if (typingStopTimerRef.current !== null) {
+        window.clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
       emitTyping(false);
     }
+  };
+
+  const handleComposerBlur = () => {
+    if (typingStopTimerRef.current !== null) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+    emitTyping(false);
   };
 
   const submitCurrentMessage = () => {
@@ -1124,7 +1214,6 @@ export function ChatWorkspace({
   const uploadAndSendFiles = async (files: FileList | File[]) => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
     const targetCode = activeThread.code;
-    const isGroup = Boolean(activeThread.isGroup);
     const fileArray = Array.from(files).slice(0, 5);
     if (fileArray.length === 0) return;
 
@@ -1160,44 +1249,42 @@ export function ChatWorkspace({
           }
         }
 
-        if (file.size > 20 * 1024 * 1024) {
-          throw new Error(`"${file.name}" exceeds the 20 MB limit after compression.`);
+        if (file.size > 19.5 * 1024 * 1024) {
+          throw new Error(`"${file.name}" exceeds the 20 MB encrypted upload limit.`);
         }
 
         const sendOptions = replyForBatch ? { replyTo: replyForBatch } : undefined;
+        const inferredKind: 'image' | 'video' | 'file' = file.type.startsWith('image/')
+          ? 'image'
+          : file.type.startsWith('video/')
+          ? 'video'
+          : 'file';
 
-        if (isGroup) {
-          const uploaded = await uploadFileToCloudinary(file);
-          onSendAttachmentMessage(targetCode, uploaded, undefined, sendOptions);
-          if (replyForBatch) {
-            replyForBatch = undefined;
-            setReplyingTo(null);
-          }
-          continue;
-        }
+        const { encryptedBlob, meta } = await encryptFileForUpload(file, inferredKind);
 
         const res = await fetch('/api/uploads', {
           method: 'POST',
           headers: {
-            'Content-Type': file.type || 'application/octet-stream',
-            'X-File-Name': encodeURIComponent(file.name || 'attachment'),
+            'Content-Type': 'application/octet-stream',
+            'X-File-Name': 'encrypted.bin',
           },
-          body: file,
+          body: encryptedBlob,
         });
         const data = (await res.json().catch(() => ({}))) as UploadedAttachment & {
           error?: string;
         };
-        if (!res.ok || !data.url || !data.kind) {
+        if (!res.ok || !data.url) {
           throw new Error(data.error || `Unable to upload "${file.name}".`);
         }
         onSendAttachmentMessage(
           targetCode,
           {
-            kind: data.kind,
+            kind: inferredKind,
             url: data.url,
-            fileName: data.fileName || file.name,
-            fileSize: data.fileSize || file.size,
-            fileMime: data.fileMime || file.type || 'application/octet-stream',
+            fileName: file.name || 'attachment',
+            fileSize: file.size,
+            fileMime: file.type || 'application/octet-stream',
+            fileEncryption: meta,
           },
           undefined,
           sendOptions
@@ -1377,6 +1464,12 @@ export function ChatWorkspace({
 
     const targetCode = activeThread.code;
     const attemptId = ++recordingAttemptIdRef.current;
+
+    if (typingStopTimerRef.current !== null) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+    emitTyping(false);
 
     setIsGifPickerOpen(false);
     setIsEmojiPickerOpen(false);
@@ -1730,6 +1823,7 @@ export function ChatWorkspace({
       }
       if (isTypingSentRef.current) {
         isTypingSentRef.current = false;
+        typingLastSentAtRef.current = 0;
         onTypingChange(activeThread.code, false);
       }
       const currentReply = replyingTo ?? undefined;
@@ -2024,6 +2118,12 @@ export function ChatWorkspace({
   );
 
   const getMessagePreviewLabel = (msg: ChatMessage): string => {
+    if (msg.e2eeStatus === 'key_pending') {
+      return 'Encrypted message';
+    }
+    if (msg.e2eeStatus === 'decrypt_failed') {
+      return 'Unable to decrypt message';
+    }
     if (msg.kind === 'voice') {
       const dur = Math.max(1, msg.audioDurationSec ?? 1);
       const mins = Math.floor(dur / 60);
@@ -3352,7 +3452,7 @@ export function ChatWorkspace({
                       </span>
                     </div>
                     {activeThread.isGroup ? (
-                      <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                             activeThread.isTyping ? 'bg-blue-500' : 'bg-blue-500/80'
@@ -3367,14 +3467,62 @@ export function ChatWorkspace({
                           }`}
                         >
                           {activeThread.isTyping
-                            ? 'Someone is typing...'
+                            ? formatTypingStatusLabel(activeThread)
                             : `${activeThread.members?.length ?? 1} ${
                                 (activeThread.members?.length ?? 1) === 1 ? 'member' : 'members'
                               } · Permanent Group`}
                         </span>
-                      </p>
+                        <span aria-hidden="true">·</span>
+                        <div className="relative shrink-0" data-e2ee-popover>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsE2EEPopoverOpen((prev) => !prev);
+                              setIsGroupMembersOpen(false);
+                              setIsChatSettingsOpen(false);
+                              setIsAutoPopoverOpen(false);
+                            }}
+                            aria-expanded={isE2EEPopoverOpen}
+                            aria-haspopup="dialog"
+                            title="View group encryption info"
+                            className="inline-flex items-center gap-1 font-medium text-emerald-700 transition-colors hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
+                          >
+                            <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span className="hidden sm:inline">E2EE</span>
+                          </button>
+                          {isE2EEPopoverOpen && (
+                            <div
+                              role="dialog"
+                              aria-label="Group encryption verification"
+                              className="animate-popover-enter absolute left-0 top-6 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                  <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                                  <span>End-to-End Encrypted Group</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setIsE2EEPopoverOpen(false)}
+                                  aria-label="Close encryption details"
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                              <p className="mt-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                                All text, voice notes, images, videos, and files are encrypted in your browser using a 256-bit AES-GCM group key wrapped individually for each member.
+                              </p>
+                              <p className="mt-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {Object.keys(activeThread.wrappedKeys ?? {}).length} of{' '}
+                                {activeThread.members?.length ?? 1} members hold wrapped room keys
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     ) : (
-                      <p className="mt-0.5 flex items-center gap-1.5 text-xs">
+                      <div className="mt-0.5 flex items-center gap-1.5 text-xs">
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                             activePresence === 'online'
@@ -3397,14 +3545,120 @@ export function ChatWorkspace({
                           }`}
                         >
                           {activeThread.isTyping
-                            ? `${activeThread.name !== activeThread.code ? activeThread.name : activeThread.code} is typing...`
+                            ? formatTypingStatusLabel(activeThread)
                             : activePresence === 'online'
                             ? 'Online'
                             : activePresence === 'away'
                             ? 'Away'
                             : 'Offline'}
                         </span>
-                      </p>
+                        {canMessageActiveThread && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                              ·
+                            </span>
+                            <div className="relative shrink-0" data-e2ee-popover>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsE2EEPopoverOpen((prev) => !prev);
+                                  setIsGroupMembersOpen(false);
+                                  setIsChatSettingsOpen(false);
+                                  setIsAutoPopoverOpen(false);
+                                }}
+                                aria-expanded={isE2EEPopoverOpen}
+                                aria-haspopup="dialog"
+                                title={
+                                  activeThread.peerPublicKey
+                                    ? 'View encryption safety number'
+                                    : 'Waiting for peer encryption key'
+                                }
+                                className={`inline-flex items-center gap-1 font-medium transition-colors ${
+                                  activeThread.peerPublicKey
+                                    ? 'text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300'
+                                    : 'text-amber-700 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300'
+                                }`}
+                              >
+                                {activeThread.peerPublicKey ? (
+                                  <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <ShieldAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                )}
+                                <span className="hidden sm:inline">
+                                  {activeThread.peerPublicKey ? 'Encrypted' : 'Pending key'}
+                                </span>
+                              </button>
+
+                              {isE2EEPopoverOpen && (
+                                <div
+                                  role="dialog"
+                                  aria-label="Encryption safety number verification"
+                                  className="animate-popover-enter absolute left-0 top-6 z-50 w-76 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                      {activeThread.peerPublicKey ? (
+                                        <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                                      ) : (
+                                        <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                                      )}
+                                      <span>End-to-End Encryption</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setIsE2EEPopoverOpen(false)}
+                                      aria-label="Close safety number"
+                                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+
+                                  {activeThread.peerPublicKey ? (
+                                    <>
+                                      <p className="mt-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                                        Messages, media, and files use ECDH P-256 + AES-256-GCM. Compare this 60-digit safety number with{' '}
+                                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                          {activeThread.name !== activeThread.code
+                                            ? activeThread.name
+                                            : activeThread.code}
+                                        </span>{' '}
+                                        to verify your keys:
+                                      </p>
+                                      <pre className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-center font-mono text-[11px] font-semibold tracking-wider text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                                        {safetyFingerprint || 'Calculating...'}
+                                      </pre>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <p className="mt-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                                        Waiting for this friend&apos;s public encryption key before encrypted messages can be sent.
+                                      </p>
+                                      {onRefreshPeerKey && (
+                                        <button
+                                          type="button"
+                                          disabled={isRefreshingPeerKey}
+                                          onClick={() => {
+                                            setIsRefreshingPeerKey(true);
+                                            onRefreshPeerKey(activeThread.code);
+                                            window.setTimeout(() => setIsRefreshingPeerKey(false), 900);
+                                          }}
+                                          className="mt-2.5 inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                                        >
+                                          <RefreshCw
+                                            className={`h-3 w-3 ${isRefreshingPeerKey ? 'animate-spin' : ''}`}
+                                          />
+                                          <span>{isRefreshingPeerKey ? 'Checking...' : 'Refresh Peer Key'}</span>
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -4350,7 +4604,7 @@ export function ChatWorkspace({
                     {/* Typing Indicator (always visible whether messages exist or not) */}
                     {activeThread.isTyping && (
                       <div
-                        className={`${
+                        className={`animate-msg-enter ${
                           effectiveCompactMode ? 'mt-2' : 'mt-4'
                         } flex items-center gap-2 px-1 text-xs text-slate-500 dark:text-slate-400`}
                       >
@@ -4363,15 +4617,7 @@ export function ChatWorkspace({
                           <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-bounce [animation-delay:-0.1s]" />
                           <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-bounce" />
                         </span>
-                        <span>
-                          {activeThread.isGroup
-                            ? 'Someone is typing...'
-                            : `${
-                                activeThread.name !== activeThread.code
-                                  ? activeThread.name
-                                  : activeThread.code
-                              } is typing...`}
-                        </span>
+                        <span>{formatTypingStatusLabel(activeThread)}</span>
                       </div>
                     )}
 
@@ -4413,7 +4659,16 @@ export function ChatWorkspace({
                     <div className="flex w-full items-center justify-between gap-4 text-white">
                       <span className="truncate text-sm font-medium">{previewImage.title}</span>
                       <div className="flex items-center gap-2 shrink-0">
-                        {previewImage.url.startsWith('/api/uploads/') ? (
+                        {previewImage.url.startsWith('blob:') ? (
+                          <a
+                            href={previewImage.url}
+                            download={previewImage.title}
+                            className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-white/15 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/25 sm:h-9 sm:px-3 whitespace-nowrap"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>Download</span>
+                          </a>
+                        ) : previewImage.url.startsWith('/api/uploads/') ? (
                           <a
                             href={`${previewImage.url}&download=1`}
                             download={previewImage.title}
@@ -5176,6 +5431,7 @@ export function ChatWorkspace({
                         value={draft}
                         disabled={!canMessageActiveThread}
                         onChange={(e) => handleDraftChange(e.target.value)}
+                        onBlur={handleComposerBlur}
                         onKeyDown={handleComposerKeyDown}
                         onPaste={handleComposerPaste}
                         placeholder={

@@ -16,12 +16,38 @@ export interface MediaItem {
   height?: number;
 }
 
+export interface EncryptedFileMeta {
+  keyB64: string;
+  ivB64: string;
+  mime: string;
+  name: string;
+  kind: 'image' | 'video' | 'file';
+}
+
+export interface E2EEEnvelope {
+  v: 1;
+  alg: 'ECDH-P256-AES256-GCM' | 'GROUP-AES256-GCM';
+  iv: string;
+  ciphertext: string;
+  senderPublicKey?: string;
+  keyVersion?: number;
+}
+
+export interface WrappedGroupKeyEntry {
+  wrappedKey: string;
+  iv: string;
+  senderCode: string;
+  senderPublicKey: string;
+  keyVersion: number;
+}
+
 export interface UploadedAttachment {
   kind: 'image' | 'video' | 'file';
   url: string;
   fileName: string;
   fileSize: number;
   fileMime: string;
+  fileEncryption?: EncryptedFileMeta;
 }
 
 export type EmojiGroupId =
@@ -100,6 +126,7 @@ export interface IncomingConnectionRequest {
   fromCode: string;
   fromName: string;
   fromAvatar?: string;
+  fromPublicKey?: string;
   timestamp: number;
 }
 
@@ -153,6 +180,15 @@ export interface QuinnAutomationSettings {
   autoMinimizeCalls: boolean;
 }
 
+export type MessageE2EEStatus = 'decrypted' | 'key_pending' | 'decrypt_failed' | 'unencrypted';
+
+export interface CallRecordData {
+  callType: CallType;
+  direction: 'outgoing' | 'incoming';
+  durationSec: number;
+  endedBy: 'self' | 'peer' | 'error';
+}
+
 export interface ChatMessage {
   id: string;
   chatCode: string;
@@ -169,9 +205,13 @@ export interface ChatMessage {
   fileName?: string;
   fileSize?: number;
   fileMime?: string;
+  fileEncryption?: EncryptedFileMeta;
   sharedCode?: string;
   sharedName?: string;
   poll?: PollData;
+  callRecord?: CallRecordData;
+  e2ee?: E2EEEnvelope;
+  e2eeStatus?: MessageE2EEStatus;
   reactions?: Record<string, string[]>;
   timestamp: number;
   status?: 'sending' | 'sent' | 'offline' | 'read';
@@ -200,6 +240,7 @@ export interface GroupRoomRecord {
   createdAt: number;
   lastActivity: number;
   historyPolicy?: GroupHistoryPolicy;
+  wrappedKeys?: Record<string, WrappedGroupKeyEntry>;
   members: GroupMember[];
   messages: ChatMessage[];
 }
@@ -228,6 +269,8 @@ export interface ChatThread {
   online: boolean;
   presence?: PresenceStatus;
   isTyping: boolean;
+  typingPeers?: Record<string, string>;
+  peerPublicKey?: string;
   connectionStatus: ThreadConnectionStatus;
   unreadCount: number;
   lastActivity: number;
@@ -235,6 +278,7 @@ export interface ChatThread {
   isGroup?: boolean;
   createdByCode?: string;
   historyPolicy?: GroupHistoryPolicy;
+  wrappedKeys?: Record<string, WrappedGroupKeyEntry>;
   members?: GroupMember[];
 }
 
@@ -245,6 +289,8 @@ export interface ScheduledMessageRecord {
   fromAvatar?: string;
   toCode: string;
   text: string;
+  e2ee?: E2EEEnvelope;
+  selfE2ee?: E2EEEnvelope;
   scheduledAt: number;
   createdAt: number;
 }
@@ -255,7 +301,7 @@ export interface DispatchedScheduledMessage extends ScheduledMessageRecord {
 }
 
 export type ServerOutboundEvent =
-  | { type: 'registered'; code: string; name: string; avatar?: string | null }
+  | { type: 'registered'; code: string; name: string; avatar?: string | null; publicKey?: string | null }
   | { type: 'register_error'; message: string }
   | { type: 'profile_update_error'; message: string }
   | {
@@ -263,14 +309,21 @@ export type ServerOutboundEvent =
       code: string;
       name?: string;
       avatar?: string | null;
+      publicKey?: string | null;
       online: boolean;
       presence?: PresenceStatus;
+    }
+  | {
+      type: 'key_exchange';
+      fromCode: string;
+      publicKey: string;
     }
   | {
       type: 'connect_request';
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromPublicKey?: string | null;
       toCode: string;
       timestamp: number;
     }
@@ -284,6 +337,7 @@ export type ServerOutboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromPublicKey?: string | null;
       toCode: string;
       accepted: boolean;
     }
@@ -296,6 +350,7 @@ export type ServerOutboundEvent =
       toCode: string;
       kind?: MessageKind;
       text: string;
+      e2ee?: E2EEEnvelope;
       fontStyle?: MessageFontStyle;
       replyTo?: QuotedMessageRef;
       audioDataUrl?: string;
@@ -432,6 +487,11 @@ export type ServerOutboundEvent =
       members: GroupMember[];
     }
   | {
+      type: 'group_keys_updated';
+      groupId: string;
+      wrappedKeys: Record<string, WrappedGroupKeyEntry>;
+    }
+  | {
       type: 'group_message';
       groupId: string;
       message: ChatMessage;
@@ -473,8 +533,9 @@ export type ServerOutboundEvent =
     };
 
 export type ClientInboundEvent =
-  | { type: 'register'; code: string; name: string; avatar?: string | null }
-  | { type: 'update_profile'; name: string; avatar?: string | null }
+  | { type: 'register'; code: string; name: string; avatar?: string | null; publicKey?: string | null }
+  | { type: 'update_profile'; name: string; avatar?: string | null; publicKey?: string | null }
+  | { type: 'key_exchange'; toCode: string; publicKey: string }
   | { type: 'set_presence'; presence: 'online' | 'away' }
   | { type: 'lookup'; targetCode: string }
   | {
@@ -501,6 +562,7 @@ export type ClientInboundEvent =
       toCode: string;
       kind?: MessageKind;
       text: string;
+      e2ee?: E2EEEnvelope;
       fontStyle?: MessageFontStyle;
       replyTo?: QuotedMessageRef;
       audioDataUrl?: string;
@@ -590,6 +652,8 @@ export type ClientInboundEvent =
       id: string;
       toCode: string;
       text: string;
+      e2ee?: E2EEEnvelope;
+      selfE2ee?: E2EEEnvelope;
       scheduledAt: number;
     }
   | {
@@ -597,6 +661,8 @@ export type ClientInboundEvent =
       id: string;
       toCode: string;
       text: string;
+      e2ee?: E2EEEnvelope;
+      selfE2ee?: E2EEEnvelope;
       scheduledAt: number;
     }
   | {
@@ -615,6 +681,7 @@ export type ClientInboundEvent =
       fromName: string;
       kind?: MessageKind;
       text: string;
+      e2ee?: E2EEEnvelope;
       fontStyle?: MessageFontStyle;
       replyTo?: QuotedMessageRef;
       audioDataUrl?: string;

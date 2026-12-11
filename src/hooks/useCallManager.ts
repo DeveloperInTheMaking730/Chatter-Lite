@@ -30,14 +30,38 @@ function buildVideoConstraints(deviceId?: string): MediaTrackConstraints {
   return base;
 }
 
+export interface RecordedCallSummary {
+  callId: string;
+  peerCode: string;
+  peerName: string;
+  callType: CallType;
+  direction: 'outgoing' | 'incoming';
+  durationSec: number;
+  endedAt: number;
+  endedBy: 'self' | 'peer' | 'error';
+}
+
+export function formatCallDurationClock(totalSeconds: number): string {
+  const safeSec = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safeSec / 3600);
+  const mins = Math.floor((safeSec % 3600) / 60);
+  const secs = safeSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  }
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+}
+
 interface UseCallManagerOptions {
   profile: UserProfile | null;
   transportRef: MutableRefObject<ChatTransport | null>;
+  onCallRecorded?: (summary: RecordedCallSummary) => void;
 }
 
 export function useCallManager({
   profile,
   transportRef,
+  onCallRecorded,
 }: UseCallManagerOptions) {
   const [callSession, setCallSession] = useState<CallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -63,10 +87,39 @@ export function useCallManager({
   const ringTimerRef = useRef<number | null>(null);
   const reactionTimersRef = useRef<Record<string, number>>({});
   const reactionLaneRef = useRef(0);
+  const onCallRecordedRef = useRef(onCallRecorded);
+  const recordedCallIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
+
+  useEffect(() => {
+    onCallRecordedRef.current = onCallRecorded;
+  }, [onCallRecorded]);
+
+  const recordFinishedCall = useCallback(
+    (active: CallSession | null, endedBy: 'self' | 'peer' | 'error'): number | null => {
+      if (!active || !active.startedAt || recordedCallIdsRef.current.has(active.callId)) {
+        return null;
+      }
+      recordedCallIdsRef.current.add(active.callId);
+      const endedAt = Date.now();
+      const durationSec = Math.max(0, Math.round((endedAt - active.startedAt) / 1000));
+      onCallRecordedRef.current?.({
+        callId: active.callId,
+        peerCode: active.peerCode,
+        peerName: active.peerName,
+        callType: active.callType,
+        direction: active.direction,
+        durationSec,
+        endedAt,
+        endedBy,
+      });
+      return durationSec;
+    },
+    []
+  );
 
   const clearRingTimer = useCallback(() => {
     if (ringTimerRef.current !== null) {
@@ -261,7 +314,12 @@ export function useCallManager({
                 reason: 'error',
               });
             }
-            showNotice('Call connection failed. Please try again.');
+            const recordedSec = recordFinishedCall(active, 'error');
+            showNotice(
+              recordedSec !== null
+                ? `Call connection lost · Call time ${formatCallDurationClock(recordedSec)}`
+                : 'Call connection failed. Please try again.'
+            );
           }
           cleanupCallResources();
         }
@@ -553,6 +611,7 @@ export function useCallManager({
     (notifyPeer = true) => {
       const me = profileRef.current;
       const active = callSessionRef.current;
+      const recordedSec = recordFinishedCall(active, 'self');
       if (notifyPeer && me && active) {
         transportRef.current?.send({
           type: 'call_end',
@@ -563,8 +622,14 @@ export function useCallManager({
         });
       }
       cleanupCallResources();
+      if (active && recordedSec !== null) {
+        const label = active.callType === 'video' ? 'Video' : 'Voice';
+        showNotice(
+          `${label} call with ${active.peerName} ended · Call time ${formatCallDurationClock(recordedSec)}`
+        );
+      }
     },
-    [cleanupCallResources, transportRef]
+    [cleanupCallResources, recordFinishedCall, showNotice, transportRef]
   );
 
   const toggleMute = useCallback(() => {
@@ -774,10 +839,15 @@ export function useCallManager({
       if (online) return;
       const active = callSessionRef.current;
       if (!active || active.peerCode !== peerCode) return;
+      const recordedSec = recordFinishedCall(active, 'error');
       cleanupCallResources();
-      showNotice(`${active.peerName} went offline.`);
+      showNotice(
+        recordedSec !== null
+          ? `${active.peerName} went offline · Call time ${formatCallDurationClock(recordedSec)}`
+          : `${active.peerName} went offline.`
+      );
     },
-    [cleanupCallResources, showNotice]
+    [cleanupCallResources, recordFinishedCall, showNotice]
   );
 
   const handleCallEvent = useCallback(
@@ -873,13 +943,20 @@ export function useCallManager({
         const active = callSessionRef.current;
         if (!active || active.callId !== event.callId) return;
         const wasIncoming = active.status === 'incoming';
+        const recordedSec = recordFinishedCall(active, 'peer');
         cleanupCallResources();
         if (!wasIncoming) {
-          showNotice(
-            event.reason === 'cancel'
-              ? 'Call was cancelled.'
-              : `${active.peerName} ended the call.`
-          );
+          if (recordedSec !== null) {
+            showNotice(
+              `${active.peerName} ended the call · Call time ${formatCallDurationClock(recordedSec)}`
+            );
+          } else {
+            showNotice(
+              event.reason === 'cancel'
+                ? 'Call was cancelled.'
+                : `${active.peerName} ended the call.`
+            );
+          }
         }
         return;
       }
@@ -957,6 +1034,9 @@ export function useCallManager({
     const handleUnload = () => {
       const me = profileRef.current;
       const active = callSessionRef.current;
+      if (active) {
+        recordFinishedCall(active, 'self');
+      }
       if (me && active) {
         transportRef.current?.send({
           type: 'call_end',
@@ -976,7 +1056,7 @@ export function useCallManager({
       }
       cleanupCallResources();
     };
-  }, [cleanupCallResources, transportRef]);
+  }, [cleanupCallResources, recordFinishedCall, transportRef]);
 
   return {
     callSession,

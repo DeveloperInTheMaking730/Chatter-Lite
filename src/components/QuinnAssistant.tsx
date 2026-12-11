@@ -2,15 +2,12 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent
 import {
   Clock,
   GripHorizontal,
-  Image,
   Mic,
   Minimize2,
   RotateCcw,
   Send,
-  Shield,
   SlidersHorizontal,
   Sparkles,
-  UserCheck,
   Wand2,
   X,
 } from 'lucide-react';
@@ -97,7 +94,7 @@ export function QuinnAssistant({
     {
       id: 'quinn-welcome',
       role: 'quinn',
-      text: "I'm Quinn. Ask anything—or switch to Auto & AI Controls to manage safety moderation, image compression, captions, and automation.",
+      text: "I'm Quinn. Ask anything—or switch to Auto & AI Controls to manage voice captions, away replies, style matching, and call automation.",
     },
   ]);
   const [prompt, setPrompt] = useState('');
@@ -170,10 +167,41 @@ export function QuinnAssistant({
       ? manualIntensity
       : computedIntensity;
 
-  const activeControlCount = useMemo(
-    () => Object.values(settings).filter(Boolean).length,
-    [settings]
-  );
+  const controlItems: Array<{
+    key: keyof QuinnAutomationSettings;
+    title: string;
+    description: string;
+    icon: typeof Wand2;
+  }> = [
+    {
+      key: 'liveVoiceCaptions',
+      title: 'Live AI Voice Captions',
+      description: 'Automatically transcribe speech into text while playing voice messages.',
+      icon: Mic,
+    },
+    {
+      key: 'autoAwayReply',
+      title: 'Away Auto-Reply Automation',
+      description: settings.autoAwayReply && autoAwayText
+        ? `Active reply: "${autoAwayText}"`
+        : 'Automatically send your away message once per chat when someone messages you.',
+      icon: Clock,
+    },
+    {
+      key: 'adaptiveChatStyle',
+      title: 'Quinn Adaptive Style Matching',
+      description: 'Mirror your tone, formality, and pacing when chatting with Quinn.',
+      icon: Wand2,
+    },
+    {
+      key: 'autoMinimizeCalls',
+      title: 'Auto-Minimize Video Calls on Switch',
+      description: 'Automatically shrink video calls into a floating window when you switch apps or tabs.',
+      icon: Minimize2,
+    },
+  ];
+
+  const activeControlCount = controlItems.filter((item) => settings[item.key]).length;
 
   if (!isOpen) return null;
 
@@ -258,65 +286,13 @@ export function QuinnAssistant({
       {
         id: 'quinn-welcome',
         role: 'quinn',
-        text: "I'm Quinn. Ask anything—or switch to Auto & AI Controls to manage safety moderation, image compression, captions, and automation.",
+        text: "I'm Quinn. Ask anything—or switch to Auto & AI Controls to manage voice captions, away replies, style matching, and call automation.",
       },
     ]);
     setPreviousInteractionId(null);
     setError(null);
     setManualIntensity(null);
   };
-
-  const controlItems: Array<{
-    key: keyof QuinnAutomationSettings;
-    title: string;
-    description: string;
-    icon: typeof Shield;
-  }> = [
-    {
-      key: 'moderateUsernames',
-      title: 'Username Safety Moderation',
-      description: 'Block 18+, mature, slurs, and offensive display names when creating or updating profiles.',
-      icon: UserCheck,
-    },
-    {
-      key: 'moderateAvatars',
-      title: 'Avatar Safety Moderation',
-      description: 'Screen custom profile pictures to prevent 18+, graphic, or offensive images from being set.',
-      icon: Shield,
-    },
-    {
-      key: 'autoCompressImages',
-      title: '4K / 8K Image Auto-Compression',
-      description: 'Automatically downscale and optimize large 4K/8K avatar photos and detailed chat images.',
-      icon: Image,
-    },
-    {
-      key: 'liveVoiceCaptions',
-      title: 'Live AI Voice Captions',
-      description: 'Automatically transcribe speech into text while playing voice messages.',
-      icon: Mic,
-    },
-    {
-      key: 'autoAwayReply',
-      title: 'Away Auto-Reply Automation',
-      description: settings.autoAwayReply && autoAwayText
-        ? `Active reply: "${autoAwayText}"`
-        : 'Automatically send your away message once per chat when someone messages you.',
-      icon: Clock,
-    },
-    {
-      key: 'adaptiveChatStyle',
-      title: 'Quinn Adaptive Style Matching',
-      description: 'Mirror your tone, formality, and pacing when chatting with Quinn.',
-      icon: Wand2,
-    },
-    {
-      key: 'autoMinimizeCalls',
-      title: 'Auto-Minimize Video Calls on Switch',
-      description: 'Automatically shrink video calls into a floating window when you switch apps or tabs.',
-      icon: Minimize2,
-    },
-  ];
 
   const handleHeaderPointerDown = (ev: PointerEvent<HTMLDivElement>) => {
     if (ev.button !== 0 && ev.pointerType === 'mouse') return;
@@ -444,7 +420,7 @@ export function QuinnAssistant({
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Quinn</h2>
                 <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                  {activeControlCount}/7 Active
+                  {activeControlCount}/{controlItems.length} Active
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -517,7 +493,7 @@ export function QuinnAssistant({
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Auto &amp; AI Controls ({activeControlCount}/7)</span>
+              <span>Auto &amp; AI Controls ({activeControlCount}/{controlItems.length})</span>
             </button>
           </div>
         </div>
@@ -525,7 +501,7 @@ export function QuinnAssistant({
         {activeTab === 'controls' ? (
           <div key="controls" className="animate-panel-enter flex-1 space-y-2.5 overflow-y-auto px-4 py-4">
             <div className="rounded-xl border border-blue-200 bg-blue-50/75 px-3.5 py-2.5 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/35 dark:text-blue-200">
-              Quinn manages all automatic and AI-driven features across Chatter Lite. Toggle any protection or automation below.
+              Username &amp; avatar safety moderation and 4K/8K image compression are always active to protect the community and save storage. Manage optional automation below.
             </div>
 
             <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white px-4 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/40">

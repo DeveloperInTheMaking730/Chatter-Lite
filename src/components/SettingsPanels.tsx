@@ -14,6 +14,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  clampMessageSoundVolume,
+  DEFAULT_MESSAGE_SOUND_ID,
+  DEFAULT_MESSAGE_SOUND_VOLUME,
+  getMessageSoundById,
+  sanitizeMessageSoundId,
+  stopMessageSoundPreview,
+  type MessageSoundId,
+} from '../lib/messageSounds';
+import {
   clampRingtoneVolume,
   DEFAULT_RINGTONE_ID,
   DEFAULT_RINGTONE_VOLUME,
@@ -23,6 +32,7 @@ import {
   type RingtoneId,
 } from '../lib/ringtones';
 import type { AutoMessageConfig, UserProfile } from '../types/chat';
+import { MessageSoundLibraryPanel } from './MessageSoundLibraryPanel';
 import type { QuickMessagesViewMode } from './QuickMessagePanel';
 import { RingtoneLibraryPanel } from './RingtoneLibraryPanel';
 import { UserAvatar } from './UserAvatar';
@@ -43,6 +53,8 @@ const QUICK_MESSAGES_MODE_STORAGE_KEY = 'chatterlite_quick_msg_mode_v1';
 const RINGTONE_ID_STORAGE_KEY = 'chatterlite_ringtone_id_v1';
 const RINGTONE_VOLUME_STORAGE_KEY = 'chatterlite_ringtone_volume_v1';
 const RINGBACK_ENABLED_STORAGE_KEY = 'chatterlite_ringback_enabled_v1';
+const MESSAGE_SOUND_ID_STORAGE_KEY = 'chatterlite_message_sound_id_v1';
+const MESSAGE_SOUND_VOLUME_STORAGE_KEY = 'chatterlite_message_sound_volume_v1';
 const PER_CHAT_SETTINGS_STORAGE_KEY = 'chatterlite_per_chat_settings_v1';
 
 export interface AppPreferences {
@@ -57,6 +69,8 @@ export interface AppPreferences {
   ringtoneId: RingtoneId;
   ringtoneVolume: number;
   ringbackEnabled: boolean;
+  messageSoundId: MessageSoundId;
+  messageSoundVolume: number;
 }
 
 export interface ChatPreferencesOverride {
@@ -70,6 +84,7 @@ export interface ChatPreferencesOverride {
   autoMinimizeOnSwitch?: boolean;
   quickMessagesMode?: QuickMessagesViewMode;
   ringtoneId?: RingtoneId;
+  messageSoundId?: MessageSoundId;
 }
 
 export interface ResolvedChatSettings extends AppPreferences {
@@ -94,6 +109,8 @@ export function readInitialAppPreferences(): AppPreferences {
     const ringtoneIdRaw = localStorage.getItem(RINGTONE_ID_STORAGE_KEY);
     const ringtoneVolumeRaw = localStorage.getItem(RINGTONE_VOLUME_STORAGE_KEY);
     const ringbackRaw = localStorage.getItem(RINGBACK_ENABLED_STORAGE_KEY);
+    const messageSoundIdRaw = localStorage.getItem(MESSAGE_SOUND_ID_STORAGE_KEY);
+    const messageSoundVolRaw = localStorage.getItem(MESSAGE_SOUND_VOLUME_STORAGE_KEY);
 
     return {
       holdSpaceToRecord: holdSpaceRaw === null ? true : holdSpaceRaw === 'true',
@@ -111,6 +128,12 @@ export function readInitialAppPreferences(): AppPreferences {
         ? clampRingtoneVolume(Number(ringtoneVolumeRaw))
         : DEFAULT_RINGTONE_VOLUME,
       ringbackEnabled: ringbackRaw === null ? true : ringbackRaw === 'true',
+      messageSoundId: messageSoundIdRaw
+        ? sanitizeMessageSoundId(messageSoundIdRaw)
+        : DEFAULT_MESSAGE_SOUND_ID,
+      messageSoundVolume: messageSoundVolRaw
+        ? clampMessageSoundVolume(Number(messageSoundVolRaw))
+        : DEFAULT_MESSAGE_SOUND_VOLUME,
     };
   } catch {
     return {
@@ -125,6 +148,8 @@ export function readInitialAppPreferences(): AppPreferences {
       ringtoneId: DEFAULT_RINGTONE_ID,
       ringtoneVolume: DEFAULT_RINGTONE_VOLUME,
       ringbackEnabled: true,
+      messageSoundId: DEFAULT_MESSAGE_SOUND_ID,
+      messageSoundVolume: DEFAULT_MESSAGE_SOUND_VOLUME,
     };
   }
 }
@@ -167,6 +192,12 @@ export function persistAppPreference<K extends keyof AppPreferences>(
         break;
       case 'ringbackEnabled':
         localStorage.setItem(RINGBACK_ENABLED_STORAGE_KEY, String(value));
+        break;
+      case 'messageSoundId':
+        localStorage.setItem(MESSAGE_SOUND_ID_STORAGE_KEY, String(value));
+        break;
+      case 'messageSoundVolume':
+        localStorage.setItem(MESSAGE_SOUND_VOLUME_STORAGE_KEY, String(value));
         break;
     }
   } catch {
@@ -213,6 +244,9 @@ export function readPerChatOverrides(): Record<string, ChatPreferencesOverride> 
       if (typeof entry.ringtoneId === 'string') {
         item.ringtoneId = sanitizeRingtoneId(entry.ringtoneId);
       }
+      if (typeof entry.messageSoundId === 'string') {
+        item.messageSoundId = sanitizeMessageSoundId(entry.messageSoundId);
+      }
       if (Object.keys(item).length > 0) {
         clean[code] = item;
       }
@@ -252,7 +286,22 @@ export function resolveEffectiveChatSettings(
       ringtoneId: override?.ringtoneId ?? appPrefs.ringtoneId,
       ringtoneVolume: appPrefs.ringtoneVolume,
       ringbackEnabled: appPrefs.ringbackEnabled,
+      messageSoundId: override?.messageSoundId ?? appPrefs.messageSoundId,
+      messageSoundVolume: appPrefs.messageSoundVolume,
     },
+  };
+}
+
+export function resolveMessageSoundForChat(chatCode: string): {
+  soundId: MessageSoundId;
+  volume: number;
+} {
+  const prefs = readInitialAppPreferences();
+  const overrides = readPerChatOverrides();
+  const chatSound = overrides[chatCode]?.messageSoundId;
+  return {
+    soundId: chatSound ?? prefs.messageSoundId,
+    volume: prefs.messageSoundVolume,
   };
 }
 
@@ -368,6 +417,7 @@ export function AppSettingsModal({
   useEffect(() => {
     if (!isOpen) {
       stopRingtonePreview();
+      stopMessageSoundPreview();
       return;
     }
     const handleKey = (e: KeyboardEvent) => {
@@ -380,6 +430,7 @@ export function AppSettingsModal({
     return () => {
       window.removeEventListener('keydown', handleKey);
       stopRingtonePreview();
+      stopMessageSoundPreview();
     };
   }, [isOpen, onClose]);
 
@@ -712,6 +763,21 @@ export function AppSettingsModal({
 
           <hr className="border-slate-200 dark:border-slate-800" />
 
+          {/* Message Sounds */}
+          <section className="space-y-2.5">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Message Sounds
+            </h3>
+            <MessageSoundLibraryPanel
+              selectedSoundId={appPrefs.messageSoundId}
+              volume={appPrefs.messageSoundVolume}
+              onSelectSound={(id) => onUpdateAppPref('messageSoundId', id)}
+              onChangeVolume={(vol) => onUpdateAppPref('messageSoundVolume', vol)}
+            />
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
           {/* Quick Messages */}
           <section className="space-y-1">
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -853,6 +919,7 @@ export function ChatSettingsPopover({
   useEffect(() => {
     if (!isOpen) {
       stopRingtonePreview();
+      stopMessageSoundPreview();
       return;
     }
     const handleKey = (e: KeyboardEvent) => {
@@ -865,11 +932,13 @@ export function ChatSettingsPopover({
     return () => {
       window.removeEventListener('keydown', handleKey);
       stopRingtonePreview();
+      stopMessageSoundPreview();
     };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
   const activeRingtoneDef = getRingtoneById(resolved.ringtoneId);
+  const activeMessageSoundDef = getMessageSoundById(resolved.messageSoundId);
 
   return (
     <div
@@ -1111,6 +1180,23 @@ export function ChatSettingsPopover({
             onResetOverride={
               override?.ringtoneId !== undefined && onClearChatSetting
                 ? () => onClearChatSetting('ringtoneId')
+                : undefined
+            }
+          />
+        </div>
+        <div className="py-2.5">
+          <div className="mb-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Message sound for this chat ({activeMessageSoundDef.name})
+          </div>
+          <MessageSoundLibraryPanel
+            compact
+            selectedSoundId={resolved.messageSoundId}
+            volume={resolved.messageSoundVolume}
+            isCustomized={override?.messageSoundId !== undefined}
+            onSelectSound={(id) => onUpdateChatSetting('messageSoundId', id)}
+            onResetOverride={
+              override?.messageSoundId !== undefined && onClearChatSetting
+                ? () => onClearChatSetting('messageSoundId')
                 : undefined
             }
           />

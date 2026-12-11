@@ -6,6 +6,9 @@ export type RingtoneId =
   | 'retro-8bit'
   | 'crystal-harp'
   | 'urgent-beacon'
+  | 'ya-tarshi'
+  | 'nokia-arabic'
+  | 'your-phone-ringing'
   | 'silent';
 
 export type RingtoneCategory = 'Gentle' | 'Classic' | 'Playful' | 'Minimal';
@@ -30,6 +33,7 @@ export interface RingtoneDefinition {
   cycleMs: number;
   previewDurationMs: number;
   notes: readonly RingNote[];
+  audioUrl?: string;
 }
 
 export const DEFAULT_RINGTONE_ID: RingtoneId = 'chatter-chime';
@@ -151,6 +155,39 @@ export const RINGTONE_LIBRARY: readonly RingtoneDefinition[] = [
     ],
   },
   {
+    id: 'ya-tarshi',
+    name: 'Ya Tarshi',
+    category: 'Classic',
+    description: 'Eida El Menhali iconic Arabic Nokia track',
+    durationLabel: '4m 34s',
+    cycleMs: 274000,
+    previewDurationMs: 12000,
+    notes: [],
+    audioUrl: '/assets/aistudio/Arabfunny_Nokia_ringtone_original_Arabic_song.__Ya_Tarshi_-_Eida_el_Menhali__3d5ff107.mp3',
+  },
+  {
+    id: 'nokia-arabic',
+    name: 'Nokia Arabic Ringtone',
+    category: 'Classic',
+    description: 'Classic chiptune Nokia Arabic melody in full quality',
+    durationLabel: '38s',
+    cycleMs: 38500,
+    previewDurationMs: 12000,
+    notes: [],
+    audioUrl: '/assets/aistudio/Nokia_Arabic_Ringtone__Full_Original_Quality___Download__c92407a3.mp3',
+  },
+  {
+    id: 'your-phone-ringing',
+    name: 'Your Phone Ringing',
+    category: 'Playful',
+    description: 'Playful "Your phone ringing" meme ringtone',
+    durationLabel: '30s',
+    cycleMs: 30500,
+    previewDurationMs: 12000,
+    notes: [],
+    audioUrl: '/assets/aistudio/YOUR_PHONE_LINGING_sound_effect_f21808b2.mp3',
+  },
+  {
     id: 'silent',
     name: 'Silent (No Sound)',
     category: 'Minimal',
@@ -184,6 +221,7 @@ export function getRingtoneById(id: RingtoneId): RingtoneDefinition {
 
 let sharedAudioContext: AudioContext | null = null;
 let previewStopCallback: (() => void) | null = null;
+let previewVolumeCallback: ((volume: number) => void) | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -199,15 +237,15 @@ function getAudioContext(): AudioContext | null {
 
 export async function unlockRingtoneAudio(): Promise<boolean> {
   const ctx = getAudioContext();
-  if (!ctx) return false;
+  if (!ctx) return typeof Audio !== 'undefined';
   if (ctx.state === 'suspended') {
     try {
       await ctx.resume();
     } catch {
-      return false;
+      return typeof Audio !== 'undefined';
     }
   }
-  return ctx.state === 'running';
+  return ctx.state === 'running' || typeof Audio !== 'undefined';
 }
 
 function scheduleNotes(
@@ -286,12 +324,30 @@ function stopOscillators(oscillators: OscillatorNode[], gainNode: GainNode | nul
   }
 }
 
+function disposeHtmlAudio(audio: HTMLAudioElement): void {
+  try {
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    audio.currentTime = 0;
+    audio.removeAttribute('src');
+    audio.load();
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export function stopRingtonePreview(): void {
+  previewVolumeCallback = null;
   if (previewStopCallback) {
     const fn = previewStopCallback;
     previewStopCallback = null;
     fn();
   }
+}
+
+export function updateRingtonePreviewVolume(volume: number): void {
+  previewVolumeCallback?.(clampRingtoneVolume(volume));
 }
 
 export async function playRingtonePreview(
@@ -302,7 +358,73 @@ export async function playRingtonePreview(
   stopRingtonePreview();
 
   const ringtone = getRingtoneById(id);
-  if (ringtone.id === 'silent' || ringtone.notes.length === 0) {
+  if (ringtone.id === 'silent') {
+    onEnded?.();
+    return true;
+  }
+
+  if (ringtone.audioUrl) {
+    if (typeof Audio === 'undefined') {
+      onEnded?.();
+      return false;
+    }
+
+    const audio = new Audio(ringtone.audioUrl);
+    audio.preload = 'auto';
+    audio.loop = false;
+    audio.volume = clampRingtoneVolume(volume);
+
+    let finished = false;
+    let endTimer: number | null = null;
+
+    const cleanup = (notify: boolean) => {
+      if (finished) return;
+      finished = true;
+      if (endTimer !== null) {
+        window.clearTimeout(endTimer);
+        endTimer = null;
+      }
+      if (previewStopCallback === stopFn) {
+        previewStopCallback = null;
+      }
+      previewVolumeCallback = null;
+      disposeHtmlAudio(audio);
+      if (notify) {
+        onEnded?.();
+      }
+    };
+
+    const stopFn = () => cleanup(true);
+    previewStopCallback = stopFn;
+    previewVolumeCallback = (nextVol) => {
+      if (!finished) {
+        audio.volume = clampRingtoneVolume(nextVol);
+      }
+    };
+
+    audio.onended = () => cleanup(true);
+    audio.onerror = () => cleanup(true);
+
+    if (ringtone.previewDurationMs > 0) {
+      endTimer = window.setTimeout(() => {
+        cleanup(true);
+      }, ringtone.previewDurationMs);
+    }
+
+    try {
+      await audio.play();
+      if (finished) {
+        disposeHtmlAudio(audio);
+        return false;
+      }
+      return true;
+    } catch {
+      cleanup(true);
+      return false;
+    }
+  }
+
+  if (ringtone.notes.length === 0) {
     onEnded?.();
     return true;
   }
@@ -337,6 +459,7 @@ export async function playRingtonePreview(
     if (finished) return;
     finished = true;
     previewStopCallback = null;
+    previewVolumeCallback = null;
     try {
       masterGain.disconnect();
     } catch {
@@ -345,9 +468,20 @@ export async function playRingtonePreview(
     onEnded?.();
   }, ringtone.previewDurationMs);
 
+  previewVolumeCallback = (nextVol) => {
+    if (!finished) {
+      try {
+        masterGain.gain.setTargetAtTime(clampRingtoneVolume(nextVol), ctx.currentTime, 0.02);
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
   previewStopCallback = () => {
     if (finished) return;
     finished = true;
+    previewVolumeCallback = null;
     window.clearTimeout(endTimer);
     stopOscillators(activeOscillators, masterGain, ctx);
     onEnded?.();
@@ -372,6 +506,47 @@ export function startCallRingLoop(
     return () => {};
   }
 
+  const clampedVolume = clampRingtoneVolume(volume) * (mode === 'outgoing' ? 0.65 : 1);
+
+  if (mode === 'incoming' && ringtone.audioUrl) {
+    if (typeof Audio === 'undefined') {
+      onBlockedChange?.(false);
+      return () => {};
+    }
+
+    let disposed = false;
+    const audio = new Audio(ringtone.audioUrl);
+    audio.preload = 'auto';
+    audio.loop = true;
+    audio.volume = clampedVolume;
+
+    audio.onerror = () => {
+      if (!disposed) {
+        onBlockedChange?.(false);
+      }
+    };
+
+    void audio
+      .play()
+      .then(() => {
+        if (disposed) {
+          disposeHtmlAudio(audio);
+          return;
+        }
+        onBlockedChange?.(false);
+      })
+      .catch(() => {
+        if (!disposed) {
+          onBlockedChange?.(true);
+        }
+      });
+
+    return () => {
+      disposed = true;
+      disposeHtmlAudio(audio);
+    };
+  }
+
   const ctx = getAudioContext();
   if (!ctx) {
     onBlockedChange?.(false);
@@ -385,7 +560,6 @@ export function startCallRingLoop(
 
   const cycleMs = mode === 'outgoing' ? 2800 : ringtone.cycleMs;
   const notes = mode === 'outgoing' ? OUTGOING_RINGBACK_NOTES : ringtone.notes;
-  const clampedVolume = clampRingtoneVolume(volume) * (mode === 'outgoing' ? 0.65 : 1);
 
   const playCycle = async () => {
     if (disposed) return;

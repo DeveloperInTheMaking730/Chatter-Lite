@@ -15,6 +15,7 @@ export interface ChatTransport {
   disconnect: () => void;
   send: (event: ClientInboundEvent) => void;
   updateProfile: (nextProfile: UserProfile) => void;
+  setPublicKey: (publicKey: string | null) => void;
 }
 
 const MAX_RECONNECT_DELAY_MS = 8000;
@@ -33,12 +34,19 @@ export class WebSocketTransport implements ChatTransport {
   private pendingQueue: ClientInboundEvent[] = [];
   private url: string;
   private profile: UserProfile;
+  private publicKey: string | null;
   private callbacks: TransportCallbacks;
 
-  constructor(url: string, profile: UserProfile, callbacks: TransportCallbacks) {
+  constructor(
+    url: string,
+    profile: UserProfile,
+    callbacks: TransportCallbacks,
+    publicKey: string | null = null
+  ) {
     this.url = url;
     this.profile = profile;
     this.callbacks = callbacks;
+    this.publicKey = publicKey;
   }
 
   connect(): void {
@@ -62,6 +70,7 @@ export class WebSocketTransport implements ChatTransport {
           code: this.profile.code,
           name: this.profile.name,
           avatar: this.profile.avatar ?? null,
+          ...(this.publicKey ? { publicKey: this.publicKey } : {}),
         });
         while (this.pendingQueue.length > 0) {
           const next = this.pendingQueue.shift();
@@ -132,7 +141,20 @@ export class WebSocketTransport implements ChatTransport {
       type: 'update_profile',
       name: nextProfile.name,
       avatar: nextProfile.avatar ?? null,
+      ...(this.publicKey ? { publicKey: this.publicKey } : {}),
     });
+  }
+
+  setPublicKey(publicKey: string | null): void {
+    this.publicKey = publicKey;
+    if (publicKey && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.rawSend({
+        type: 'update_profile',
+        name: this.profile.name,
+        avatar: this.profile.avatar ?? null,
+        publicKey,
+      });
+    }
   }
 
   send(event: ClientInboundEvent): void {
