@@ -1,8 +1,13 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AudioLines,
+  Bell,
+  Check,
   Clock,
+  Download,
   Expand,
+  FileJson,
+  FileText,
   KeyRound,
   LogOut,
   Pencil,
@@ -13,6 +18,14 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import {
+  ensureCallNotificationServiceWorker,
+  getCallNotificationPermission,
+  requestCallNotificationPermission,
+  sendTestCallPushNotification,
+  type CallNotificationPermissionState,
+} from '../lib/callNotifications';
+import type { ChatExportFormat } from '../lib/exportChat';
 import {
   clampMessageSoundVolume,
   DEFAULT_MESSAGE_SOUND_ID,
@@ -49,6 +62,8 @@ const VOICE_LINE_DENSITY_STORAGE_KEY = 'chatterlite_voice_line_density_v1';
 const VOICE_LIVE_CAPTIONS_STORAGE_KEY = 'chatterlite_voice_live_captions_v1';
 const SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY = 'chatterlite_call_pfp_cam_off_v1';
 const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
+const VOICE_BAR_PERSIST_ON_SWITCH_STORAGE_KEY = 'chatterlite_voice_bar_persist_switch_v1';
+const CALL_PUSH_NOTIFICATIONS_STORAGE_KEY = 'chatterlite_call_push_notifications_v1';
 const QUICK_MESSAGES_MODE_STORAGE_KEY = 'chatterlite_quick_msg_mode_v1';
 const RINGTONE_ID_STORAGE_KEY = 'chatterlite_ringtone_id_v1';
 const RINGTONE_VOLUME_STORAGE_KEY = 'chatterlite_ringtone_volume_v1';
@@ -65,6 +80,8 @@ export interface AppPreferences {
   liveVoiceCaptions: boolean;
   showPfpWhenVideoOff: boolean;
   autoMinimizeOnSwitch: boolean;
+  keepVoiceBarOnSwitch: boolean;
+  callPushNotifications: boolean;
   quickMessagesMode: QuickMessagesViewMode;
   ringtoneId: RingtoneId;
   ringtoneVolume: number;
@@ -82,13 +99,17 @@ export interface ChatPreferencesOverride {
   liveVoiceCaptions?: boolean;
   showPfpWhenVideoOff?: boolean;
   autoMinimizeOnSwitch?: boolean;
+  keepVoiceBarOnSwitch?: boolean;
+  callPushNotifications?: boolean;
   quickMessagesMode?: QuickMessagesViewMode;
   ringtoneId?: RingtoneId;
   messageSoundId?: MessageSoundId;
+  shoulderSurfingGuard?: boolean;
 }
 
 export interface ResolvedChatSettings extends AppPreferences {
   compactMode: boolean;
+  shoulderSurfingGuard: boolean;
 }
 
 export function clampVoiceLineDensity(value: number): number {
@@ -105,6 +126,8 @@ export function readInitialAppPreferences(): AppPreferences {
     const liveCaptionsRaw = localStorage.getItem(VOICE_LIVE_CAPTIONS_STORAGE_KEY);
     const showPfpRaw = localStorage.getItem(SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY);
     const autoMinRaw = localStorage.getItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY);
+    const keepVoiceBarRaw = localStorage.getItem(VOICE_BAR_PERSIST_ON_SWITCH_STORAGE_KEY);
+    const callPushRaw = localStorage.getItem(CALL_PUSH_NOTIFICATIONS_STORAGE_KEY);
     const quickModeRaw = localStorage.getItem(QUICK_MESSAGES_MODE_STORAGE_KEY);
     const ringtoneIdRaw = localStorage.getItem(RINGTONE_ID_STORAGE_KEY);
     const ringtoneVolumeRaw = localStorage.getItem(RINGTONE_VOLUME_STORAGE_KEY);
@@ -122,6 +145,8 @@ export function readInitialAppPreferences(): AppPreferences {
       liveVoiceCaptions: liveCaptionsRaw === null ? true : liveCaptionsRaw === 'true',
       showPfpWhenVideoOff: showPfpRaw !== 'false',
       autoMinimizeOnSwitch: autoMinRaw === 'true',
+      keepVoiceBarOnSwitch: keepVoiceBarRaw !== 'false',
+      callPushNotifications: callPushRaw !== 'false',
       quickMessagesMode: quickModeRaw === 'buttons' ? 'buttons' : 'wheel',
       ringtoneId: ringtoneIdRaw ? sanitizeRingtoneId(ringtoneIdRaw) : DEFAULT_RINGTONE_ID,
       ringtoneVolume: ringtoneVolumeRaw
@@ -144,6 +169,8 @@ export function readInitialAppPreferences(): AppPreferences {
       liveVoiceCaptions: true,
       showPfpWhenVideoOff: true,
       autoMinimizeOnSwitch: false,
+      keepVoiceBarOnSwitch: true,
+      callPushNotifications: true,
       quickMessagesMode: 'wheel',
       ringtoneId: DEFAULT_RINGTONE_ID,
       ringtoneVolume: DEFAULT_RINGTONE_VOLUME,
@@ -180,6 +207,12 @@ export function persistAppPreference<K extends keyof AppPreferences>(
         break;
       case 'autoMinimizeOnSwitch':
         localStorage.setItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY, String(value));
+        break;
+      case 'keepVoiceBarOnSwitch':
+        localStorage.setItem(VOICE_BAR_PERSIST_ON_SWITCH_STORAGE_KEY, String(value));
+        break;
+      case 'callPushNotifications':
+        localStorage.setItem(CALL_PUSH_NOTIFICATIONS_STORAGE_KEY, String(value));
         break;
       case 'quickMessagesMode':
         localStorage.setItem(QUICK_MESSAGES_MODE_STORAGE_KEY, String(value));
@@ -238,6 +271,12 @@ export function readPerChatOverrides(): Record<string, ChatPreferencesOverride> 
       if (typeof entry.autoMinimizeOnSwitch === 'boolean') {
         item.autoMinimizeOnSwitch = entry.autoMinimizeOnSwitch;
       }
+      if (typeof entry.keepVoiceBarOnSwitch === 'boolean') {
+        item.keepVoiceBarOnSwitch = entry.keepVoiceBarOnSwitch;
+      }
+      if (typeof entry.callPushNotifications === 'boolean') {
+        item.callPushNotifications = entry.callPushNotifications;
+      }
       if (entry.quickMessagesMode === 'wheel' || entry.quickMessagesMode === 'buttons') {
         item.quickMessagesMode = entry.quickMessagesMode;
       }
@@ -246,6 +285,9 @@ export function readPerChatOverrides(): Record<string, ChatPreferencesOverride> 
       }
       if (typeof entry.messageSoundId === 'string') {
         item.messageSoundId = sanitizeMessageSoundId(entry.messageSoundId);
+      }
+      if (typeof entry.shoulderSurfingGuard === 'boolean') {
+        item.shoulderSurfingGuard = entry.shoulderSurfingGuard;
       }
       if (Object.keys(item).length > 0) {
         clean[code] = item;
@@ -282,12 +324,15 @@ export function resolveEffectiveChatSettings(
       liveVoiceCaptions: override?.liveVoiceCaptions ?? appPrefs.liveVoiceCaptions,
       showPfpWhenVideoOff: override?.showPfpWhenVideoOff ?? appPrefs.showPfpWhenVideoOff,
       autoMinimizeOnSwitch: override?.autoMinimizeOnSwitch ?? appPrefs.autoMinimizeOnSwitch,
+      keepVoiceBarOnSwitch: override?.keepVoiceBarOnSwitch ?? appPrefs.keepVoiceBarOnSwitch,
+      callPushNotifications: override?.callPushNotifications ?? appPrefs.callPushNotifications,
       quickMessagesMode: override?.quickMessagesMode ?? appPrefs.quickMessagesMode,
       ringtoneId: override?.ringtoneId ?? appPrefs.ringtoneId,
       ringtoneVolume: appPrefs.ringtoneVolume,
       ringbackEnabled: appPrefs.ringbackEnabled,
       messageSoundId: override?.messageSoundId ?? appPrefs.messageSoundId,
       messageSoundVolume: appPrefs.messageSoundVolume,
+      shoulderSurfingGuard: override?.shoulderSurfingGuard ?? false,
     },
   };
 }
@@ -414,12 +459,19 @@ export function AppSettingsModal({
   onUpdateAppPref,
   onLeaveSession,
 }: AppSettingsModalProps) {
+  const [notifPermission, setNotifPermission] = useState<CallNotificationPermissionState>(
+    getCallNotificationPermission
+  );
+  const [testAlertSent, setTestAlertSent] = useState(false);
+
   useEffect(() => {
     if (!isOpen) {
       stopRingtonePreview();
       stopMessageSoundPreview();
+      setTestAlertSent(false);
       return;
     }
+    setNotifPermission(getCallNotificationPermission());
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -745,6 +797,112 @@ export function AppSettingsModal({
                   onUpdateAppPref('autoMinimizeOnSwitch', !appPrefs.autoMinimizeOnSwitch)
                 }
               />
+              <SettingSwitchRow
+                label="Keep Voice Bar on Switch"
+                description="Keep the minimized voice call bar floating when switching browser tabs or apps"
+                checked={appPrefs.keepVoiceBarOnSwitch}
+                onToggle={() =>
+                  onUpdateAppPref('keepVoiceBarOnSwitch', !appPrefs.keepVoiceBarOnSwitch)
+                }
+              />
+              <div className="py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      Call Push Notifications
+                    </span>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                      {notifPermission === 'unsupported'
+                        ? 'Browser notifications are not supported in this browser'
+                        : notifPermission === 'denied'
+                        ? 'Blocked in browser settings — allow notifications for this site'
+                        : 'Show desktop or mobile push alerts for incoming calls'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={appPrefs.callPushNotifications && notifPermission !== 'denied'}
+                    aria-label="Call Push Notifications"
+                    disabled={notifPermission === 'unsupported'}
+                    onClick={() => {
+                      const next = !appPrefs.callPushNotifications;
+                      onUpdateAppPref('callPushNotifications', next);
+                      if (next && notifPermission === 'default') {
+                        void requestCallNotificationPermission().then((res) => {
+                          setNotifPermission(res);
+                          if (res === 'granted') {
+                            void ensureCallNotificationServiceWorker();
+                          }
+                        });
+                      }
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                      notifPermission === 'unsupported'
+                        ? 'cursor-not-allowed opacity-45 bg-slate-200 dark:bg-slate-800'
+                        : appPrefs.callPushNotifications && notifPermission !== 'denied'
+                        ? 'cursor-pointer bg-blue-600'
+                        : 'cursor-pointer bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        appPrefs.callPushNotifications && notifPermission !== 'denied'
+                          ? 'translate-x-6'
+                          : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {notifPermission !== 'unsupported' && appPrefs.callPushNotifications && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    {notifPermission === 'default' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void requestCallNotificationPermission().then((res) => {
+                            setNotifPermission(res);
+                            if (res === 'granted') {
+                              void ensureCallNotificationServiceWorker();
+                            }
+                          });
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-950 whitespace-nowrap"
+                      >
+                        <Bell className="h-3.5 w-3.5" />
+                        <span>Enable Browser Alerts</span>
+                      </button>
+                    )}
+                    {notifPermission === 'granted' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void sendTestCallPushNotification().then((sent) => {
+                            if (sent) {
+                              setTestAlertSent(true);
+                              window.setTimeout(() => setTestAlertSent(false), 2000);
+                            }
+                          });
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                      >
+                        {testAlertSent ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                            <span>Alert Sent</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bell className="h-3.5 w-3.5" />
+                            <span>Send Test Call Alert</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="pt-1">
@@ -892,6 +1050,7 @@ interface ChatSettingsPopoverProps {
   isOpen: boolean;
   peerName: string;
   peerCode: string;
+  messageCount: number;
   override: ChatPreferencesOverride | undefined;
   resolved: ResolvedChatSettings;
   customCount: number;
@@ -902,12 +1061,14 @@ interface ChatSettingsPopoverProps {
   ) => void;
   onClearChatSetting?: <K extends keyof ChatPreferencesOverride>(key: K) => void;
   onResetChatSettings: () => void;
+  onExportHistory: (format: ChatExportFormat) => void;
 }
 
 export function ChatSettingsPopover({
   isOpen,
   peerName,
   peerCode,
+  messageCount,
   override,
   resolved,
   customCount,
@@ -915,11 +1076,15 @@ export function ChatSettingsPopover({
   onUpdateChatSetting,
   onClearChatSetting,
   onResetChatSettings,
+  onExportHistory,
 }: ChatSettingsPopoverProps) {
+  const [exportedFormat, setExportedFormat] = useState<ChatExportFormat | null>(null);
+
   useEffect(() => {
     if (!isOpen) {
       stopRingtonePreview();
       stopMessageSoundPreview();
+      setExportedFormat(null);
       return;
     }
     const handleKey = (e: KeyboardEvent) => {
@@ -944,7 +1109,7 @@ export function ChatSettingsPopover({
     <div
       role="dialog"
       aria-label={`Chat settings for ${peerName}`}
-      className="animate-popover-enter fixed inset-x-3 top-16 z-40 max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80 sm:max-h-[75dvh]"
+      className="animate-popover-enter fixed inset-x-3 top-24 z-50 max-h-[calc(100dvh-7rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80 sm:max-h-[75dvh]"
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
@@ -1123,6 +1288,44 @@ export function ChatSettingsPopover({
           }
         />
 
+        <SettingSwitchRow
+          label="Keep Voice Bar on Switch"
+          description="Float minimized voice bar across browser tabs and apps"
+          checked={resolved.keepVoiceBarOnSwitch}
+          badgeText={override?.keepVoiceBarOnSwitch !== undefined ? 'Custom' : undefined}
+          onToggle={() =>
+            onUpdateChatSetting('keepVoiceBarOnSwitch', !resolved.keepVoiceBarOnSwitch)
+          }
+        />
+
+        <SettingSwitchRow
+          label="Call Push Notifications"
+          description="Send browser push alerts when calls arrive from this chat"
+          checked={resolved.callPushNotifications}
+          badgeText={override?.callPushNotifications !== undefined ? 'Custom' : undefined}
+          onToggle={() => {
+            const next = !resolved.callPushNotifications;
+            onUpdateChatSetting('callPushNotifications', next);
+            if (next && getCallNotificationPermission() === 'default') {
+              void requestCallNotificationPermission().then((res) => {
+                if (res === 'granted') {
+                  void ensureCallNotificationServiceWorker();
+                }
+              });
+            }
+          }}
+        />
+
+        <SettingSwitchRow
+          label="Shoulder-Surfing Guard"
+          description="Use webcam locally to alert if someone peeks behind you in this chat"
+          checked={resolved.shoulderSurfingGuard}
+          badgeText={override?.shoulderSurfingGuard !== undefined ? 'Active' : undefined}
+          onToggle={() =>
+            onUpdateChatSetting('shoulderSurfingGuard', !resolved.shoulderSurfingGuard)
+          }
+        />
+
         <div className="flex items-center justify-between gap-3 py-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -1200,6 +1403,57 @@ export function ChatSettingsPopover({
                 : undefined
             }
           />
+        </div>
+        <div className="py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                <Download className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                <span>Export Conversation</span>
+              </span>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {messageCount === 0
+                  ? 'No messages to export yet'
+                  : `${messageCount} ${messageCount === 1 ? 'message' : 'messages'} available`}
+              </p>
+            </div>
+            {exportedFormat && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                <Check className="h-3 w-3" />
+                <span>{exportedFormat.toUpperCase()} saved</span>
+              </span>
+            )}
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={messageCount === 0}
+              onClick={() => {
+                onExportHistory('json');
+                setExportedFormat('json');
+                window.setTimeout(() => setExportedFormat(null), 2000);
+              }}
+              aria-label="Export conversation as JSON"
+              className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+            >
+              <FileJson className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <span>Export JSON</span>
+            </button>
+            <button
+              type="button"
+              disabled={messageCount === 0}
+              onClick={() => {
+                onExportHistory('txt');
+                setExportedFormat('txt');
+                window.setTimeout(() => setExportedFormat(null), 2000);
+              }}
+              aria-label="Export conversation as text file"
+              className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>Export Text</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

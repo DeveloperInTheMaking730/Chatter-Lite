@@ -39,8 +39,14 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
+    :where(button, [role="button"]):not(:disabled):not([aria-disabled="true"]):not([data-no-press-scale]):not(svg *) {
+      transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, scale;
+      transition-duration: 150ms;
+      transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
     :where(button, [role="button"]):not(:disabled):not([aria-disabled="true"]):not([data-no-press-scale]):not(svg *):active {
-      scale: 0.97;
+      scale: 0.975;
     }
   }
 
@@ -239,6 +245,23 @@
   }
 }
 
+@layer utilities {
+  .transition-colors {
+    transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, scale;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+.ui-press-subtle {
+  transition:
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 .ui-press-subtle:not(:disabled):active {
   transform: scale(0.988);
 }
@@ -322,6 +345,27 @@
 
 .msg-font-handwritten {
   font-family: "Segoe Print", "Bradley Hand", "Comic Sans MS", "Chalkboard SE", cursive;
+}
+
+@keyframes incoming-call-border-flash {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 6px rgba(82, 114, 152, 0.78),
+      inset 0 0 28px 8px rgba(82, 114, 152, 0.42);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 6px rgba(241, 245, 249, 0.88),
+      inset 0 0 32px 10px rgba(248, 250, 252, 0.56);
+  }
+}
+
+.incoming-call-border-flash {
+  box-shadow:
+    inset 0 0 0 6px rgba(82, 114, 152, 0.78),
+    inset 0 0 28px 8px rgba(82, 114, 152, 0.42);
+  animation: incoming-call-border-flash 1.05s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

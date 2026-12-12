@@ -1,10 +1,13 @@
 import type {
+  ChatLocationData,
+  ChatLocationPoint,
   ChatMessage,
   E2EEEnvelope,
   EncryptedFileMeta,
   MediaProvider,
   MessageFontStyle,
   MessageKind,
+  QuinnGoInsight,
   QuotedMessageRef,
   WrappedGroupKeyEntry,
 } from '../types/chat';
@@ -32,6 +35,7 @@ export interface DecryptedMessageContent {
   fileEncryption?: EncryptedFileMeta;
   sharedCode?: string;
   sharedName?: string;
+  location?: ChatLocationData;
 }
 
 interface StoredIdbRecord {
@@ -429,6 +433,112 @@ function buildPayloadObject(content: DecryptedMessageContent): DecryptedMessageC
     ...(content.fileEncryption ? { fileEncryption: content.fileEncryption } : {}),
     ...(content.sharedCode ? { sharedCode: content.sharedCode } : {}),
     ...(content.sharedName ? { sharedName: content.sharedName } : {}),
+    ...(content.location ? { location: content.location } : {}),
+  };
+}
+
+function sanitizeChatLocationPayload(raw: unknown): ChatLocationData | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  const lat = typeof obj.lat === 'number' && Number.isFinite(obj.lat) ? obj.lat : NaN;
+  const lng = typeof obj.lng === 'number' && Number.isFinite(obj.lng) ? obj.lng : NaN;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return undefined;
+  }
+  const sessionId =
+    typeof obj.sessionId === 'string' && obj.sessionId.trim().length > 0
+      ? obj.sessionId.trim().slice(0, 80)
+      : 'loc';
+  const startedAt =
+    typeof obj.startedAt === 'number' && Number.isFinite(obj.startedAt)
+      ? obj.startedAt
+      : Date.now();
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)
+      ? obj.updatedAt
+      : startedAt;
+  const rawTrail = Array.isArray(obj.trail) ? obj.trail : [];
+  const trail: ChatLocationPoint[] = [];
+  for (const pt of rawTrail.slice(-250)) {
+    if (!pt || typeof pt !== 'object' || Array.isArray(pt)) continue;
+    const p = pt as Record<string, unknown>;
+    if (
+      typeof p.lat === 'number' &&
+      Number.isFinite(p.lat) &&
+      p.lat >= -90 &&
+      p.lat <= 90 &&
+      typeof p.lng === 'number' &&
+      Number.isFinite(p.lng) &&
+      p.lng >= -180 &&
+      p.lng <= 180
+    ) {
+      trail.push({
+        lat: p.lat,
+        lng: p.lng,
+        t: typeof p.t === 'number' && Number.isFinite(p.t) ? p.t : updatedAt,
+        ...(typeof p.accuracyMeters === 'number' && Number.isFinite(p.accuracyMeters)
+          ? { accuracyMeters: p.accuracyMeters }
+          : {}),
+      });
+    }
+  }
+  if (trail.length === 0) {
+    trail.push({ lat, lng, t: updatedAt });
+  }
+
+  let quinnGo: QuinnGoInsight | undefined;
+  if (obj.quinnGo && typeof obj.quinnGo === 'object' && !Array.isArray(obj.quinnGo)) {
+    const qg = obj.quinnGo as Record<string, unknown>;
+    if (typeof qg.summary === 'string' && qg.summary.trim().length > 0) {
+      quinnGo = {
+        fetchedAt:
+          typeof qg.fetchedAt === 'number' && Number.isFinite(qg.fetchedAt)
+            ? qg.fetchedAt
+            : updatedAt,
+        summary: qg.summary.trim().slice(0, 2000),
+        senderLabel: typeof qg.senderLabel === 'string' ? qg.senderLabel.slice(0, 48) : 'Sender',
+        peerLabel: typeof qg.peerLabel === 'string' ? qg.peerLabel.slice(0, 48) : 'Peer',
+        forwardEtaMin:
+          typeof qg.forwardEtaMin === 'number' && Number.isFinite(qg.forwardEtaMin)
+            ? qg.forwardEtaMin
+            : null,
+        forwardDistanceKm:
+          typeof qg.forwardDistanceKm === 'number' && Number.isFinite(qg.forwardDistanceKm)
+            ? qg.forwardDistanceKm
+            : null,
+        reverseEtaMin:
+          typeof qg.reverseEtaMin === 'number' && Number.isFinite(qg.reverseEtaMin)
+            ? qg.reverseEtaMin
+            : null,
+        reverseDistanceKm:
+          typeof qg.reverseDistanceKm === 'number' && Number.isFinite(qg.reverseDistanceKm)
+            ? qg.reverseDistanceKm
+            : null,
+        twoWayAvailable: Boolean(qg.twoWayAvailable),
+      };
+    }
+  }
+
+  return {
+    sessionId,
+    active: Boolean(obj.active),
+    lat,
+    lng,
+    ...(typeof obj.accuracyMeters === 'number' && Number.isFinite(obj.accuracyMeters)
+      ? { accuracyMeters: obj.accuracyMeters }
+      : {}),
+    ...(typeof obj.speedMps === 'number' && Number.isFinite(obj.speedMps)
+      ? { speedMps: obj.speedMps }
+      : { speedMps: null }),
+    ...(typeof obj.headingDeg === 'number' && Number.isFinite(obj.headingDeg)
+      ? { headingDeg: obj.headingDeg }
+      : { headingDeg: null }),
+    startedAt,
+    updatedAt,
+    trail,
+    ...(quinnGo ? { quinnGo } : {}),
   };
 }
 
@@ -437,7 +547,16 @@ function validateDecryptedPayload(raw: unknown): DecryptedMessageContent {
     throw new Error('Invalid decrypted message structure.');
   }
   const obj = raw as Record<string, unknown>;
-  const validKinds = new Set<MessageKind>(['text', 'voice', 'image', 'video', 'file', 'contact', 'poll']);
+  const validKinds = new Set<MessageKind>([
+    'text',
+    'voice',
+    'image',
+    'video',
+    'file',
+    'contact',
+    'poll',
+    'location',
+  ]);
   const kind: MessageKind =
     typeof obj.kind === 'string' && validKinds.has(obj.kind as MessageKind)
       ? (obj.kind as MessageKind)
@@ -487,6 +606,7 @@ function validateDecryptedPayload(raw: unknown): DecryptedMessageContent {
     fileEncryption,
     sharedCode: typeof obj.sharedCode === 'string' ? obj.sharedCode : undefined,
     sharedName: typeof obj.sharedName === 'string' ? obj.sharedName : undefined,
+    location: kind === 'location' ? sanitizeChatLocationPayload(obj.location) : undefined,
   };
 }
 
@@ -903,6 +1023,22 @@ export function decryptUploadedFileToBlobUrl(
     decryptedBlobUrlCache.delete(cacheKey);
   });
   return promise;
+}
+
+export function clearDecryptedBlobUrlCache(): void {
+  const entries = Array.from(decryptedBlobUrlCache.values());
+  decryptedBlobUrlCache.clear();
+  for (const promise of entries) {
+    void promise
+      .then((blobUrl) => {
+        if (blobUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(blobUrl);
+        }
+      })
+      .catch(() => {
+        // Ignore failed decryption entries
+      });
+  }
 }
 
 export async function computeSafetyFingerprint(

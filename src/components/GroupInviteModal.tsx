@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Ban,
@@ -87,6 +87,22 @@ export function GroupInviteModal({
   const [copiedLink, setCopiedLink] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const defaultHistoryPolicyRef = useRef(defaultHistoryPolicy);
+  defaultHistoryPolicyRef.current = defaultHistoryPolicy;
+  const onFetchInviteRef = useRef(onFetchInvite);
+  onFetchInviteRef.current = onFetchInvite;
+  const onCreateInviteRef = useRef(onCreateInvite);
+  onCreateInviteRef.current = onCreateInvite;
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!isOpen || !groupId) return;
     let cancelled = false;
@@ -95,13 +111,13 @@ export function GroupInviteModal({
     setWasRevoked(false);
     setCopiedLink(false);
 
-    const fallbackPolicy = defaultHistoryPolicy ?? { mode: 'none' as const };
+    const fallbackPolicy = defaultHistoryPolicyRef.current ?? { mode: 'none' as const };
     setHistoryMode(fallbackPolicy.mode);
     setHistoryDateStr(timestampToDateInputValue(fallbackPolicy.since));
 
     void (async () => {
       try {
-        const existing = await onFetchInvite(groupId);
+        const existing = await onFetchInviteRef.current(groupId);
         if (cancelled) return;
         if (existing) {
           setInvite(existing);
@@ -109,7 +125,7 @@ export function GroupInviteModal({
           setHistoryMode(effectivePolicy.mode);
           setHistoryDateStr(timestampToDateInputValue(effectivePolicy.since));
         } else {
-          const created = await onCreateInvite(groupId, {
+          const created = await onCreateInviteRef.current(groupId, {
             expiresInHours: 168,
             historyPolicy: fallbackPolicy,
           });
@@ -134,7 +150,7 @@ export function GroupInviteModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, groupId, defaultHistoryPolicy, onFetchInvite, onCreateInvite]);
+  }, [isOpen, groupId]);
 
   const inviteUrl = invite ? buildGroupInviteUrl(invite.token) : '';
 
@@ -186,7 +202,10 @@ export function GroupInviteModal({
     const copied = await copyTextToClipboard(inviteUrl);
     if (!copied) return;
     setCopiedLink(true);
-    window.setTimeout(() => setCopiedLink(false), 1800);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopiedLink(false), 1800);
   };
 
   const handleNativeShare = async () => {

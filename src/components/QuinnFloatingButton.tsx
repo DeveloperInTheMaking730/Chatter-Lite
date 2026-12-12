@@ -59,6 +59,7 @@ export function QuinnFloatingButton({ onOpen }: QuinnFloatingButtonProps) {
 
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const suppressNextClickRef = useRef(false);
+  const dragRafRef = useRef<number | null>(null);
   const dragSessionRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -67,6 +68,8 @@ export function QuinnFloatingButton({ onOpen }: QuinnFloatingButtonProps) {
     originY: number;
     width: number;
     height: number;
+    latestDx: number;
+    latestDy: number;
     moved: boolean;
   } | null>(null);
 
@@ -85,7 +88,12 @@ export function QuinnFloatingButton({ onOpen }: QuinnFloatingButtonProps) {
 
     reclampToViewport();
     window.addEventListener('resize', reclampToViewport);
-    return () => window.removeEventListener('resize', reclampToViewport);
+    return () => {
+      window.removeEventListener('resize', reclampToViewport);
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+      }
+    };
   }, []);
 
   const handlePointerDown = (ev: PointerEvent<HTMLButtonElement>) => {
@@ -102,6 +110,8 @@ export function QuinnFloatingButton({ onOpen }: QuinnFloatingButtonProps) {
       originY: rect.top,
       width: rect.width,
       height: rect.height,
+      latestDx: 0,
+      latestDy: 0,
       moved: false,
     };
 
@@ -128,18 +138,34 @@ export function QuinnFloatingButton({ onOpen }: QuinnFloatingButtonProps) {
       setIsDragging(true);
     }
 
-    const next = clampPosition(
+    const clamped = clampPosition(
       session.originX + dx,
       session.originY + dy,
       session.width,
       session.height
     );
-    setPosition(next);
+    session.latestDx = clamped.x - session.originX;
+    session.latestDy = clamped.y - session.originY;
+
+    if (dragRafRef.current === null) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        const cur = dragSessionRef.current;
+        const el = buttonRef.current;
+        if (!cur || !el) return;
+        el.style.transform = `translate3d(${cur.latestDx}px, ${cur.latestDy}px, 0) scale(1.02)`;
+      });
+    }
   };
 
   const finishDrag = (ev: PointerEvent<HTMLButtonElement>) => {
     const session = dragSessionRef.current;
     if (!session || session.pointerId !== ev.pointerId) return;
+
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
 
     try {
       if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
@@ -147,6 +173,11 @@ export function QuinnFloatingButton({ onOpen }: QuinnFloatingButtonProps) {
       }
     } catch {
       // Ignore pointer capture errors
+    }
+
+    const el = buttonRef.current;
+    if (el) {
+      el.style.transform = '';
     }
 
     if (session.moved) {
@@ -189,11 +220,11 @@ export function QuinnFloatingButton({ onOpen }: QuinnFloatingButtonProps) {
       style={position ? { left: position.x, top: position.y } : undefined}
       title="Click to open Quinn or drag anywhere on screen"
       aria-label="Open Quinn AI Assistant (drag to move)"
-      className={`animate-chip-enter fixed z-40 flex touch-none select-none items-center gap-2 rounded-full border border-slate-200/85 bg-white/95 py-1.5 pr-3.5 pl-2 text-sm font-semibold text-slate-800 shadow-lg backdrop-blur-md hover:border-blue-400 hover:shadow-xl dark:border-slate-700/85 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:border-sky-500 ${
+      className={`animate-chip-enter fixed z-40 flex touch-none select-none items-center gap-2 rounded-full border border-slate-200/85 bg-white/95 py-1.5 pr-3.5 pl-2 text-sm font-semibold text-slate-800 shadow-lg backdrop-blur-md hover:border-blue-400 hover:shadow-xl dark:border-slate-700/85 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:border-sky-500 will-change-transform ${
         position ? '' : 'right-5 bottom-20'
       } ${
         isDragging
-          ? 'cursor-grabbing shadow-2xl ring-2 ring-blue-500/35 dark:ring-sky-400/35 scale-[1.02]'
+          ? 'cursor-grabbing shadow-2xl ring-2 ring-blue-500/35 dark:ring-sky-400/35 transition-none'
           : 'cursor-grab hover-lift'
       }`}
     >

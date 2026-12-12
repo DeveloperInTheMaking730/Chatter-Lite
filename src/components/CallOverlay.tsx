@@ -9,6 +9,8 @@ import {
   Phone,
   PhoneOff,
   PictureInPicture2,
+  Pin,
+  PinOff,
   Plus,
   Shrink,
   SlidersHorizontal,
@@ -25,10 +27,28 @@ import { UserAvatar } from './UserAvatar';
 
 const CALL_REACTIONS = ['👍', '❤️', '😂', '👏', '🎉', '🔥', '😮', '🙌'];
 const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
+const VOICE_BAR_PERSIST_ON_SWITCH_STORAGE_KEY = 'chatterlite_voice_bar_persist_switch_v1';
 const SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY = 'chatterlite_call_pfp_cam_off_v1';
 
 interface PiPVideoElement extends HTMLVideoElement {
   autoPictureInPicture?: boolean;
+}
+
+interface DocumentPiPAPI {
+  requestWindow: (options?: {
+    width?: number;
+    height?: number;
+    disallowReturnToOpener?: boolean;
+  }) => Promise<Window>;
+  window?: Window | null;
+}
+
+interface PiPRenderedRefs {
+  win: Window;
+  timerEl: HTMLElement;
+  muteBtnEl: HTMLButtonElement;
+  meterFillEl: HTMLElement;
+  dotEl: HTMLElement;
 }
 
 function readInitialAutoMinimize(): boolean {
@@ -36,6 +56,14 @@ function readInitialAutoMinimize(): boolean {
     return localStorage.getItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY) === 'true';
   } catch {
     return false;
+  }
+}
+
+function readInitialKeepVoiceBar(): boolean {
+  try {
+    return localStorage.getItem(VOICE_BAR_PERSIST_ON_SWITCH_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
   }
 }
 
@@ -65,6 +93,7 @@ interface CallOverlayProps {
   expandSignal: number;
   showPfpWhenVideoOff?: boolean;
   autoMinimizeOnSwitch?: boolean;
+  keepVoiceBarOnSwitch?: boolean;
   ringtoneName?: string;
   isRingtoneSilent?: boolean;
   isRingtoneMuted?: boolean;
@@ -73,6 +102,7 @@ interface CallOverlayProps {
   onUnlockRingtoneAudio?: () => void;
   onToggleShowPfpWhenVideoOff?: () => void;
   onToggleAutoMinimizeOnSwitch?: () => void;
+  onToggleKeepVoiceBarOnSwitch?: () => void;
   onToggleFullscreen: () => void;
   onAccept: () => void;
   onDecline: () => void;
@@ -108,6 +138,7 @@ export function CallOverlay({
   expandSignal,
   showPfpWhenVideoOff: controlledShowPfp,
   autoMinimizeOnSwitch: controlledAutoMinimize,
+  keepVoiceBarOnSwitch: controlledKeepVoiceBar,
   ringtoneName,
   isRingtoneSilent = false,
   isRingtoneMuted = false,
@@ -116,6 +147,7 @@ export function CallOverlay({
   onUnlockRingtoneAudio,
   onToggleShowPfpWhenVideoOff: controlledToggleShowPfp,
   onToggleAutoMinimizeOnSwitch: controlledToggleAutoMinimize,
+  onToggleKeepVoiceBarOnSwitch: controlledToggleKeepVoiceBar,
   onToggleFullscreen,
   onAccept,
   onDecline,
@@ -132,21 +164,48 @@ export function CallOverlay({
   const [internalAutoMinimize, setInternalAutoMinimize] = useState<boolean>(
     readInitialAutoMinimize
   );
+  const [internalKeepVoiceBar, setInternalKeepVoiceBar] = useState<boolean>(
+    readInitialKeepVoiceBar
+  );
   const [internalShowPfp, setInternalShowPfp] = useState<boolean>(
     readInitialShowPfpWhenCamOff
   );
   const autoMinimizeOnSwitch = controlledAutoMinimize ?? internalAutoMinimize;
+  const keepVoiceBarOnSwitch = controlledKeepVoiceBar ?? internalKeepVoiceBar;
   const showPfpWhenVideoOff = controlledShowPfp ?? internalShowPfp;
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [isDeviceMenuOpen, setIsDeviceMenuOpen] = useState(false);
   const [isReactionTrayOpen, setIsReactionTrayOpen] = useState(false);
   const [isFullCallEmojiOpen, setIsFullCallEmojiOpen] = useState(false);
+  const [isFloatingVoiceBarOpen, setIsFloatingVoiceBarOpen] = useState(false);
 
   const callDialogRef = useRef<HTMLDivElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const voicePiPVideoRef = useRef<HTMLVideoElement | null>(null);
+  const voicePiPCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const voiceStageGlowRef = useRef<HTMLDivElement | null>(null);
+  const voiceAmbientHaloRef = useRef<HTMLSpanElement | null>(null);
+  const voiceMidHaloRef = useRef<HTMLSpanElement | null>(null);
+  const voiceRimHaloRef = useRef<HTMLSpanElement | null>(null);
+  const miniVoiceMeterRef = useRef<HTMLSpanElement | null>(null);
+  const remoteLevelRef = useRef(0);
+  const sampleRemoteVolumeRef = useRef<() => number>(() => 0);
+  const pipRenderedRef = useRef<PiPRenderedRefs | null>(null);
+  const autoPoppedVoicePiPRef = useRef(false);
   const blurMinimizeTimerRef = useRef<number | null>(null);
+  const onToggleMuteRef = useRef(onToggleMute);
+  const onEndCallRef = useRef(onEndCall);
+  const elapsedSecondsRef = useRef(elapsedSeconds);
+  const isMutedRef = useRef(isMuted);
+  const sessionRef = useRef(session);
+
+  onToggleMuteRef.current = onToggleMute;
+  onEndCallRef.current = onEndCall;
+  elapsedSecondsRef.current = elapsedSeconds;
+  isMutedRef.current = isMuted;
+  sessionRef.current = session;
 
   const isVideoCall = session.callType === 'video';
   const isVideoFullscreen = isVideoCall && !isMinimized && (isImmersiveVideoFullscreen || isFullscreen);
@@ -193,6 +252,14 @@ export function CallOverlay({
     return () => {
       if (blurMinimizeTimerRef.current !== null) {
         window.clearTimeout(blurMinimizeTimerRef.current);
+      }
+      if (pipRenderedRef.current) {
+        try {
+          pipRenderedRef.current.win.close();
+        } catch {
+          // Ignore PiP close errors
+        }
+        pipRenderedRef.current = null;
       }
       if (document.pictureInPictureElement) {
         document.exitPictureInPicture().catch(() => {});
@@ -283,6 +350,25 @@ export function CallOverlay({
     }
   }, [localStream, isMinimized, isVideoSwapped, session.callType, session.status]);
 
+  const closeVoiceFloatingBar = useCallback(() => {
+    autoPoppedVoicePiPRef.current = false;
+    setIsFloatingVoiceBarOpen(false);
+    if (pipRenderedRef.current) {
+      try {
+        pipRenderedRef.current.win.close();
+      } catch {
+        // Ignore close errors
+      }
+      pipRenderedRef.current = null;
+    }
+    if (
+      voicePiPVideoRef.current &&
+      document.pictureInPictureElement === voicePiPVideoRef.current
+    ) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+  }, []);
+
   const handleToggleAutoMinimize = useCallback(() => {
     if (controlledToggleAutoMinimize) {
       if (autoMinimizeOnSwitch && document.pictureInPictureElement) {
@@ -304,6 +390,28 @@ export function CallOverlay({
       return next;
     });
   }, [autoMinimizeOnSwitch, controlledToggleAutoMinimize]);
+
+  const handleToggleKeepVoiceBarOnSwitch = useCallback(() => {
+    if (controlledToggleKeepVoiceBar) {
+      if (keepVoiceBarOnSwitch) {
+        closeVoiceFloatingBar();
+      }
+      controlledToggleKeepVoiceBar();
+      return;
+    }
+    setInternalKeepVoiceBar((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(VOICE_BAR_PERSIST_ON_SWITCH_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      if (!next) {
+        closeVoiceFloatingBar();
+      }
+      return next;
+    });
+  }, [closeVoiceFloatingBar, controlledToggleKeepVoiceBar, keepVoiceBarOnSwitch]);
 
   const handleToggleShowPfpWhenVideoOff = useCallback(() => {
     if (controlledToggleShowPfp) {
@@ -351,10 +459,190 @@ export function CallOverlay({
 
   const handleExpandFromMini = useCallback(() => {
     setIsMinimized(false);
+    closeVoiceFloatingBar();
     if (document.pictureInPictureElement) {
       document.exitPictureInPicture().catch(() => {});
     }
-  }, []);
+  }, [closeVoiceFloatingBar]);
+
+  const handleExpandFromMiniRef = useRef(handleExpandFromMini);
+  handleExpandFromMiniRef.current = handleExpandFromMini;
+
+  const remoteAudioTrackId = remoteStream?.getAudioTracks()[0]?.id ?? '';
+
+  // Web Audio RMS sampler for remote voice loudness -> blended reactive halo + mini bar meter
+  useEffect(() => {
+    const resetVisualLevels = () => {
+      remoteLevelRef.current = 0;
+      sampleRemoteVolumeRef.current = () => 0;
+      if (voiceStageGlowRef.current) {
+        voiceStageGlowRef.current.style.opacity = '0.35';
+        voiceStageGlowRef.current.style.transform = 'scale(1)';
+      }
+      if (voiceAmbientHaloRef.current) {
+        voiceAmbientHaloRef.current.style.opacity = '0.16';
+        voiceAmbientHaloRef.current.style.transform = 'scale(1)';
+      }
+      if (voiceMidHaloRef.current) {
+        voiceMidHaloRef.current.style.opacity = '0.2';
+        voiceMidHaloRef.current.style.transform = 'scale(1)';
+      }
+      if (voiceRimHaloRef.current) {
+        voiceRimHaloRef.current.style.opacity = '0.24';
+        voiceRimHaloRef.current.style.transform = 'scale(1)';
+        voiceRimHaloRef.current.style.boxShadow = '0 0 22px 4px rgba(52, 211, 153, 0.24)';
+      }
+      if (miniVoiceMeterRef.current) {
+        miniVoiceMeterRef.current.style.transform = 'scaleX(0.14)';
+        miniVoiceMeterRef.current.style.opacity = '0.45';
+      }
+    };
+
+    if (
+      isVideoCall ||
+      session.status !== 'connected' ||
+      !remoteStream ||
+      remoteStream.getAudioTracks().length === 0
+    ) {
+      resetVisualLevels();
+      return;
+    }
+
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        : undefined;
+    if (!AudioCtx) {
+      resetVisualLevels();
+      return;
+    }
+
+    let ctx: AudioContext | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let analyser: AnalyserNode | null = null;
+    let silentGain: GainNode | null = null;
+    let rafId: number | null = null;
+    let cancelled = false;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    try {
+      ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      source = ctx.createMediaStreamSource(remoteStream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+      silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+
+      source.connect(analyser);
+      analyser.connect(silentGain);
+      silentGain.connect(ctx.destination);
+
+      const sampleBuffer = new Uint8Array(analyser.fftSize);
+      const readNormalizedLevel = () => {
+        if (!analyser) return 0;
+        analyser.getByteTimeDomainData(sampleBuffer);
+        let sumSquares = 0;
+        for (let i = 0; i < sampleBuffer.length; i++) {
+          const normalized = (sampleBuffer[i] - 128) / 128;
+          sumSquares += normalized * normalized;
+        }
+        const rms = Math.sqrt(sumSquares / sampleBuffer.length);
+        const gated = Math.max(0, (rms - 0.012) / 0.14);
+        const curved = Math.pow(Math.min(1, gated), 0.72);
+        const prev = remoteLevelRef.current;
+        const alpha = curved > prev ? 0.42 : 0.14;
+        const smoothed = prev + (curved - prev) * alpha;
+        remoteLevelRef.current = smoothed;
+        return smoothed;
+      };
+
+      sampleRemoteVolumeRef.current = readNormalizedLevel;
+
+      const applyLevelToDom = (level: number) => {
+        const motionFactor = reducedMotion ? 0.35 : 1;
+        const spreadLevel = level * motionFactor;
+
+        if (voiceStageGlowRef.current) {
+          voiceStageGlowRef.current.style.opacity = (0.34 + level * 0.66).toFixed(3);
+          voiceStageGlowRef.current.style.transform = `scale(${(1 + spreadLevel * 0.38).toFixed(3)})`;
+        }
+        if (voiceAmbientHaloRef.current) {
+          voiceAmbientHaloRef.current.style.opacity = (0.14 + level * 0.84).toFixed(3);
+          voiceAmbientHaloRef.current.style.transform = `scale(${(1 + spreadLevel * 1.48).toFixed(3)})`;
+        }
+        if (voiceMidHaloRef.current) {
+          voiceMidHaloRef.current.style.opacity = (0.18 + level * 0.82).toFixed(3);
+          voiceMidHaloRef.current.style.transform = `scale(${(1 + spreadLevel * 0.92).toFixed(3)})`;
+        }
+        if (voiceRimHaloRef.current) {
+          voiceRimHaloRef.current.style.opacity = (0.22 + level * 0.78).toFixed(3);
+          voiceRimHaloRef.current.style.transform = `scale(${(1 + spreadLevel * 0.32).toFixed(3)})`;
+          const blurPx = Math.round(24 + level * 74);
+          const spreadPx = Math.round(4 + spreadLevel * 28);
+          const glowAlpha = (0.24 + level * 0.72).toFixed(3);
+          voiceRimHaloRef.current.style.boxShadow = `0 0 ${blurPx}px ${spreadPx}px rgba(110, 231, 183, ${glowAlpha})`;
+        }
+        if (miniVoiceMeterRef.current) {
+          miniVoiceMeterRef.current.style.transform = `scaleX(${(0.14 + level * 0.86).toFixed(3)})`;
+          miniVoiceMeterRef.current.style.opacity = (0.45 + level * 0.55).toFixed(3);
+        }
+      };
+
+      const loop = () => {
+        if (cancelled) return;
+        const level = readNormalizedLevel();
+        applyLevelToDom(level);
+        if (pipRenderedRef.current) {
+          pipRenderedRef.current.meterFillEl.style.transform = `scaleX(${(
+            0.14 +
+            level * 0.86
+          ).toFixed(3)})`;
+          pipRenderedRef.current.dotEl.style.boxShadow = `0 0 ${Math.round(
+            6 + level * 14
+          )}px rgba(52, 211, 153, ${(0.45 + level * 0.55).toFixed(2)})`;
+        }
+        rafId = window.requestAnimationFrame(loop);
+      };
+
+      const handleVis = () => {
+        if (document.hidden && rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        } else if (!document.hidden && rafId === null && !cancelled) {
+          rafId = window.requestAnimationFrame(loop);
+        }
+      };
+
+      document.addEventListener('visibilitychange', handleVis);
+      if (!document.hidden) {
+        rafId = window.requestAnimationFrame(loop);
+      }
+
+      return () => {
+        cancelled = true;
+        document.removeEventListener('visibilitychange', handleVis);
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        try {
+          source?.disconnect();
+          analyser?.disconnect();
+          silentGain?.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+        ctx?.close().catch(() => {});
+        resetVisualLevels();
+      };
+    } catch {
+      resetVisualLevels();
+    }
+  }, [isVideoCall, remoteAudioTrackId, remoteStream, session.status]);
 
   // Opt-in background mini-window & Picture-in-Picture when switching applications (Video Calls ONLY)
   useEffect(() => {
@@ -472,6 +760,426 @@ export function CallOverlay({
     };
   }, [autoMinimizeOnSwitch, hasLocalVideoTrack, hasRemoteVideoTrack, isVideoCall, session.status]);
 
+  const openDocumentPiPVoiceBar = useCallback(async (isAutoSwitch: boolean): Promise<boolean> => {
+    const docPiP = (window as unknown as { documentPictureInPicture?: DocumentPiPAPI })
+      .documentPictureInPicture;
+    if (!docPiP || typeof docPiP.requestWindow !== 'function') {
+      return false;
+    }
+
+    if (pipRenderedRef.current && !pipRenderedRef.current.win.closed) {
+      setIsFloatingVoiceBarOpen(true);
+      return true;
+    }
+
+    try {
+      const pipWin = await docPiP.requestWindow({ width: 348, height: 108 });
+      const doc = pipWin.document;
+      doc.title = `${sessionRef.current.peerName} · Voice Call`;
+      doc.body.style.margin = '0';
+
+      const style = doc.createElement('style');
+      style.textContent = `
+        * { box-sizing: border-box; font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+        body {
+          margin: 0;
+          padding: 12px 14px;
+          background: #0f172a;
+          color: #f8fafc;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          height: 100vh;
+          overflow: hidden;
+          user-select: none;
+        }
+        .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+        .peer { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+        .avatar {
+          width: 38px; height: 38px; border-radius: 999px;
+          background: rgba(16, 185, 129, 0.16);
+          border: 1px solid rgba(52, 211, 153, 0.4);
+          color: #ecfdf5; font-weight: 700; font-size: 13px;
+          display: flex; align-items: center; justify-content: center;
+          flex-shrink: 0;
+          transition: box-shadow 120ms ease-out;
+        }
+        .meta { min-width: 0; }
+        .name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
+        .status { font-size: 11px; color: #34d399; font-family: ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; margin: 2px 0 0; }
+        .actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+        button {
+          height: 32px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14);
+          background: rgba(255,255,255,0.08); color: #f8fafc;
+          font-size: 11px; font-weight: 600; padding: 0 10px; cursor: pointer;
+          display: inline-flex; align-items: center; justify-content: center;
+        }
+        button:hover { background: rgba(255,255,255,0.16); }
+        button.muted { border-color: rgba(248,113,113,0.55); background: rgba(239,68,68,0.22); color: #fecaca; }
+        button.end { border-color: transparent; background: #dc2626; color: #ffffff; }
+        button.end:hover { background: #ef4444; }
+        .meter-track { width: 100%; height: 3px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 8px; }
+        .meter-fill { width: 100%; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #10b981, #6ee7b7); transform-origin: left center; transform: scaleX(0.14); transition: transform 90ms ease-out; }
+      `;
+      doc.head.appendChild(style);
+
+      const current = sessionRef.current;
+      const curStatus =
+        current.status === 'outgoing'
+          ? 'Calling...'
+          : current.status === 'connecting'
+          ? 'Connecting...'
+          : formatDuration(elapsedSecondsRef.current);
+
+      const row = doc.createElement('div');
+      row.className = 'row';
+
+      const peer = doc.createElement('div');
+      peer.className = 'peer';
+
+      const avatarEl = doc.createElement('div');
+      avatarEl.className = 'avatar';
+      avatarEl.textContent = current.peerName.slice(0, 2).toUpperCase();
+
+      const meta = doc.createElement('div');
+      meta.className = 'meta';
+
+      const nameEl = doc.createElement('p');
+      nameEl.className = 'name';
+      nameEl.textContent = current.peerName;
+
+      const timerEl = doc.createElement('p');
+      timerEl.className = 'status';
+      timerEl.textContent = `Voice · ${curStatus}`;
+
+      meta.append(nameEl, timerEl);
+      peer.append(avatarEl, meta);
+
+      const actions = doc.createElement('div');
+      actions.className = 'actions';
+
+      const muteBtn = doc.createElement('button');
+      muteBtn.type = 'button';
+      muteBtn.textContent = isMutedRef.current ? 'Unmute' : 'Mute';
+      if (isMutedRef.current) muteBtn.classList.add('muted');
+      muteBtn.addEventListener('click', () => {
+        onToggleMuteRef.current();
+      });
+
+      const backBtn = doc.createElement('button');
+      backBtn.type = 'button';
+      backBtn.textContent = 'Expand';
+      backBtn.addEventListener('click', () => {
+        try {
+          window.focus();
+        } catch {
+          // Ignore focus errors
+        }
+        handleExpandFromMiniRef.current();
+      });
+
+      const endBtn = doc.createElement('button');
+      endBtn.type = 'button';
+      endBtn.className = 'end';
+      endBtn.textContent = 'End';
+      endBtn.addEventListener('click', () => {
+        onEndCallRef.current();
+      });
+
+      actions.append(muteBtn, backBtn, endBtn);
+      row.append(peer, actions);
+
+      const meterTrack = doc.createElement('div');
+      meterTrack.className = 'meter-track';
+      const meterFill = doc.createElement('div');
+      meterFill.className = 'meter-fill';
+      meterTrack.appendChild(meterFill);
+
+      doc.body.append(row, meterTrack);
+
+      pipRenderedRef.current = {
+        win: pipWin,
+        timerEl,
+        muteBtnEl: muteBtn,
+        meterFillEl: meterFill,
+        dotEl: avatarEl,
+      };
+      autoPoppedVoicePiPRef.current = isAutoSwitch;
+      setIsFloatingVoiceBarOpen(true);
+
+      pipWin.addEventListener('pagehide', () => {
+        if (pipRenderedRef.current?.win === pipWin) {
+          pipRenderedRef.current = null;
+        }
+        autoPoppedVoicePiPRef.current = false;
+        setIsFloatingVoiceBarOpen(false);
+      });
+
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Sync timer & mute state into active Document Picture-in-Picture window
+  useEffect(() => {
+    const refs = pipRenderedRef.current;
+    if (!refs || refs.win.closed) return;
+    const label =
+      session.status === 'outgoing'
+        ? 'Calling...'
+        : session.status === 'connecting'
+        ? 'Connecting...'
+        : formatDuration(elapsedSeconds);
+    refs.timerEl.textContent = `Voice · ${label}`;
+    refs.muteBtnEl.textContent = isMuted ? 'Unmute' : 'Mute';
+    refs.muteBtnEl.classList.toggle('muted', isMuted);
+  }, [elapsedSeconds, isMuted, session.status]);
+
+  // Persistent floating small voice call bar when minimized & switching tabs/apps (toggleable)
+  useEffect(() => {
+    const videoEl = voicePiPVideoRef.current as PiPVideoElement | null;
+    const active =
+      !isVideoCall &&
+      isMinimized &&
+      keepVoiceBarOnSwitch &&
+      session.status !== 'incoming';
+
+    if (!active) {
+      if (videoEl) {
+        videoEl.autoPictureInPicture = false;
+        videoEl.pause();
+        videoEl.srcObject = null;
+      }
+      closeVoiceFloatingBar();
+      return;
+    }
+
+    const canvas = voicePiPCanvasRef.current ?? document.createElement('canvas');
+    voicePiPCanvasRef.current = canvas;
+    canvas.width = 420;
+    canvas.height = 120;
+    const ctx2d = canvas.getContext('2d');
+
+    const paintVoiceBarCanvas = () => {
+      if (!ctx2d) return;
+      const level =
+        sessionRef.current.status === 'connected'
+          ? sampleRemoteVolumeRef.current()
+          : 0;
+      if (pipRenderedRef.current && !pipRenderedRef.current.win.closed) {
+        pipRenderedRef.current.meterFillEl.style.transform = `scaleX(${(
+          0.14 +
+          level * 0.86
+        ).toFixed(3)})`;
+        pipRenderedRef.current.dotEl.style.boxShadow = `0 0 ${Math.round(
+          6 + level * 14
+        )}px rgba(52, 211, 153, ${(0.45 + level * 0.55).toFixed(2)})`;
+      }
+      const w = canvas.width;
+      const h = canvas.height;
+
+      ctx2d.clearRect(0, 0, w, h);
+      ctx2d.fillStyle = '#0f172a';
+      ctx2d.fillRect(0, 0, w, h);
+
+      // Reactive soft halo behind avatar
+      const cx = 44;
+      const cy = 54;
+      const haloRadius = 28 + level * 26;
+      const grad = ctx2d.createRadialGradient(cx, cy, 8, cx, cy, haloRadius);
+      grad.addColorStop(0, `rgba(110, 231, 183, ${(0.25 + level * 0.65).toFixed(2)})`);
+      grad.addColorStop(0.55, `rgba(16, 185, 129, ${(0.14 + level * 0.35).toFixed(2)})`);
+      grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+      ctx2d.fillStyle = grad;
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, haloRadius, 0, Math.PI * 2);
+      ctx2d.fill();
+
+      // Peer circle
+      ctx2d.fillStyle = '#1e293b';
+      ctx2d.beginPath();
+      ctx2d.arc(cx, cy, 22, 0, Math.PI * 2);
+      ctx2d.fill();
+      ctx2d.strokeStyle = `rgba(52, 211, 153, ${(0.35 + level * 0.65).toFixed(2)})`;
+      ctx2d.lineWidth = 2;
+      ctx2d.stroke();
+
+      ctx2d.fillStyle = '#f8fafc';
+      ctx2d.font = '700 15px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx2d.textAlign = 'center';
+      ctx2d.textBaseline = 'middle';
+      ctx2d.fillText(sessionRef.current.peerName.slice(0, 2).toUpperCase(), cx, cy + 1);
+
+      // Peer name & live clock
+      ctx2d.textAlign = 'left';
+      ctx2d.fillStyle = '#f8fafc';
+      ctx2d.font = '600 17px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx2d.fillText(sessionRef.current.peerName.slice(0, 24), 82, 42);
+
+      const s = sessionRef.current;
+      const dur =
+        s.status === 'outgoing'
+          ? 'Calling...'
+          : s.status === 'connecting'
+          ? 'Connecting...'
+          : formatDuration(elapsedSecondsRef.current);
+      ctx2d.fillStyle = '#34d399';
+      ctx2d.font = '500 14px ui-monospace, monospace';
+      ctx2d.fillText(`Voice · ${dur}${isMutedRef.current ? ' · Muted' : ''}`, 82, 66);
+
+      // Reactive level bar at bottom
+      ctx2d.fillStyle = 'rgba(255,255,255,0.1)';
+      ctx2d.fillRect(16, h - 14, w - 32, 4);
+      ctx2d.fillStyle = '#34d399';
+      ctx2d.fillRect(16, h - 14, Math.max(16, (w - 32) * (0.12 + level * 0.88)), 4);
+    };
+
+    paintVoiceBarCanvas();
+    const paintInterval = window.setInterval(paintVoiceBarCanvas, 150);
+
+    if (videoEl && typeof canvas.captureStream === 'function') {
+      try {
+        const stream = canvas.captureStream(8);
+        videoEl.srcObject = stream;
+        videoEl.muted = true;
+        videoEl.autoPictureInPicture = true;
+        void videoEl.play().catch(() => {});
+      } catch {
+        // Ignore stream errors
+      }
+    }
+
+    const triggerVoicePiPOnSwitch = async () => {
+      if (pipRenderedRef.current && !pipRenderedRef.current.win.closed) return;
+      if (voicePiPVideoRef.current && document.pictureInPictureElement === voicePiPVideoRef.current) {
+        return;
+      }
+      const openedDocPiP = await openDocumentPiPVoiceBar(true);
+      if (openedDocPiP) return;
+
+      const vEl = voicePiPVideoRef.current as PiPVideoElement | null;
+      if (
+        vEl &&
+        document.pictureInPictureEnabled &&
+        !document.pictureInPictureElement &&
+        typeof vEl.requestPictureInPicture === 'function' &&
+        vEl.readyState >= 1
+      ) {
+        try {
+          autoPoppedVoicePiPRef.current = true;
+          await vEl.requestPictureInPicture();
+          setIsFloatingVoiceBarOpen(true);
+        } catch {
+          autoPoppedVoicePiPRef.current = false;
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void triggerVoicePiPOnSwitch();
+      } else if (document.visibilityState === 'visible' && document.hasFocus()) {
+        if (autoPoppedVoicePiPRef.current) {
+          closeVoiceFloatingBar();
+        }
+      }
+    };
+
+    const handleWindowBlur = () => {
+      if (blurMinimizeTimerRef.current !== null) {
+        window.clearTimeout(blurMinimizeTimerRef.current);
+      }
+      blurMinimizeTimerRef.current = window.setTimeout(() => {
+        blurMinimizeTimerRef.current = null;
+        if (!document.hasFocus()) {
+          void triggerVoicePiPOnSwitch();
+        }
+      }, 140);
+    };
+
+    const handleWindowFocus = () => {
+      if (blurMinimizeTimerRef.current !== null) {
+        window.clearTimeout(blurMinimizeTimerRef.current);
+        blurMinimizeTimerRef.current = null;
+      }
+      if (autoPoppedVoicePiPRef.current) {
+        closeVoiceFloatingBar();
+      }
+    };
+
+    const handleVideoEnterPiP = () => {
+      setIsFloatingVoiceBarOpen(true);
+    };
+    const handleVideoLeavePiP = () => {
+      if (!pipRenderedRef.current || pipRenderedRef.current.win.closed) {
+        autoPoppedVoicePiPRef.current = false;
+        setIsFloatingVoiceBarOpen(false);
+      }
+    };
+
+    videoEl?.addEventListener('enterpictureinpicture', handleVideoEnterPiP);
+    videoEl?.addEventListener('leavepictureinpicture', handleVideoLeavePiP);
+
+    const mediaSession =
+      typeof navigator !== 'undefined' && 'mediaSession' in navigator
+        ? (navigator.mediaSession as MediaSession & {
+            setActionHandler?: (
+              action: MediaSessionAction | 'enterpictureinpicture',
+              handler: (() => void) | null
+            ) => void;
+          })
+        : null;
+
+    if (mediaSession) {
+      try {
+        if ('MediaMetadata' in window) {
+          mediaSession.metadata = new MediaMetadata({
+            title: session.peerName,
+            artist: 'Chatter Lite · Voice Call',
+          });
+        }
+        mediaSession.setActionHandler?.('enterpictureinpicture', () => {
+          void triggerVoicePiPOnSwitch();
+        });
+      } catch {
+        // Unsupported MediaSession metadata or action
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
+
+    return () => {
+      window.clearInterval(paintInterval);
+      if (blurMinimizeTimerRef.current !== null) {
+        window.clearTimeout(blurMinimizeTimerRef.current);
+        blurMinimizeTimerRef.current = null;
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleWindowFocus);
+      videoEl?.removeEventListener('enterpictureinpicture', handleVideoEnterPiP);
+      videoEl?.removeEventListener('leavepictureinpicture', handleVideoLeavePiP);
+      if (mediaSession?.setActionHandler) {
+        try {
+          mediaSession.setActionHandler('enterpictureinpicture', null);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    };
+  }, [
+    closeVoiceFloatingBar,
+    isMinimized,
+    isVideoCall,
+    keepVoiceBarOnSwitch,
+    openDocumentPiPVoiceBar,
+    session.peerName,
+    session.status,
+  ]);
+
   // Incoming Call Top Notification Banner
   if (session.status === 'incoming') {
     const isVideo = session.callType === 'video';
@@ -573,6 +1281,14 @@ export function CallOverlay({
   return (
     <>
       <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only pointer-events-none" />
+      <video
+        ref={voicePiPVideoRef}
+        autoPlay
+        muted
+        playsInline
+        aria-hidden="true"
+        className="pointer-events-none fixed bottom-0 right-0 h-px w-px opacity-0"
+      />
 
       <div
         ref={callDialogRef}
@@ -585,14 +1301,21 @@ export function CallOverlay({
         }
         className={
           isMinimized
-            ? 'animate-overlay-enter fixed bottom-5 right-5 z-50 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-80'
-            : 'animate-overlay-enter fixed inset-0 z-50 flex flex-col overflow-hidden bg-slate-950 text-white'
+            ? 'animate-overlay-enter fixed inset-x-3 bottom-4 z-50 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl transition-[border-radius,box-shadow,transform] duration-200 ease-out dark:border-slate-700 dark:bg-slate-900 sm:inset-x-auto sm:bottom-5 sm:right-5 sm:w-96 sm:max-w-[calc(100vw-2.5rem)]'
+            : 'animate-overlay-enter fixed inset-0 z-50 flex flex-col overflow-hidden bg-slate-950 text-white transition-[opacity,transform] duration-200 ease-out'
         }
       >
         {/* Ambient radial glow in non-fullscreen mode */}
         {!isMinimized && !isVideoFullscreen && (
           <div
-            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_30%,rgba(37,99,235,0.2),transparent_60%)]"
+            ref={voiceStageGlowRef}
+            className="pointer-events-none absolute inset-0 origin-center transition-[opacity,transform] duration-150 ease-out will-change-transform"
+            style={{
+              background: isVideoCall
+                ? 'radial-gradient(circle at 50% 30%, rgba(37,99,235,0.2), transparent 60%)'
+                : 'radial-gradient(circle at 50% 44%, rgba(16,185,129,0.22) 0%, rgba(15,118,110,0.09) 34%, rgba(2,6,23,0) 68%)',
+              opacity: isVideoCall ? 1 : 0.35,
+            }}
             aria-hidden="true"
           />
         )}
@@ -653,7 +1376,7 @@ export function CallOverlay({
                   </span>
                 </button>
               )}
-              {isVideoCall && (
+              {isVideoCall ? (
                 <>
                   <button
                     type="button"
@@ -699,6 +1422,32 @@ export function CallOverlay({
                     </span>
                   </button>
                 </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleToggleKeepVoiceBarOnSwitch}
+                  aria-pressed={keepVoiceBarOnSwitch}
+                  aria-label={
+                    keepVoiceBarOnSwitch
+                      ? 'Disable floating voice bar when switching tabs or apps'
+                      : 'Keep minimized voice bar floating when switching tabs or apps'
+                  }
+                  title="Keep the minimized voice call bar visible when switching browser tabs or applications"
+                  className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors sm:min-h-[36px] sm:min-w-0 sm:px-3 whitespace-nowrap ${
+                    keepVoiceBarOnSwitch
+                      ? 'border-emerald-400/70 bg-emerald-500/25 text-white hover:bg-emerald-500/35'
+                      : 'border-white/15 bg-white/10 text-slate-200 backdrop-blur-md hover:bg-white/20'
+                  }`}
+                >
+                  {keepVoiceBarOnSwitch ? (
+                    <Pin className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                  ) : (
+                    <PinOff className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                  )}
+                  <span className="hidden md:inline">
+                    Stay on Switch · {keepVoiceBarOnSwitch ? 'On' : 'Off'}
+                  </span>
+                </button>
               )}
 
               <button
@@ -812,11 +1561,13 @@ export function CallOverlay({
                   autoPlay
                   playsInline
                   muted
-                  className="h-full w-full object-cover"
+                  className={`h-full w-full object-cover transition-opacity duration-200 ${
+                    hasRemoteVideoTrack ? 'opacity-100' : 'opacity-0'
+                  }`}
                 />
 
                 {!hasRemoteVideoTrack && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/85 px-3 text-center">
+                  <div className="animate-panel-enter absolute inset-0 flex flex-col items-center justify-center bg-slate-950/85 px-3 text-center">
                     <div className="relative flex items-center justify-center">
                       {!isVideoSwapped && !isMinimized && session.status !== 'connected' && (
                         <span
@@ -912,12 +1663,12 @@ export function CallOverlay({
                   autoPlay
                   playsInline
                   muted
-                  className={`h-full w-full -scale-x-100 object-cover ${
+                  className={`h-full w-full -scale-x-100 object-cover transition-opacity duration-200 ${
                     isCameraOff || !hasLocalVideoTrack ? 'opacity-0' : 'opacity-100'
                   }`}
                 />
                 {(isCameraOff || !hasLocalVideoTrack) && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-slate-900 px-2 text-center text-slate-400">
+                  <div className="animate-panel-enter absolute inset-0 flex flex-col items-center justify-center gap-1 bg-slate-900 px-2 text-center text-slate-400">
                     {showPfpWhenVideoOff ? (
                       <>
                         <UserAvatar
@@ -981,20 +1732,52 @@ export function CallOverlay({
                   />
                 )}
                 {session.status === 'connected' && (
-                  <span
-                    className="absolute -inset-4 rounded-full border border-emerald-400/25 bg-emerald-500/5"
-                    aria-hidden="true"
-                  />
+                  <>
+                    {/* Outer diffused ambient light bloom (expands farthest on louder speech) */}
+                    <span
+                      ref={voiceAmbientHaloRef}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-16 rounded-full blur-3xl will-change-transform"
+                      style={{
+                        background:
+                          'radial-gradient(circle, rgba(16,185,129,0.58) 0%, rgba(45,212,191,0.24) 38%, rgba(6,182,212,0.08) 62%, rgba(2,6,23,0) 78%)',
+                        opacity: 0.16,
+                      }}
+                    />
+                    {/* Mid blended emerald halo */}
+                    <span
+                      ref={voiceMidHaloRef}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-9 rounded-full blur-2xl will-change-transform"
+                      style={{
+                        background:
+                          'radial-gradient(circle, rgba(110,231,183,0.74) 0%, rgba(16,185,129,0.3) 48%, rgba(2,6,23,0) 76%)',
+                        opacity: 0.2,
+                      }}
+                    />
+                    {/* Tight feathered rim light hugging avatar edge smoothly */}
+                    <span
+                      ref={voiceRimHaloRef}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-2.5 rounded-full blur-md will-change-transform"
+                      style={{
+                        background:
+                          'radial-gradient(circle, rgba(209,250,229,0.88) 0%, rgba(52,211,153,0.44) 56%, rgba(2,6,23,0) 78%)',
+                        boxShadow: '0 0 24px 4px rgba(52, 211, 153, 0.24)',
+                        opacity: 0.24,
+                      }}
+                    />
+                  </>
                 )}
                 {peerAvatar ? (
                   <UserAvatar
                     name={session.peerName}
                     avatar={peerAvatar}
                     size="xl"
-                    className="!h-32 !w-32 !rounded-full border border-white/15 shadow-2xl"
+                    className="relative z-10 !h-32 !w-32 !rounded-full ring-1 ring-white/15 shadow-2xl"
                   />
                 ) : (
-                  <div className="relative flex h-32 w-32 items-center justify-center rounded-full border border-white/15 bg-white/10 text-3xl font-bold tracking-tight text-white shadow-2xl backdrop-blur-md">
+                  <div className="relative z-10 flex h-32 w-32 items-center justify-center rounded-full bg-white/10 text-3xl font-bold tracking-tight text-white ring-1 ring-white/15 shadow-2xl backdrop-blur-md">
                     {initials}
                   </div>
                 )}
@@ -1045,47 +1828,132 @@ export function CallOverlay({
 
         {/* Minimized Call Bar OR Bottom Controls Dock */}
         {isMinimized ? (
-          <div className="flex items-center justify-between gap-3 px-3.5 py-3">
-            <div className="min-w-0">
-              <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                {session.peerName}
-              </p>
-              <p className="truncate font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
-                {isVideoCall ? 'Video' : 'Voice'} · {statusLabel}
-              </p>
-            </div>
+          <div className="flex flex-col" data-minimized-call-bar="true">
+            <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:gap-2.5 sm:px-3.5 sm:py-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {session.peerName}
+                </p>
+                <p className="truncate font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  {isVideoCall ? 'Video' : 'Voice'} · {statusLabel}
+                </p>
+              </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onToggleMute}
-                aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-                className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors sm:h-8 sm:w-8 ${
-                  isMuted
-                    ? 'border-red-300 bg-red-50 text-red-600 dark:border-red-800 dark:bg-red-950/60 dark:text-red-400'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                {isMuted ? <MicOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" /> : <Mic className="h-4 w-4 sm:h-3.5 sm:w-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={handleExpandFromMini}
-                aria-label="Expand call view"
-                title="Expand call view"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-8 sm:w-8"
-              >
-                <Maximize2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={onEndCall}
-                aria-label="End call"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-red-600 text-white transition-colors hover:bg-red-700 sm:h-8 sm:w-8"
-              >
-                <PhoneOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-              </button>
+              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                {!isVideoCall && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleToggleKeepVoiceBarOnSwitch}
+                      aria-pressed={keepVoiceBarOnSwitch}
+                      aria-label={
+                        keepVoiceBarOnSwitch
+                          ? 'Disable keeping voice bar across tabs and apps'
+                          : 'Keep voice bar visible across tabs and apps'
+                      }
+                      title={
+                        keepVoiceBarOnSwitch
+                          ? 'Stays floating when switching tabs/apps (click to turn off)'
+                          : 'Off on tab/app switch (click to keep floating across tabs/apps)'
+                      }
+                      className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors sm:h-8 sm:w-8 ${
+                        keepVoiceBarOnSwitch
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400'
+                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {keepVoiceBarOnSwitch ? (
+                        <Pin className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      ) : (
+                        <PinOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isFloatingVoiceBarOpen) {
+                          closeVoiceFloatingBar();
+                        } else {
+                          void (async () => {
+                            const opened = await openDocumentPiPVoiceBar(false);
+                            if (opened) return;
+                            const vEl = voicePiPVideoRef.current;
+                            if (
+                              vEl &&
+                              document.pictureInPictureEnabled &&
+                              typeof vEl.requestPictureInPicture === 'function'
+                            ) {
+                              try {
+                                await vEl.requestPictureInPicture();
+                                setIsFloatingVoiceBarOpen(true);
+                              } catch {
+                                // Ignore unsupported gesture
+                              }
+                            }
+                          })();
+                        }
+                      }}
+                      aria-pressed={isFloatingVoiceBarOpen}
+                      aria-label={
+                        isFloatingVoiceBarOpen
+                          ? 'Close floating voice bar window'
+                          : 'Pop out floating voice bar window'
+                      }
+                      title={
+                        isFloatingVoiceBarOpen
+                          ? 'Close floating pop-out window'
+                          : 'Pop out floating bar on top of other tabs & apps'
+                      }
+                      className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors sm:h-8 sm:w-8 ${
+                        isFloatingVoiceBarOpen
+                          ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-400'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <PictureInPicture2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                  className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors sm:h-8 sm:w-8 ${
+                    isMuted
+                      ? 'border-red-300 bg-red-50 text-red-600 dark:border-red-800 dark:bg-red-950/60 dark:text-red-400'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {isMuted ? <MicOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" /> : <Mic className="h-4 w-4 sm:h-3.5 sm:w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExpandFromMini}
+                  aria-label="Expand call view"
+                  title="Expand call view"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:h-8 sm:w-8"
+                >
+                  <Maximize2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onEndCall}
+                  aria-label="End call"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-red-600 text-white transition-colors hover:bg-red-700 sm:h-8 sm:w-8"
+                >
+                  <PhoneOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                </button>
+              </div>
             </div>
+            {!isVideoCall && session.status === 'connected' && (
+              <div className="h-1 w-full bg-slate-100 dark:bg-slate-800">
+                <span
+                  ref={miniVoiceMeterRef}
+                  className="block h-full w-full origin-left bg-gradient-to-r from-emerald-500 to-teal-400 will-change-transform"
+                  style={{ transform: 'scaleX(0.14)', opacity: 0.45 }}
+                />
+              </div>
+            )}
           </div>
         ) : (
           <footer

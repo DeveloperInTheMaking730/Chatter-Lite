@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
   Copy,
@@ -74,6 +74,19 @@ export function AccountPasswordModal({
   const [justCreatedCode, setJustCreatedCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedFriendCode, setCopiedFriendCode] = useState(false);
+  const copiedCodeTimerRef = useRef<number | null>(null);
+  const copiedFriendTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedCodeTimerRef.current !== null) {
+        window.clearTimeout(copiedCodeTimerRef.current);
+      }
+      if (copiedFriendTimerRef.current !== null) {
+        window.clearTimeout(copiedFriendTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -120,14 +133,20 @@ export function AccountPasswordModal({
     const copied = await copyTextToClipboard(rawCode);
     if (!copied) return;
     setCopiedCode(true);
-    window.setTimeout(() => setCopiedCode(false), 2000);
+    if (copiedCodeTimerRef.current !== null) {
+      window.clearTimeout(copiedCodeTimerRef.current);
+    }
+    copiedCodeTimerRef.current = window.setTimeout(() => setCopiedCode(false), 2000);
   };
 
   const handleCopyFriendCode = async (rawCode: string) => {
     const copied = await copyTextToClipboard(rawCode);
     if (!copied) return;
     setCopiedFriendCode(true);
-    window.setTimeout(() => setCopiedFriendCode(false), 2000);
+    if (copiedFriendTimerRef.current !== null) {
+      window.clearTimeout(copiedFriendTimerRef.current);
+    }
+    copiedFriendTimerRef.current = window.setTimeout(() => setCopiedFriendCode(false), 2000);
   };
 
   const handleSetupPassword = async (e: FormEvent) => {

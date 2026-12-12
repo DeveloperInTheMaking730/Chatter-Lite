@@ -1,6 +1,9 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,6 +25,8 @@ import {
   Download,
   Expand,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileUp,
   Grid3X3,
   History,
@@ -37,6 +42,7 @@ import {
   MessageSquarePlus,
   Mic,
   Moon,
+  Navigation,
   Pencil,
   Phone,
   Pin,
@@ -48,6 +54,7 @@ import {
   Search,
   Send,
   Settings2,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Shrink,
@@ -61,10 +68,25 @@ import {
   UserPlus,
   Users,
   Video,
+  WifiOff,
   X,
   Zap,
 } from 'lucide-react';
+import { useShoulderSurfDetector } from '../hooks/useShoulderSurfDetector';
+import {
+  closeIncomingCallPushNotification,
+  ensureCallNotificationServiceWorker,
+  getCallNotificationPermission,
+  showIncomingCallPushNotification,
+} from '../lib/callNotifications';
+import {
+  CHATLOC_PRIVACY_NOTICE,
+  fetchQuinnGoInsights,
+  getOneShotCurrentPosition,
+  haversineDistanceMeters,
+} from '../lib/chatLoc';
 import { computeSafetyFingerprint, encryptFileForUpload } from '../lib/e2ee';
+import { downloadChatExport } from '../lib/exportChat';
 import {
   copyTextToClipboard,
   isValidFriendCode,
@@ -88,6 +110,8 @@ import type {
   CallReaction,
   CallSession,
   CallType,
+  ChatLocationData,
+  ChatLocationPoint,
   ChatMessage,
   ChatThread,
   ConnectionState,
@@ -101,6 +125,7 @@ import type {
   PollData,
   PresenceStatus,
   QuinnAutomationSettings,
+  QuinnGoInsight,
   QuotedMessageRef,
   ScheduledMessageRecord,
   ThreadConnectionStatus,
@@ -143,6 +168,8 @@ import {
 import { ThreadSidebarItem } from './ThreadSidebarItem';
 import { UserAvatar } from './UserAvatar';
 import { VoiceWaveformVisualizer } from './VoiceWaveformVisualizer';
+
+const LazyChatLocMapModal = lazy(() => import('./ChatLocMapModal'));
 
 const NON_TEXT_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range']);
 
@@ -201,6 +228,8 @@ interface ChatWorkspaceProps {
   callExpandSignal: number;
   connectionState: ConnectionState;
   connectionDetail?: string;
+  isInternetConnected?: boolean;
+  isPageVisible?: boolean;
   threads: Record<string, ChatThread>;
   scheduledMessages: ScheduledMessageRecord[];
   scheduleNotice: string | null;
@@ -265,6 +294,17 @@ interface ChatWorkspaceProps {
     sharedCode: string,
     sharedName?: string,
     options?: { replyTo?: QuotedMessageRef }
+  ) => void;
+  onStartChatLoc?: (targetCode: string, initialLocation: ChatLocationData) => string | null;
+  onUpdateChatLoc?: (
+    targetCode: string,
+    messageId: string,
+    nextLocation: ChatLocationData
+  ) => void;
+  onSaveChatLocQuinnGo?: (
+    targetCode: string,
+    messageId: string,
+    quinnGo: QuinnGoInsight
   ) => void;
   onSendPollMessage: (groupId: string, poll: PollData) => Promise<void> | void;
   onVoteGroupPoll: (groupId: string, messageId: string, optionId: string) => void;
@@ -335,6 +375,8 @@ export function ChatWorkspace({
   callExpandSignal,
   connectionState,
   connectionDetail,
+  isInternetConnected = true,
+  isPageVisible = true,
   threads,
   scheduledMessages,
   scheduleNotice,
@@ -377,6 +419,9 @@ export function ChatWorkspace({
   onSendMediaMessage,
   onSendAttachmentMessage,
   onSendContactMessage,
+  onStartChatLoc,
+  onUpdateChatLoc,
+  onSaveChatLocQuinnGo,
   onSendPollMessage,
   onVoteGroupPoll,
   onCloseGroupPoll,
@@ -487,6 +532,18 @@ export function ChatWorkspace({
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [copiedMediaMessageId, setCopiedMediaMessageId] = useState<string | null>(null);
   const [autoDraftText, setAutoDraftText] = useState(autoMessageConfig.text);
+  const [quinnAutoScenario, setQuinnAutoScenario] = useState(
+    autoMessageConfig.quinnContext ?? ''
+  );
+  const [quinnAutoTone, setQuinnAutoTone] = useState<
+    NonNullable<AutoMessageConfig['quinnTone']>
+  >(autoMessageConfig.quinnTone ?? 'friendly');
+  const [quinnSmartReply, setQuinnSmartReply] = useState<boolean>(
+    Boolean(autoMessageConfig.quinnSmartReply)
+  );
+  const [isGeneratingAutoMsg, setIsGeneratingAutoMsg] = useState(false);
+  const [quinnAutoError, setQuinnAutoError] = useState<string | null>(null);
+  const [isPrivacyCurtainOn, setIsPrivacyCurtainOn] = useState(false);
   const [autoSavedNotice, setAutoSavedNotice] = useState(false);
   const [mobileShowChats, setMobileShowChats] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -518,9 +575,20 @@ export function ChatWorkspace({
   const [isE2EEPopoverOpen, setIsE2EEPopoverOpen] = useState(false);
   const [safetyFingerprint, setSafetyFingerprint] = useState<string | null>(null);
   const [isRefreshingPeerKey, setIsRefreshingPeerKey] = useState(false);
+  const [isChatLocOn, setIsChatLocOn] = useState(false);
+  const [chatLocThreadCode, setChatLocThreadCode] = useState<string | null>(null);
+  const [chatLocPrivacyNotice, setChatLocPrivacyNotice] = useState<string | null>(null);
+  const [chatLocError, setChatLocError] = useState<string | null>(null);
+  const [openLocationModalMsgId, setOpenLocationModalMsgId] = useState<string | null>(null);
+  const [quinnGoLoadingMsgId, setQuinnGoLoadingMsgId] = useState<string | null>(null);
+  const [quinnGoErrors, setQuinnGoErrors] = useState<Record<string, string>>({});
 
   const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
   const anyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const knownMsgIdsRef = useRef<Set<string>>(new Set());
+  const seenMsgThreadCodeRef = useRef<string | null>(activeChatCode);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
   const messageRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -570,10 +638,37 @@ export function ChatWorkspace({
   const copiedMediaTimerRef = useRef<number | null>(null);
   const autoSavedTimerRef = useRef<number | null>(null);
   const retryConnectTimerRef = useRef<number | null>(null);
+  const chatLocWatchIdRef = useRef<number | null>(null);
+  const chatLocSessionRef = useRef<{
+    targetCode: string;
+    messageId: string | null;
+    startedAt: number;
+    lastBroadcastAt: number;
+    lastLat: number | null;
+    lastLng: number | null;
+    trail: ChatLocationPoint[];
+    latestLocation: ChatLocationData | null;
+  } | null>(null);
+  const onStartChatLocRef = useRef(onStartChatLoc);
+  onStartChatLocRef.current = onStartChatLoc;
+  const onUpdateChatLocRef = useRef(onUpdateChatLoc);
+  onUpdateChatLocRef.current = onUpdateChatLoc;
 
   useEffect(() => {
     setAutoDraftText(autoMessageConfig.text);
-  }, [autoMessageConfig.text]);
+    setQuinnSmartReply(Boolean(autoMessageConfig.quinnSmartReply));
+    if (autoMessageConfig.quinnTone) {
+      setQuinnAutoTone(autoMessageConfig.quinnTone);
+    }
+    if (autoMessageConfig.quinnContext !== undefined) {
+      setQuinnAutoScenario(autoMessageConfig.quinnContext);
+    }
+  }, [
+    autoMessageConfig.text,
+    autoMessageConfig.quinnSmartReply,
+    autoMessageConfig.quinnTone,
+    autoMessageConfig.quinnContext,
+  ]);
 
   useEffect(() => {
     setAppPrefs((prev) => {
@@ -837,6 +932,106 @@ export function ChatWorkspace({
     ringtoneUnlockNonce,
   ]);
 
+  const incomingCallPushPeerCode = callSession?.peerCode;
+  const incomingCallPushEnabled = incomingCallPushPeerCode
+    ? perChatOverrides[incomingCallPushPeerCode]?.callPushNotifications ??
+      appPrefs.callPushNotifications
+    : appPrefs.callPushNotifications;
+
+  const callSessionRef = useRef(callSession);
+  const onAcceptCallRef = useRef(onAcceptCall);
+  const onDeclineCallRef = useRef(onDeclineCall);
+  callSessionRef.current = callSession;
+  onAcceptCallRef.current = onAcceptCall;
+  onDeclineCallRef.current = onDeclineCall;
+
+  useEffect(() => {
+    if (getCallNotificationPermission() === 'granted') {
+      void ensureCallNotificationServiceWorker();
+    }
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      return;
+    }
+    const handleSwMessage = (ev: MessageEvent) => {
+      const payload = ev.data as {
+        type?: string;
+        callId?: string | null;
+        action?: string;
+      } | null;
+      if (!payload || payload.type !== 'call_notification_action') return;
+      const active = callSessionRef.current;
+      if (!active || active.status !== 'incoming') return;
+      if (payload.callId && payload.callId !== active.callId) return;
+      if (payload.action === 'accept') {
+        onAcceptCallRef.current();
+      } else if (payload.action === 'decline') {
+        onDeclineCallRef.current();
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!callSession || callSession.status !== 'incoming' || !incomingCallPushEnabled) {
+      return;
+    }
+    const activeCallId = callSession.callId;
+    void showIncomingCallPushNotification({
+      callId: activeCallId,
+      peerName: callSession.peerName,
+      peerCode: callSession.peerCode,
+      callType: callSession.callType,
+    });
+    return () => {
+      void closeIncomingCallPushNotification(activeCallId);
+    };
+  }, [
+    callSession?.callId,
+    callSession?.callType,
+    callSession?.peerCode,
+    callSession?.peerName,
+    callSession?.status,
+    incomingCallPushEnabled,
+  ]);
+
+  const shoulderGuardEnabled = Boolean(
+    activeThread &&
+      activeThread.connectionStatus === 'accepted' &&
+      effectiveChatSettings.shoulderSurfingGuard
+  );
+
+  const shoulderGuard = useShoulderSurfDetector({
+    enabled: shoulderGuardEnabled,
+    suspended: Boolean(callSession),
+    chatCode: activeThread?.code ?? null,
+  });
+
+  useEffect(() => {
+    if (!shoulderGuardEnabled) {
+      setIsPrivacyCurtainOn(false);
+    }
+  }, [shoulderGuardEnabled, activeChatCode]);
+
+  useLayoutEffect(() => {
+    seenMsgThreadCodeRef.current = activeChatCode;
+    if (activeThread) {
+      knownMsgIdsRef.current = new Set(activeThread.messages.map((m) => m.id));
+    } else {
+      knownMsgIdsRef.current = new Set();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeChatCode]);
+
+  useEffect(() => {
+    if (!activeThread) return;
+    for (const m of activeThread.messages) {
+      knownMsgIdsRef.current.add(m.id);
+    }
+  }, [activeThread]);
+
   useEffect(() => {
     const isThreadSwitch = prevActiveChatRef.current !== activeChatCode;
     prevActiveChatRef.current = activeChatCode;
@@ -844,10 +1039,19 @@ export function ChatWorkspace({
       setChatSearchQuery('');
       setChatSearchTypeFilter('all');
       setActiveSearchMatchIdx(0);
+      isNearBottomRef.current = true;
     } else if (
       isChatSearchOpen &&
       (chatSearchQuery.trim().length > 0 || chatSearchTypeFilter !== 'all')
     ) {
+      return;
+    }
+    const lastMessage =
+      activeThread && activeThread.messages.length > 0
+        ? activeThread.messages[activeThread.messages.length - 1]
+        : null;
+    const sentByMe = lastMessage?.senderCode === profile.code;
+    if (!isThreadSwitch && !isNearBottomRef.current && !sentByMe) {
       return;
     }
     messagesEndRef.current?.scrollIntoView({
@@ -855,11 +1059,13 @@ export function ChatWorkspace({
     });
   }, [
     activeChatCode,
+    activeThread,
     activeThread?.messages.length,
     activeThread?.isTyping,
     isChatSearchOpen,
     chatSearchQuery,
     chatSearchTypeFilter,
+    profile.code,
   ]);
 
   const cleanupRecordingResources = useCallback(() => {
@@ -951,6 +1157,7 @@ export function ChatWorkspace({
     setIsCreatePollOpen(false);
     setIsE2EEPopoverOpen(false);
     setIsRefreshingPeerKey(false);
+    setOpenLocationModalMsgId(null);
     setAddMemberCodeInput('');
     setAddMemberError(null);
     setIsAddingGroupMember(false);
@@ -988,6 +1195,14 @@ export function ChatWorkspace({
 
   useEffect(() => {
     return () => {
+      if (
+        chatLocWatchIdRef.current !== null &&
+        typeof navigator !== 'undefined' &&
+        navigator.geolocation
+      ) {
+        navigator.geolocation.clearWatch(chatLocWatchIdRef.current);
+        chatLocWatchIdRef.current = null;
+      }
       if (typingStopTimerRef.current !== null) window.clearTimeout(typingStopTimerRef.current);
       if (mediaNoticeTimerRef.current !== null) window.clearTimeout(mediaNoticeTimerRef.current);
       if (copiedMyCodeTimerRef.current !== null) window.clearTimeout(copiedMyCodeTimerRef.current);
@@ -1889,21 +2104,23 @@ export function ChatWorkspace({
     }
   };
 
-  const connectionLabel =
-    connectionState === 'connected'
-      ? 'Connected'
-      : connectionState === 'connecting'
-      ? connectionDetail || 'Connecting...'
-      : connectionState === 'error'
-      ? 'Connection Error'
-      : 'Disconnected';
+  const connectionLabel = !isInternetConnected
+    ? 'No Internet'
+    : connectionState === 'connected'
+    ? 'Connected'
+    : connectionState === 'connecting'
+    ? connectionDetail || 'Connecting...'
+    : connectionState === 'error'
+    ? 'Connection Error'
+    : 'Disconnected';
 
-  const connectionDotClass =
-    connectionState === 'connected'
-      ? 'bg-emerald-600 dark:bg-emerald-500'
-      : connectionState === 'connecting'
-      ? 'bg-amber-500'
-      : 'bg-red-600 dark:bg-red-500';
+  const connectionDotClass = !isInternetConnected
+    ? 'bg-red-600 dark:bg-red-500'
+    : connectionState === 'connected'
+    ? 'bg-emerald-600 dark:bg-emerald-500'
+    : connectionState === 'connecting'
+    ? 'bg-amber-500'
+    : 'bg-red-600 dark:bg-red-500';
 
   const canMessageActiveThread = activeThread?.connectionStatus === 'accepted';
   const activePresence = activeThread ? getThreadPresence(activeThread) : 'offline';
@@ -2071,6 +2288,226 @@ export function ChatWorkspace({
       });
     },
     [handleJumpToMessage, matchedMessageIds]
+  );
+
+  const stopChatLocSharing = useCallback(() => {
+    if (
+      chatLocWatchIdRef.current !== null &&
+      typeof navigator !== 'undefined' &&
+      navigator.geolocation
+    ) {
+      navigator.geolocation.clearWatch(chatLocWatchIdRef.current);
+      chatLocWatchIdRef.current = null;
+    }
+    const session = chatLocSessionRef.current;
+    chatLocSessionRef.current = null;
+    setIsChatLocOn(false);
+    setChatLocThreadCode(null);
+    if (session?.messageId && session.latestLocation) {
+      onUpdateChatLocRef.current?.(session.targetCode, session.messageId, {
+        ...session.latestLocation,
+        active: false,
+        updatedAt: Date.now(),
+      });
+    }
+  }, []);
+
+  const handleToggleChatLoc = useCallback(() => {
+    if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
+    if (isChatLocOn) {
+      stopChatLocSharing();
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setChatLocError('Live location (geolocation) is unavailable in this browser.');
+      return;
+    }
+
+    setChatLocError(null);
+    setChatLocPrivacyNotice(CHATLOC_PRIVACY_NOTICE);
+    const targetCode = activeThread.code;
+    const startedAt = Date.now();
+
+    chatLocSessionRef.current = {
+      targetCode,
+      messageId: null,
+      startedAt,
+      lastBroadcastAt: 0,
+      lastLat: null,
+      lastLng: null,
+      trail: [],
+      latestLocation: null,
+    };
+    setIsChatLocOn(true);
+    setChatLocThreadCode(targetCode);
+
+    const watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        const session = chatLocSessionRef.current;
+        if (!session || session.targetCode !== targetCode) return;
+
+        const now = Date.now();
+        const lat = position.coords.latitude;
+        const lng = position.coords.longitude;
+        const accuracyMeters = Number.isFinite(position.coords.accuracy)
+          ? position.coords.accuracy
+          : undefined;
+        const speedMps =
+          typeof position.coords.speed === 'number' && Number.isFinite(position.coords.speed)
+            ? position.coords.speed
+            : null;
+        const headingDeg =
+          typeof position.coords.heading === 'number' && Number.isFinite(position.coords.heading)
+            ? position.coords.heading
+            : null;
+
+        const lastPt = session.trail[session.trail.length - 1];
+        const movedFromLastTrail = lastPt
+          ? haversineDistanceMeters({ lat: lastPt.lat, lng: lastPt.lng }, { lat, lng })
+          : Infinity;
+        if (!lastPt || movedFromLastTrail >= 1.5) {
+          session.trail = [...session.trail, { lat, lng, t: now, accuracyMeters }].slice(-200);
+        }
+
+        const nextLocation: ChatLocationData = {
+          sessionId: session.messageId || 'pending',
+          active: true,
+          lat,
+          lng,
+          accuracyMeters,
+          speedMps,
+          headingDeg,
+          startedAt: session.startedAt,
+          updatedAt: now,
+          trail: session.trail,
+        };
+        session.latestLocation = nextLocation;
+
+        if (!session.messageId) {
+          const createdId = onStartChatLocRef.current?.(targetCode, nextLocation) ?? null;
+          if (createdId) {
+            session.messageId = createdId;
+            session.latestLocation = { ...nextLocation, sessionId: createdId };
+            session.lastBroadcastAt = now;
+            session.lastLat = lat;
+            session.lastLng = lng;
+          }
+          return;
+        }
+
+        const movedFromBroadcast =
+          session.lastLat != null && session.lastLng != null
+            ? haversineDistanceMeters(
+                { lat: session.lastLat, lng: session.lastLng },
+                { lat, lng }
+              )
+            : Infinity;
+
+        if (now - session.lastBroadcastAt >= 2000 || movedFromBroadcast >= 4) {
+          session.lastBroadcastAt = now;
+          session.lastLat = lat;
+          session.lastLng = lng;
+          onUpdateChatLocRef.current?.(targetCode, session.messageId, {
+            ...nextLocation,
+            sessionId: session.messageId,
+          });
+        }
+      },
+      (geoErr) => {
+        const msg =
+          geoErr.code === 1
+            ? 'Location permission was denied. Allow location access in your browser to use ChatLoc.'
+            : geoErr.code === 2
+            ? 'Current position is unavailable right now.'
+            : 'Timed out waiting for a high-accuracy GPS fix.';
+        setChatLocError(msg);
+        stopChatLocSharing();
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 15000,
+      }
+    );
+
+    chatLocWatchIdRef.current = watchId;
+  }, [activeThread, isChatLocOn, stopChatLocSharing]);
+
+  const handleStopChatLocByMessage = useCallback(
+    (messageId: string) => {
+      if (chatLocSessionRef.current?.messageId === messageId) {
+        stopChatLocSharing();
+        return;
+      }
+      if (!activeThread) return;
+      const msg = activeThread.messages.find((m) => m.id === messageId);
+      if (msg?.location && msg.senderCode === profile.code && msg.location.active) {
+        onUpdateChatLoc?.(activeThread.code, messageId, {
+          ...msg.location,
+          active: false,
+          updatedAt: Date.now(),
+        });
+      }
+    },
+    [activeThread, onUpdateChatLoc, profile.code, stopChatLocSharing]
+  );
+
+  const handleRunQuinnGo = useCallback(
+    async (messageId: string) => {
+      if (!activeThread || quinnGoLoadingMsgId === messageId) return;
+      const targetMsg = activeThread.messages.find((m) => m.id === messageId);
+      if (!targetMsg?.location) return;
+
+      setQuinnGoLoadingMsgId(messageId);
+      setQuinnGoErrors((prev) => {
+        const next = { ...prev };
+        delete next[messageId];
+        return next;
+      });
+
+      try {
+        const senderIsMe = targetMsg.senderCode === profile.code;
+        const senderLabel = senderIsMe ? 'You' : targetMsg.senderName || targetMsg.senderCode;
+
+        const otherLocationMsg = [...activeThread.messages]
+          .reverse()
+          .find((m) => m.kind === 'location' && m.location && m.senderCode !== targetMsg.senderCode);
+
+        let peerCoords = otherLocationMsg?.location
+          ? { lat: otherLocationMsg.location.lat, lng: otherLocationMsg.location.lng }
+          : null;
+        let peerLabel = otherLocationMsg
+          ? otherLocationMsg.senderCode === profile.code
+            ? 'You'
+            : otherLocationMsg.senderName || otherLocationMsg.senderCode
+          : senderIsMe
+          ? activeThread.name !== activeThread.code
+            ? activeThread.name
+            : `Peer ${activeThread.code}`
+          : 'You';
+
+        if (!peerCoords && !senderIsMe) {
+          peerCoords = await getOneShotCurrentPosition(5500);
+          peerLabel = 'You';
+        }
+
+        const insight = await fetchQuinnGoInsights({
+          senderLabel,
+          senderCoords: { lat: targetMsg.location.lat, lng: targetMsg.location.lng },
+          peerLabel,
+          peerCoords,
+        });
+
+        onSaveChatLocQuinnGo?.(activeThread.code, messageId, insight);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to reach QuinnGo right now.';
+        setQuinnGoErrors((prev) => ({ ...prev, [messageId]: msg }));
+      } finally {
+        setQuinnGoLoadingMsgId((prev) => (prev === messageId ? null : prev));
+      }
+    },
+    [activeThread, onSaveChatLocQuinnGo, profile.code, quinnGoLoadingMsgId]
   );
 
   const handleToggleChatSearch = useCallback(() => {
@@ -2363,6 +2800,7 @@ export function ChatWorkspace({
     isProfileModalOpen,
     isScheduleModalOpen,
     isCreateGroupOpen,
+    isCreatePollOpen,
     isGroupMembersOpen,
     isGroupInviteOpen,
     isAppSettingsOpen,
@@ -2385,6 +2823,9 @@ export function ChatWorkspace({
     onUpdateAutoMessage({
       enabled: nextEnabled,
       text: resolvedText,
+      quinnSmartReply,
+      quinnTone: quinnAutoTone,
+      quinnContext: quinnAutoScenario,
     });
   };
 
@@ -2395,12 +2836,65 @@ export function ChatWorkspace({
     onUpdateAutoMessage({
       enabled: autoMessageConfig.enabled,
       text: resolvedText,
+      quinnSmartReply,
+      quinnTone: quinnAutoTone,
+      quinnContext: quinnAutoScenario,
     });
     setAutoSavedNotice(true);
     if (autoSavedTimerRef.current !== null) {
       window.clearTimeout(autoSavedTimerRef.current);
     }
     autoSavedTimerRef.current = window.setTimeout(() => setAutoSavedNotice(false), 1800);
+  };
+
+  const handleToggleQuinnSmartReply = () => {
+    const nextSmart = !quinnSmartReply;
+    setQuinnSmartReply(nextSmart);
+    const resolvedText = autoDraftText.trim() || defaultAutoMessageText;
+    onUpdateAutoMessage({
+      enabled: autoMessageConfig.enabled,
+      text: resolvedText,
+      quinnSmartReply: nextSmart,
+      quinnTone: quinnAutoTone,
+      quinnContext: quinnAutoScenario,
+    });
+  };
+
+  const handleGenerateAutoMessageWithQuinn = async (presetScenario?: string) => {
+    if (isGeneratingAutoMsg) return;
+    const effectiveScenario = (presetScenario ?? quinnAutoScenario).trim();
+    if (presetScenario !== undefined) {
+      setQuinnAutoScenario(presetScenario);
+    }
+    setIsGeneratingAutoMsg(true);
+    setQuinnAutoError(null);
+    setAutoSavedNotice(false);
+    try {
+      const res = await fetch('/api/quinn/auto-message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scenario: effectiveScenario,
+          tone: quinnAutoTone,
+          currentDraft: autoDraftText,
+          userName: profile.name,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.message) {
+        throw new Error(data.error || 'Quinn could not write an auto-reply right now.');
+      }
+      setAutoDraftText(data.message.slice(0, 280));
+    } catch (err) {
+      setQuinnAutoError(
+        err instanceof Error ? err.message : 'Unable to reach Quinn right now.'
+      );
+    } finally {
+      setIsGeneratingAutoMsg(false);
+    }
   };
 
   return (
@@ -2444,11 +2938,21 @@ export function ChatWorkspace({
         <div className="hidden md:flex items-center gap-2 shrink-0">
           {/* Live Connection Status */}
           <div
-            className="flex items-center gap-1.5 pr-1 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0"
-            title={connectionDetail || connectionLabel}
+            className={`flex items-center gap-1.5 pr-1 text-xs whitespace-nowrap shrink-0 ${
+              !isInternetConnected
+                ? 'font-semibold text-red-600 dark:text-red-400'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+            title={!isInternetConnected ? 'No internet connection' : connectionDetail || connectionLabel}
           >
-            <span className={`h-2 w-2 rounded-full ${connectionDotClass}`} aria-hidden="true" />
-            <span className="hidden lg:inline">{connectionLabel}</span>
+            {!isInternetConnected ? (
+              <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <span className={`h-2 w-2 rounded-full ${connectionDotClass}`} aria-hidden="true" />
+            )}
+            <span className={!isInternetConnected ? 'inline' : 'hidden lg:inline'}>
+              {connectionLabel}
+            </span>
           </div>
 
           {/* Auto Message (Away) Popover Control */}
@@ -2560,6 +3064,106 @@ export function ChatWorkspace({
                     placeholder={defaultAutoMessageText}
                     className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
                   />
+
+                  {/* Quinn AI Auto-Message Generator */}
+                  <div className="space-y-2 rounded-xl border border-blue-200/80 bg-blue-50/60 p-2.5 dark:border-blue-900/50 dark:bg-blue-950/25">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 dark:text-blue-300">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                        <span>Write with Quinn</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {(['friendly', 'brief', 'professional', 'witty'] as const).map((toneOpt) => (
+                          <button
+                            key={toneOpt}
+                            type="button"
+                            onClick={() => setQuinnAutoTone(toneOpt)}
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold capitalize transition-colors ${
+                              quinnAutoTone === toneOpt
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-white/90 text-slate-600 hover:bg-white dark:bg-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            {toneOpt === 'professional' ? 'Pro' : toneOpt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1">
+                      {(['In a meeting', 'Studying', 'Driving', 'Busy today'] as const).map(
+                        (preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            disabled={isGeneratingAutoMsg}
+                            onClick={() => void handleGenerateAutoMessageWithQuinn(preset)}
+                            className="rounded-lg border border-blue-200/90 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 transition-colors hover:border-blue-400 hover:text-blue-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-600"
+                          >
+                            {preset}
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={quinnAutoScenario}
+                        onChange={(e) => {
+                          setQuinnAutoScenario(e.target.value);
+                          if (quinnAutoError) setQuinnAutoError(null);
+                        }}
+                        placeholder="Custom note (e.g. out at lunch until 2pm)"
+                        aria-label="Custom scenario for Quinn auto message"
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        disabled={isGeneratingAutoMsg}
+                        onClick={() => void handleGenerateAutoMessageWithQuinn()}
+                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-60 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+                      >
+                        <Sparkles className={`h-3 w-3 ${isGeneratingAutoMsg ? 'animate-spin' : ''}`} />
+                        <span>{isGeneratingAutoMsg ? 'Writing...' : 'Generate'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-blue-200/70 pt-2 dark:border-blue-900/40">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                          Smart AI Reply when Away
+                        </p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Quinn tailors replies to incoming DMs
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={quinnSmartReply}
+                        aria-label="Toggle Quinn smart AI auto-reply when away"
+                        onClick={handleToggleQuinnSmartReply}
+                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                          quinnSmartReply ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                            quinnSmartReply ? 'translate-x-4.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {quinnAutoError && (
+                      <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                        {quinnAutoError}
+                      </p>
+                    )}
+                  </div>
+
                   <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
                     Sent automatically once per chat when someone messages you while you&apos;re away.
                   </p>
@@ -2774,7 +3378,7 @@ export function ChatWorkspace({
                 </button>
 
                 {isMobileAutoEditorOpen && (
-                  <form onSubmit={handleSaveAutoMessage} className="animate-panel-enter mt-2.5 space-y-2">
+                  <form onSubmit={handleSaveAutoMessage} className="animate-panel-enter mt-2.5 space-y-2.5">
                     <textarea
                       rows={2}
                       maxLength={280}
@@ -2786,6 +3390,94 @@ export function ChatWorkspace({
                       placeholder={defaultAutoMessageText}
                       className="w-full resize-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                     />
+                    <div className="space-y-2 rounded-xl border border-blue-200/80 bg-blue-50/60 p-2.5 dark:border-blue-900/50 dark:bg-blue-950/25">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-800 dark:text-blue-300">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>Ask Quinn to write</span>
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {(['friendly', 'brief', 'professional', 'witty'] as const).map((toneOpt) => (
+                            <button
+                              key={toneOpt}
+                              type="button"
+                              onClick={() => setQuinnAutoTone(toneOpt)}
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold capitalize ${
+                                quinnAutoTone === toneOpt
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white text-slate-600 dark:bg-slate-900 dark:text-slate-300'
+                              }`}
+                            >
+                              {toneOpt === 'professional' ? 'Pro' : toneOpt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {(['In a meeting', 'Studying', 'Driving', 'Busy today'] as const).map(
+                          (preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              disabled={isGeneratingAutoMsg}
+                              onClick={() => void handleGenerateAutoMessageWithQuinn(preset)}
+                              className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              {preset}
+                            </button>
+                          )
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={140}
+                          value={quinnAutoScenario}
+                          onChange={(e) => {
+                            setQuinnAutoScenario(e.target.value);
+                            if (quinnAutoError) setQuinnAutoError(null);
+                          }}
+                          placeholder="Custom note for Quinn..."
+                          aria-label="Custom scenario for Quinn auto message"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          disabled={isGeneratingAutoMsg}
+                          onClick={() => void handleGenerateAutoMessageWithQuinn()}
+                          className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white disabled:opacity-60 dark:bg-blue-600 whitespace-nowrap"
+                        >
+                          <Sparkles className={`h-3.5 w-3.5 ${isGeneratingAutoMsg ? 'animate-spin' : ''}`} />
+                          <span>{isGeneratingAutoMsg ? 'Writing...' : 'Generate'}</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-blue-200/70 pt-2 dark:border-blue-900/40">
+                        <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                          Smart AI Reply when Away
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={quinnSmartReply}
+                          aria-label="Toggle Quinn smart AI auto-reply when away"
+                          onClick={handleToggleQuinnSmartReply}
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                            quinnSmartReply ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                              quinnSmartReply ? 'translate-x-4.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                      {quinnAutoError && (
+                        <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                          {quinnAutoError}
+                        </p>
+                      )}
+                    </div>
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
@@ -3019,6 +3711,7 @@ export function ChatWorkspace({
             expandSignal={callExpandSignal}
             showPfpWhenVideoOff={effectiveCallSettings.showPfpWhenVideoOff}
             autoMinimizeOnSwitch={effectiveCallSettings.autoMinimizeOnSwitch}
+            keepVoiceBarOnSwitch={effectiveCallSettings.keepVoiceBarOnSwitch}
             ringtoneName={activeRingtoneDef.name}
             isRingtoneSilent={activeRingtoneDef.id === 'silent'}
             isRingtoneMuted={isCallRingtoneMuted}
@@ -3048,6 +3741,14 @@ export function ChatWorkspace({
                 handleUpdateAppPref('autoMinimizeOnSwitch', next);
               }
             }}
+            onToggleKeepVoiceBarOnSwitch={() => {
+              const next = !effectiveCallSettings.keepVoiceBarOnSwitch;
+              if (callOverride?.keepVoiceBarOnSwitch !== undefined) {
+                handleUpdateChatSetting(callSession.peerCode, 'keepVoiceBarOnSwitch', next);
+              } else {
+                handleUpdateAppPref('keepVoiceBarOnSwitch', next);
+              }
+            }}
             onToggleFullscreen={onToggleFullscreen}
             onAccept={onAcceptCall}
             onDecline={onDeclineCall}
@@ -3060,6 +3761,30 @@ export function ChatWorkspace({
           />
         );
       })()}
+
+      {/* Offline Internet Banner (shown while user is actively viewing this tab) */}
+      {!isInternetConnected && isPageVisible && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="animate-banner-enter shrink-0 border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-900 dark:border-red-900/80 dark:bg-red-950/70 dark:text-red-100 sm:px-6"
+        >
+          <div className="mx-auto flex items-center justify-between gap-2.5">
+            <div className="flex min-w-0 items-center gap-2 font-medium">
+              <WifiOff className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+              <span className="truncate sm:whitespace-normal">
+                You&apos;re not connected to the internet
+                <span className="hidden sm:inline font-normal text-red-800/90 dark:text-red-200/90">
+                  {' '}— messages and calls will pause until your connection returns.
+                </span>
+              </span>
+            </div>
+            <span className="shrink-0 text-[11px] font-semibold text-red-700 dark:text-red-300 whitespace-nowrap">
+              Offline
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Call Status Notice */}
       {callNotice && (
@@ -3330,7 +4055,7 @@ export function ChatWorkspace({
                     </div>
                   </div>
                   <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    Share this 6-digit code with someone else, or open this URL in a second browser tab with a different display name to test connection requests and live typing indicators right away.
+                    Share this 6-digit code with someone else to start a private chat.
                   </p>
                 </section>
 
@@ -3491,10 +4216,10 @@ export function ChatWorkspace({
                             <span className="hidden sm:inline">E2EE</span>
                           </button>
                           {isE2EEPopoverOpen && (
-                            <div
+                              <div
                               role="dialog"
                               aria-label="Group encryption verification"
-                              className="animate-popover-enter absolute left-0 top-6 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                              className="animate-popover-enter fixed inset-x-3 top-24 z-50 w-auto max-w-sm rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xl dark:border-slate-700 dark:bg-slate-900 sm:absolute sm:inset-x-auto sm:left-0 sm:top-6 sm:w-80"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
@@ -3593,7 +4318,7 @@ export function ChatWorkspace({
                                 <div
                                   role="dialog"
                                   aria-label="Encryption safety number verification"
-                                  className="animate-popover-enter absolute left-0 top-6 z-50 w-76 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                                  className="animate-popover-enter fixed inset-x-3 top-24 z-50 w-auto max-w-sm rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xl dark:border-slate-700 dark:bg-slate-900 sm:absolute sm:inset-x-auto sm:left-0 sm:top-6 sm:w-80"
                                 >
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
@@ -3689,6 +4414,7 @@ export function ChatWorkspace({
                             setIsGroupMembersOpen(false);
                             setIsChatSettingsOpen(false);
                             setIsAutoPopoverOpen(false);
+                            setIsE2EEPopoverOpen(false);
                           }}
                           aria-label="Share group invite link or QR code"
                           title="Invite via link or QR code"
@@ -3705,6 +4431,7 @@ export function ChatWorkspace({
                               setIsGroupMembersOpen((prev) => !prev);
                               setIsChatSettingsOpen(false);
                               setIsAutoPopoverOpen(false);
+                              setIsE2EEPopoverOpen(false);
                               setAddMemberError(null);
                             }}
                             aria-expanded={isGroupMembersOpen}
@@ -4080,6 +4807,56 @@ export function ChatWorkspace({
                       </>
                     )}
 
+                    {effectiveChatSettings.shoulderSurfingGuard && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsPrivacyCurtainOn((prev) => !prev);
+                          if (shoulderGuard.isAlertActive) {
+                            shoulderGuard.dismissAlert();
+                          }
+                        }}
+                        aria-pressed={isPrivacyCurtainOn}
+                        title={
+                          shoulderGuard.status === 'monitoring'
+                            ? 'Shoulder-Surfing Guard active locally — click to toggle Privacy Curtain'
+                            : shoulderGuard.status === 'paused'
+                            ? 'Guard paused during call/inactive tab — click to toggle Privacy Curtain'
+                            : shoulderGuard.errorMessage || 'Camera permission needed — click to toggle Privacy Curtain'
+                        }
+                        className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors sm:h-9 whitespace-nowrap ${
+                          shoulderGuard.isAlertActive
+                            ? 'border-red-400 bg-red-50 text-red-700 dark:border-red-700 dark:bg-red-950/60 dark:text-red-300'
+                            : isPrivacyCurtainOn
+                            ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                            : shoulderGuard.status === 'denied' || shoulderGuard.status === 'unsupported'
+                            ? 'border-amber-300 bg-amber-50/70 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                            : 'border-emerald-200 bg-emerald-50/80 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        }`}
+                      >
+                        {isPrivacyCurtainOn ? (
+                          <EyeOff className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                        ) : (
+                          <Shield className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                        )}
+                        <span className="hidden lg:inline">
+                          {shoulderGuard.isAlertActive
+                            ? 'Peeking!'
+                            : isPrivacyCurtainOn
+                            ? 'Hidden'
+                            : shoulderGuard.status === 'monitoring'
+                            ? 'Guard On'
+                            : shoulderGuard.status === 'paused'
+                            ? 'Guard Paused'
+                            : shoulderGuard.status === 'initializing'
+                            ? 'Starting Cam'
+                            : shoulderGuard.status === 'off'
+                            ? 'Guard Off'
+                            : 'Cam Blocked'}
+                        </span>
+                      </button>
+                    )}
+
                     <div className="relative" data-chat-settings-popover>
                       <button
                         type="button"
@@ -4087,6 +4864,7 @@ export function ChatWorkspace({
                           setIsChatSettingsOpen((prev) => !prev);
                           setIsGroupMembersOpen(false);
                           setIsAutoPopoverOpen(false);
+                          setIsE2EEPopoverOpen(false);
                         }}
                         aria-expanded={isChatSettingsOpen}
                         aria-haspopup="dialog"
@@ -4118,6 +4896,7 @@ export function ChatWorkspace({
                             : `Peer ${activeThread.code}`
                         }
                         peerCode={activeThread.code}
+                        messageCount={activeThread.messages.length}
                         override={activeChatOverride}
                         resolved={effectiveChatSettings}
                         customCount={activeChatCustomCount}
@@ -4129,6 +4908,9 @@ export function ChatWorkspace({
                           handleClearChatSetting(activeThread.code, key)
                         }
                         onResetChatSettings={() => handleResetChatSettings(activeThread.code)}
+                        onExportHistory={(format) => {
+                          downloadChatExport(activeThread, profile, format);
+                        }}
                       />
                     </div>
                   </div>
@@ -4162,8 +4944,21 @@ export function ChatWorkspace({
                           }}
                           placeholder="Filter by keyword, sender, filename, or quote..."
                           aria-label="Filter messages by keyword"
-                          className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+                          className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 [&::-webkit-search-cancel-button]:hidden"
                         />
+                        {chatSearchQuery.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setChatSearchQuery('');
+                              chatSearchInputRef.current?.focus();
+                            }}
+                            aria-label="Clear search text"
+                            className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
                       </div>
 
                       <div
@@ -4394,9 +5189,82 @@ export function ChatWorkspace({
                 </div>
               )}
 
+              {/* Shoulder-Surfing Detection Alert / Camera Status Banner */}
+              {canMessageActiveThread &&
+                effectiveChatSettings.shoulderSurfingGuard &&
+                (shoulderGuard.isAlertActive || shoulderGuard.errorMessage) && (
+                  <div
+                    role="status"
+                    className={`animate-banner-enter shrink-0 border-b px-3 py-2 sm:px-6 ${
+                      shoulderGuard.isAlertActive
+                        ? 'border-red-200 bg-red-50/90 dark:border-red-900/60 dark:bg-red-950/35'
+                        : 'border-amber-200 bg-amber-50/85 dark:border-amber-900/50 dark:bg-amber-950/25'
+                    }`}
+                  >
+                    <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <ShieldAlert
+                          className={`h-4 w-4 shrink-0 ${
+                            shoulderGuard.isAlertActive
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        />
+                        <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
+                          {shoulderGuard.isAlertActive
+                            ? `Someone may be looking over your shoulder (${shoulderGuard.extraViewerCount} extra ${
+                                shoulderGuard.extraViewerCount === 1 ? 'person' : 'people'
+                              } noticed locally).`
+                            : shoulderGuard.errorMessage}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {shoulderGuard.isAlertActive && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsPrivacyCurtainOn(true);
+                                shoulderGuard.dismissAlert();
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg bg-red-600 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-red-700 whitespace-nowrap"
+                            >
+                              <EyeOff className="h-3 w-3" />
+                              <span>Hide Chat</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={shoulderGuard.dismissAlert}
+                              className="inline-flex h-7 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+                            >
+                              Dismiss
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateChatSetting(activeThread.code, 'shoulderSurfingGuard', false)
+                          }
+                          className="inline-flex h-7 items-center rounded-lg px-2 text-[11px] font-medium text-slate-600 hover:bg-black/5 dark:text-slate-300 dark:hover:bg-white/10 whitespace-nowrap"
+                        >
+                          Turn Off
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
               {/* Message Feed */}
               <div
-                className={`flex-1 overflow-y-auto ${
+                ref={messagesContainerRef}
+                onScroll={() => {
+                  const el = messagesContainerRef.current;
+                  if (!el) return;
+                  isNearBottomRef.current =
+                    el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+                }}
+                className={`relative flex-1 overflow-y-auto ${
                   effectiveCompactMode ? 'px-3 py-3 sm:px-5 sm:py-3.5' : 'px-4 py-6 sm:px-6'
                 }`}
               >
@@ -4543,61 +5411,90 @@ export function ChatWorkspace({
                             </button>
                           </div>
                         )}
-                        <div className={`flex flex-col ${effectiveCompactMode ? 'space-y-1.5' : 'space-y-4'}`}>
-                          {displayedMessages.map((msg) => (
-                            <div key={msg.id} className="space-y-1">
-                              {isSearchFilterActive && chatSearchMode === 'filter' && (
-                                <div
-                                  className={`flex ${
-                                    msg.senderCode === profile.code ? 'justify-end' : 'justify-start'
-                                  }`}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => handleShowMatchInChat(msg.id)}
-                                    className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                        <div
+                          className={`relative flex flex-col ${
+                            effectiveCompactMode ? 'space-y-1.5' : 'space-y-4'
+                          } transition-[filter] duration-200 ${
+                            isPrivacyCurtainOn ? 'blur-md select-none pointer-events-none' : ''
+                          }`}
+                        >
+                          {displayedMessages.map((msg) => {
+                            const isKnown =
+                              seenMsgThreadCodeRef.current !== activeChatCode ||
+                              knownMsgIdsRef.current.has(msg.id);
+                            return (
+                              <div key={msg.id} className="space-y-1">
+                                {isSearchFilterActive && chatSearchMode === 'filter' && (
+                                  <div
+                                    className={`flex ${
+                                      msg.senderCode === profile.code ? 'justify-end' : 'justify-start'
+                                    }`}
                                   >
-                                    Show in chat
-                                  </button>
-                                </div>
-                              )}
-                              <MessageBubble
-                                message={msg}
-                                myCode={profile.code}
-                                threadCode={activeThread.code}
-                                isGroup={activeThread.isGroup}
-                                groupCreatorCode={activeThread.createdByCode}
-                                compactMode={effectiveCompactMode}
-                                voiceVisualizerStyle={voiceVisualizerStyle}
-                                voiceLineDensity={voiceLineDensity}
-                                liveVoiceCaptions={liveVoiceCaptions}
-                                contactStatuses={contactStatuses}
-                                isPickerOpen={openReactionMessageId === msg.id}
-                                isUrlCopied={copiedMediaMessageId === msg.id}
-                                searchQuery={isChatSearchOpen ? chatSearchQuery : ''}
-                                isSearchMatch={isChatSearchOpen && matchedMessageIdSet.has(msg.id)}
-                                isActiveSearchMatch={
-                                  isChatSearchOpen && activeSearchMatchId === msg.id
-                                }
-                                isJumpHighlighted={jumpHighlightedMessageId === msg.id}
-                                onTogglePicker={handleToggleReactionPicker}
-                                onClosePicker={handleCloseReactionPicker}
-                                onOpenFullReactionPicker={handleOpenFullReactionPicker}
-                                onToggleReaction={onToggleReaction}
-                                onTogglePin={onTogglePinMessage}
-                                onCopyMediaUrl={handleCopyMessageMediaUrl}
-                                onPreviewImage={(url, title) => setPreviewImage({ url, title })}
-                                onAddContact={handleAddContactFromMessage}
-                                onVotePoll={activeThread.isGroup ? onVoteGroupPoll : undefined}
-                                onToggleClosePoll={activeThread.isGroup ? onCloseGroupPoll : undefined}
-                                onQuoteMessage={handleQuoteMessage}
-                                onReplyPrivately={activeThread.isGroup ? handleReplyPrivately : undefined}
-                                onJumpToMessage={handleJumpToMessage}
-                                registerMessageRef={registerMessageRef}
-                              />
-                            </div>
-                          ))}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleShowMatchInChat(msg.id)}
+                                      className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                                    >
+                                      Show in chat
+                                    </button>
+                                  </div>
+                                )}
+                                <MessageBubble
+                                  message={msg}
+                                  animateEnter={!isKnown}
+                                  myCode={profile.code}
+                                  threadCode={activeThread.code}
+                                  isGroup={activeThread.isGroup}
+                                  groupCreatorCode={activeThread.createdByCode}
+                                  compactMode={effectiveCompactMode}
+                                  voiceVisualizerStyle={voiceVisualizerStyle}
+                                  voiceLineDensity={voiceLineDensity}
+                                  liveVoiceCaptions={liveVoiceCaptions}
+                                  contactStatuses={contactStatuses}
+                                  isPickerOpen={openReactionMessageId === msg.id}
+                                  isUrlCopied={copiedMediaMessageId === msg.id}
+                                  searchQuery={isChatSearchOpen ? chatSearchQuery : ''}
+                                  isSearchMatch={isChatSearchOpen && matchedMessageIdSet.has(msg.id)}
+                                  isActiveSearchMatch={
+                                    isChatSearchOpen && activeSearchMatchId === msg.id
+                                  }
+                                  isJumpHighlighted={jumpHighlightedMessageId === msg.id}
+                                  onTogglePicker={handleToggleReactionPicker}
+                                  onClosePicker={handleCloseReactionPicker}
+                                  onOpenFullReactionPicker={handleOpenFullReactionPicker}
+                                  onToggleReaction={onToggleReaction}
+                                  onTogglePin={onTogglePinMessage}
+                                  onCopyMediaUrl={handleCopyMessageMediaUrl}
+                                  onPreviewImage={(url, title) => setPreviewImage({ url, title })}
+                                  onAddContact={handleAddContactFromMessage}
+                                  onVotePoll={activeThread.isGroup ? onVoteGroupPoll : undefined}
+                                  onToggleClosePoll={activeThread.isGroup ? onCloseGroupPoll : undefined}
+                                  onQuoteMessage={handleQuoteMessage}
+                                  onReplyPrivately={activeThread.isGroup ? handleReplyPrivately : undefined}
+                                  onJumpToMessage={handleJumpToMessage}
+                                  onOpenLocationMap={(msgId) => setOpenLocationModalMsgId(msgId)}
+                                  onRunQuinnGo={(msgId) => void handleRunQuinnGo(msgId)}
+                                  onStopChatLoc={handleStopChatLocByMessage}
+                                  isRunningQuinnGo={quinnGoLoadingMsgId === msg.id}
+                                  quinnGoError={quinnGoErrors[msg.id] ?? null}
+                                  registerMessageRef={registerMessageRef}
+                                />
+                              </div>
+                            );
+                          })}
                         </div>
+                        {isPrivacyCurtainOn && (
+                          <div className="sticky bottom-6 z-20 flex justify-center pt-2">
+                            <button
+                              type="button"
+                              onClick={() => setIsPrivacyCurtainOn(false)}
+                              className="animate-panel-enter inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white/95 px-4 py-2.5 text-xs font-semibold text-slate-900 shadow-lg backdrop-blur-xs transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Eye className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                              <span>Privacy Curtain Active · Click to Reveal</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -4708,6 +5605,56 @@ export function ChatWorkspace({
                   </div>
                 </div>
               )}
+
+              {/* Lazy-loaded 3D MapLibre GL ChatLoc Modal */}
+              {activeThread && openLocationModalMsgId && (() => {
+                const locMsg = activeThread.messages.find((m) => m.id === openLocationModalMsgId);
+                if (!locMsg?.location) return null;
+                const peerLocMsg = [...activeThread.messages]
+                  .reverse()
+                  .find((m) => m.kind === 'location' && m.location && m.senderCode !== locMsg.senderCode);
+                const isMineLoc = locMsg.senderCode === profile.code;
+                return (
+                  <Suspense
+                    fallback={
+                      <div
+                        role="status"
+                        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+                      >
+                        <div className="flex items-center gap-2.5 rounded-2xl border border-slate-700 bg-slate-900 px-5 py-3 text-xs font-semibold text-white shadow-2xl">
+                          <RefreshCw className="h-4 w-4 animate-spin text-blue-400" />
+                          <span>Loading 3D MapLibre view...</span>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <LazyChatLocMapModal
+                      isOpen={true}
+                      isDark={isDark}
+                      senderName={locMsg.senderName}
+                      isMine={isMineLoc}
+                      location={locMsg.location}
+                      peerLocation={peerLocMsg?.location ?? null}
+                      peerLabel={
+                        peerLocMsg
+                          ? peerLocMsg.senderCode === profile.code
+                            ? 'You'
+                            : peerLocMsg.senderName
+                          : 'Peer'
+                      }
+                      isRunningQuinnGo={quinnGoLoadingMsgId === locMsg.id}
+                      quinnGoError={quinnGoErrors[locMsg.id] ?? null}
+                      onRunQuinnGo={() => void handleRunQuinnGo(locMsg.id)}
+                      onStopSharing={
+                        isMineLoc && locMsg.location.active
+                          ? () => handleStopChatLocByMessage(locMsg.id)
+                          : undefined
+                      }
+                      onClose={() => setOpenLocationModalMsgId(null)}
+                    />
+                  </Suspense>
+                );
+              })()}
 
               {/* Schedule Message Modal */}
               {activeThread && (
@@ -4931,6 +5878,44 @@ export function ChatWorkspace({
                       onClick={() => setMediaNotice(null)}
                       className="rounded p-0.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
                       aria-label="Dismiss confirmation"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {chatLocPrivacyNotice && (
+                  <div
+                    role="status"
+                    data-testid="chatloc-privacy-notice"
+                    className="animate-toast-enter mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-200"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span>{chatLocPrivacyNotice}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setChatLocPrivacyNotice(null)}
+                      className="rounded p-0.5 hover:bg-blue-100 dark:hover:bg-blue-900/50"
+                      aria-label="Dismiss ChatLoc privacy notice"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {chatLocError && (
+                  <div
+                    role="alert"
+                    className="animate-toast-enter mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                  >
+                    <span>{chatLocError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setChatLocError(null)}
+                      className="rounded p-0.5 hover:bg-red-100 dark:hover:bg-red-900/50"
+                      aria-label="Dismiss location error"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -5401,15 +6386,38 @@ export function ChatWorkspace({
                           </div>
                         </div>
 
-                        <div className="hidden items-center gap-2 sm:flex">
-                          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleToggleChatLoc}
+                            aria-pressed={isChatLocOn && chatLocThreadCode === activeThread?.code}
+                            title={
+                              isChatLocOn && chatLocThreadCode === activeThread?.code
+                                ? 'Stop sharing live ChatLoc coordinates'
+                                : 'Toggle ChatLoc live encrypted location sharing'
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                              isChatLocOn && chatLocThreadCode === activeThread?.code
+                                ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:border-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            <Navigation className="h-3 w-3 shrink-0" />
+                            <span>
+                              {isChatLocOn && chatLocThreadCode === activeThread?.code
+                                ? 'ChatLoc: On'
+                                : 'ChatLoc: Off'}
+                            </span>
+                          </button>
+
+                          <span className="hidden text-[11px] text-slate-400 dark:text-slate-500 sm:inline">
                             **bold** · *italic*
                           </span>
                           <button
                             type="button"
                             onClick={onOpenQuinnControls}
                             title="Manage Quinn AI & automation features"
-                            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                            className="hidden items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50 sm:inline-flex"
                           >
                             <Sparkles className="h-3 w-3" />
                             <span>Quinn Auto</span>

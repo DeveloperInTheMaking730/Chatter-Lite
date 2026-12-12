@@ -12,6 +12,18 @@ interface CreatePollModalProps {
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 8;
 
+interface DraftPollOption {
+  id: string;
+  text: string;
+}
+
+function createDraftPollOptions(): DraftPollOption[] {
+  return [
+    { id: crypto.randomUUID(), text: '' },
+    { id: crypto.randomUUID(), text: '' },
+  ];
+}
+
 export function CreatePollModal({
   isOpen,
   groupName,
@@ -19,7 +31,7 @@ export function CreatePollModal({
   onCreatePoll,
 }: CreatePollModalProps) {
   const [question, setQuestion] = useState('');
-  const [options, setOptions] = useState<string[]>(['', '']);
+  const [options, setOptions] = useState<DraftPollOption[]>(createDraftPollOptions);
   const [allowMultiple, setAllowMultiple] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -27,7 +39,7 @@ export function CreatePollModal({
   useEffect(() => {
     if (!isOpen) return;
     setQuestion('');
-    setOptions(['', '']);
+    setOptions(createDraftPollOptions());
     setAllowMultiple(false);
     setError(null);
     setIsSubmitting(false);
@@ -46,20 +58,20 @@ export function CreatePollModal({
 
   if (!isOpen) return null;
 
-  const handleOptionChange = (index: number, value: string) => {
-    setOptions((prev) => prev.map((opt, idx) => (idx === index ? value : opt)));
+  const handleOptionChange = (id: string, value: string) => {
+    setOptions((prev) => prev.map((opt) => (opt.id === id ? { ...opt, text: value } : opt)));
     if (error) setError(null);
   };
 
   const handleAddOption = () => {
     if (options.length >= MAX_OPTIONS) return;
-    setOptions((prev) => [...prev, '']);
+    setOptions((prev) => [...prev, { id: crypto.randomUUID(), text: '' }]);
     if (error) setError(null);
   };
 
-  const handleRemoveOption = (index: number) => {
+  const handleRemoveOption = (id: string) => {
     if (options.length <= MIN_OPTIONS) return;
-    setOptions((prev) => prev.filter((_, idx) => idx !== index));
+    setOptions((prev) => prev.filter((opt) => opt.id !== id));
     if (error) setError(null);
   };
 
@@ -76,7 +88,7 @@ export function CreatePollModal({
     const cleanedOptions: string[] = [];
     const seenLower = new Set<string>();
     for (const rawOpt of options) {
-      const clean = rawOpt.trim().slice(0, 100);
+      const clean = rawOpt.text.trim().slice(0, 100);
       if (!clean) continue;
       const lower = clean.toLowerCase();
       if (seenLower.has(lower)) {
@@ -206,12 +218,12 @@ export function CreatePollModal({
 
               <div className="mt-2 space-y-2">
                 {options.map((opt, idx) => (
-                  <div key={idx} className="animate-panel-enter flex items-center gap-2">
+                  <div key={opt.id} className="animate-panel-enter flex items-center gap-2">
                     <input
                       type="text"
                       maxLength={100}
-                      value={opt}
-                      onChange={(e) => handleOptionChange(idx, e.target.value)}
+                      value={opt.text}
+                      onChange={(e) => handleOptionChange(opt.id, e.target.value)}
                       placeholder={`Option ${idx + 1}`}
                       aria-label={`Poll option ${idx + 1}`}
                       className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
@@ -220,7 +232,7 @@ export function CreatePollModal({
                       <button
                         type="button"
                         disabled={isSubmitting}
-                        onClick={() => handleRemoveOption(idx)}
+                        onClick={() => handleRemoveOption(opt.id)}
                         aria-label={`Remove option ${idx + 1}`}
                         className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-400 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-red-900/60 dark:hover:bg-red-950/50 dark:hover:text-red-400"
                       >

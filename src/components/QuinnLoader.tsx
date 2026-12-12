@@ -88,25 +88,42 @@ export function QuinnLoader({
 
     let rafId = 0;
     let lastTime = performance.now();
+    let isVisibleInViewport = true;
+    let isPageVisible =
+      typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+    const reducedMotionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let prefersReducedMotion = Boolean(reducedMotionQuery?.matches);
+    const useShadowFilter = size > 44;
 
-    const renderFrame = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    const drawScene = (now: number, advanceMotion: boolean) => {
+      const dt = advanceMotion
+        ? Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000))
+        : 0;
       lastTime = now;
 
-      // Exponential smoothing prevents abrupt speed/radius jumps when prop changes.
-      const smoothFactor = 1 - Math.exp(-dt * 5.5);
-      currentIntensityRef.current +=
-        (targetIntensityRef.current - currentIntensityRef.current) * smoothFactor;
+      if (advanceMotion) {
+        // Exponential smoothing prevents abrupt speed/radius jumps when prop changes.
+        const smoothFactor = 1 - Math.exp(-dt * 5.5);
+        currentIntensityRef.current +=
+          (targetIntensityRef.current - currentIntensityRef.current) * smoothFactor;
+      } else {
+        currentIntensityRef.current = targetIntensityRef.current;
+      }
 
       const t = currentIntensityRef.current / 100;
 
-      // Continuous phase integration guarantees zero frame jumps at any intensity.
-      const orbitSpeed = 0.85 + t * 5.4; // rad/s: calm at 0, energetic at 100
-      const spinSpeed = 0.35 + t * 1.45;
-      orbitPhaseRef.current = (orbitPhaseRef.current + orbitSpeed * dt) % (Math.PI * 2000);
-      spinPhaseRef.current = (spinPhaseRef.current + spinSpeed * dt) % (Math.PI * 2000);
+      if (advanceMotion) {
+        // Continuous phase integration guarantees zero frame jumps at any intensity.
+        const orbitSpeed = 0.85 + t * 5.4; // rad/s: calm at 0, energetic at 100
+        const spinSpeed = 0.35 + t * 1.45;
+        orbitPhaseRef.current = (orbitPhaseRef.current + orbitSpeed * dt) % (Math.PI * 2000);
+        spinPhaseRef.current = (spinPhaseRef.current + spinSpeed * dt) % (Math.PI * 2000);
+      }
 
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
       const targetPx = Math.round(size * dpr);
       if (canvas.width !== targetPx || canvas.height !== targetPx) {
         canvas.width = targetPx;
@@ -206,8 +223,10 @@ export function QuinnLoader({
           sphereGrad.addColorStop(1, '#1e3a8a');
 
           ctx.save();
-          ctx.shadowColor = `rgba(56, 189, 248, ${0.55 + t * 0.3})`;
-          ctx.shadowBlur = size * (0.1 + t * 0.08);
+          if (useShadowFilter) {
+            ctx.shadowColor = `rgba(56, 189, 248, ${0.55 + t * 0.3})`;
+            ctx.shadowBlur = size * (0.1 + t * 0.08);
+          }
           ctx.fillStyle = sphereGrad;
           ctx.beginPath();
           ctx.arc(cx, cy, centerRadius, 0, Math.PI * 2);
@@ -229,8 +248,10 @@ export function QuinnLoader({
         } else {
           ctx.save();
           ctx.globalAlpha = item.alpha;
-          ctx.shadowColor = item.config.glowColor;
-          ctx.shadowBlur = item.r * (1.8 + t * 0.8);
+          if (useShadowFilter) {
+            ctx.shadowColor = item.config.glowColor;
+            ctx.shadowBlur = item.r * (1.8 + t * 0.8);
+          }
 
           const orbGrad = ctx.createRadialGradient(
             item.sx - item.r * 0.3,
@@ -251,12 +272,72 @@ export function QuinnLoader({
           ctx.restore();
         }
       }
-
-      rafId = requestAnimationFrame(renderFrame);
     };
 
-    rafId = requestAnimationFrame(renderFrame);
-    return () => cancelAnimationFrame(rafId);
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const tick = (now: number) => {
+      rafId = 0;
+      if (!isVisibleInViewport || !isPageVisible || prefersReducedMotion) {
+        return;
+      }
+      drawScene(now, true);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const syncLoopState = () => {
+      if (prefersReducedMotion) {
+        stopLoop();
+        drawScene(performance.now(), false);
+        return;
+      }
+      if (isVisibleInViewport && isPageVisible) {
+        if (rafId === 0) {
+          lastTime = performance.now();
+          rafId = requestAnimationFrame(tick);
+        }
+      } else {
+        stopLoop();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      isPageVisible = document.visibilityState === 'visible';
+      syncLoopState();
+    };
+    const handleReducedMotionChange = () => {
+      prefersReducedMotion = Boolean(reducedMotionQuery?.matches);
+      syncLoopState();
+    };
+
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          isVisibleInViewport = entry ? entry.isIntersecting : true;
+          syncLoopState();
+        },
+        { threshold: 0.01 }
+      );
+      intersectionObserver.observe(canvas);
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    reducedMotionQuery?.addEventListener?.('change', handleReducedMotionChange);
+    syncLoopState();
+
+    return () => {
+      stopLoop();
+      intersectionObserver?.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      reducedMotionQuery?.removeEventListener?.('change', handleReducedMotionChange);
+    };
   }, [size]);
 
   return (

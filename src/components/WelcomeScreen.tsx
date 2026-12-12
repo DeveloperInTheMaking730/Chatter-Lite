@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   Check,
@@ -107,6 +107,19 @@ export function WelcomeScreen({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const copiedCodeTimerRef = useRef<number | null>(null);
+  const copiedLoginTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedCodeTimerRef.current !== null) {
+        window.clearTimeout(copiedCodeTimerRef.current);
+      }
+      if (copiedLoginTimerRef.current !== null) {
+        window.clearTimeout(copiedLoginTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isMobileMenuOpen) return;
@@ -136,14 +149,20 @@ export function WelcomeScreen({
     const copied = await copyTextToClipboard(code);
     if (!copied) return;
     setCopiedCode(true);
-    window.setTimeout(() => setCopiedCode(false), 1800);
+    if (copiedCodeTimerRef.current !== null) {
+      window.clearTimeout(copiedCodeTimerRef.current);
+    }
+    copiedCodeTimerRef.current = window.setTimeout(() => setCopiedCode(false), 1800);
   };
 
   const handleCopyAccountCode = async (rawCode: string) => {
     const copied = await copyTextToClipboard(rawCode);
     if (!copied) return;
     setCopiedLoginCode(true);
-    window.setTimeout(() => setCopiedLoginCode(false), 2000);
+    if (copiedLoginTimerRef.current !== null) {
+      window.clearTimeout(copiedLoginTimerRef.current);
+    }
+    copiedLoginTimerRef.current = window.setTimeout(() => setCopiedLoginCode(false), 2000);
   };
 
   const handleCreateSubmit = async (e: FormEvent) => {

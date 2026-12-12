@@ -76,6 +76,9 @@ interface StoredAccountRecord {
   autoMessageConfig?: {
     enabled: boolean;
     text: string;
+    quinnSmartReply?: boolean;
+    quinnTone?: 'friendly' | 'professional' | 'brief' | 'witty';
+    quinnContext?: string;
   };
   createdAt: number;
   updatedAt: number;
@@ -268,13 +271,33 @@ function sanitizeAccount(record: StoredAccountRecord) {
   };
 }
 
-function sanitizeAutoMessageConfig(raw: unknown): { enabled: boolean; text: string } | undefined {
+const VALID_QUINN_AUTO_TONES = new Set(['friendly', 'professional', 'brief', 'witty']);
+
+function sanitizeAutoMessageConfig(raw: unknown): {
+  enabled: boolean;
+  text: string;
+  quinnSmartReply?: boolean;
+  quinnTone?: 'friendly' | 'professional' | 'brief' | 'witty';
+  quinnContext?: string;
+} | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const obj = raw as Record<string, unknown>;
   const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 280) : '';
+  const quinnSmartReply = typeof obj.quinnSmartReply === 'boolean' ? obj.quinnSmartReply : undefined;
+  const rawTone = typeof obj.quinnTone === 'string' ? obj.quinnTone.trim().toLowerCase() : '';
+  const quinnTone = VALID_QUINN_AUTO_TONES.has(rawTone)
+    ? (rawTone as 'friendly' | 'professional' | 'brief' | 'witty')
+    : undefined;
+  const quinnContext =
+    typeof obj.quinnContext === 'string' && obj.quinnContext.trim()
+      ? obj.quinnContext.trim().slice(0, 240)
+      : undefined;
   return {
     enabled: Boolean(obj.enabled),
     text: text || "I'm currently away and will reply as soon as I'm back.",
+    ...(quinnSmartReply !== undefined ? { quinnSmartReply } : {}),
+    ...(quinnTone ? { quinnTone } : {}),
+    ...(quinnContext ? { quinnContext } : {}),
   };
 }
 
@@ -2604,6 +2627,73 @@ async function startServer() {
         })();
         return;
       }
+
+      if (event.type === 'location_update') {
+        const toCode = String(event.toCode || '').toUpperCase().trim();
+        const messageId = typeof event.messageId === 'string' ? event.messageId.trim() : '';
+        const e2ee = sanitizeE2EEEnvelope(event.e2ee);
+        const timestamp =
+          typeof event.timestamp === 'number' && Number.isFinite(event.timestamp)
+            ? Math.round(event.timestamp)
+            : Date.now();
+        if (!CODE_REGEX.test(toCode) || !messageId || messageId.length > 80 || !e2ee) {
+          return;
+        }
+        const recipient = clientsByCode.get(toCode);
+        if (recipient && recipient.readyState === WebSocket.OPEN) {
+          sendJson(recipient, {
+            type: 'location_update',
+            messageId,
+            fromCode: ws.userCode,
+            toCode,
+            e2ee,
+            timestamp,
+          });
+        }
+        return;
+      }
+
+      if (event.type === 'group_location_update') {
+        const groupId = String(event.groupId || '').toUpperCase().trim();
+        const messageId = typeof event.messageId === 'string' ? event.messageId.trim() : '';
+        const e2ee = sanitizeE2EEEnvelope(event.e2ee);
+        const timestamp =
+          typeof event.timestamp === 'number' && Number.isFinite(event.timestamp)
+            ? Math.round(event.timestamp)
+            : Date.now();
+        if (!GROUP_ID_REGEX.test(groupId) || !messageId || messageId.length > 80 || !e2ee || !pgPool) {
+          return;
+        }
+        const senderCode = ws.userCode;
+        void (async () => {
+          try {
+            const isMember = await isGroupMemberInDb(groupId, senderCode);
+            if (!isMember) return;
+            await pgPool.query(
+              `UPDATE group_messages
+               SET e2ee = $1::jsonb
+               WHERE id = $2 AND group_id = $3 AND sender_code = $4`,
+              [JSON.stringify(e2ee), messageId, groupId, senderCode]
+            );
+            const memberCodes = await getGroupMemberCodesInDb(groupId);
+            broadcastToGroupMembers(
+              memberCodes,
+              {
+                type: 'group_location_update',
+                groupId,
+                messageId,
+                fromCode: senderCode,
+                e2ee,
+                timestamp,
+              },
+              senderCode
+            );
+          } catch (err) {
+            console.error('[groups] WS group_location_update error:', err);
+          }
+        })();
+        return;
+      }
     });
 
     ws.on('close', () => {
@@ -3186,6 +3276,112 @@ async function startServer() {
       });
     } catch (error) {
       const formatted = formatGeminiUpstreamError(error, 'Failed to reach Gemini API.');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/quinn/auto-message', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const scenario = typeof body.scenario === 'string' ? body.scenario.trim().slice(0, 240) : '';
+    const currentDraft =
+      typeof body.currentDraft === 'string' ? body.currentDraft.trim().slice(0, 280) : '';
+    const incomingPreview =
+      typeof body.incomingPreview === 'string' ? body.incomingPreview.trim().slice(0, 320) : '';
+    const senderName =
+      typeof body.senderName === 'string' ? body.senderName.trim().slice(0, 40) : '';
+    const userName = typeof body.userName === 'string' ? body.userName.trim().slice(0, 40) : '';
+    const rawTone = typeof body.tone === 'string' ? body.tone.trim().toLowerCase() : 'friendly';
+    const tone = VALID_QUINN_AUTO_TONES.has(rawTone) ? rawTone : 'friendly';
+
+    const systemInstruction = [
+      'You are Quinn, writing a concise away auto-reply message for a private messaging app user.',
+      'Rules:',
+      '- Write in first person ("I...") as the user who is currently away.',
+      '- Keep it natural, clear, and strictly under 240 characters (single short paragraph, no quotes around the whole reply, no markdown).',
+      '- Never invent fake promises or specific times unless the user provided them in the scenario.',
+      `- Requested tone: ${tone}.`,
+      incomingPreview
+        ? '- A friend just sent an incoming message while the user is away; acknowledge briefly without pretending to be available right now.'
+        : '- Write a reusable away message suitable for anyone who messages while the user is away.',
+    ].join('\n');
+
+    const promptLines = [
+      userName ? `User display name: ${JSON.stringify(userName)}` : '',
+      scenario ? `Away reason / context: ${JSON.stringify(scenario)}` : 'Away reason / context: "Stepped away for a bit"',
+      currentDraft ? `Existing draft to refine or improve: ${JSON.stringify(currentDraft)}` : '',
+      senderName ? `Incoming sender name: ${JSON.stringify(senderName)}` : '',
+      incomingPreview ? `Incoming message snippet: ${JSON.stringify(incomingPreview)}` : '',
+      'Return ONLY the final away message text.',
+    ].filter(Boolean);
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const attempts: Array<{ model: string; useLowThinking: boolean }> = [
+        { model: 'gemini-4-hydrogen', useLowThinking: true },
+        { model: 'gemini-3.5-flash-lite', useLowThinking: false },
+      ];
+
+      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+      let lastError: unknown = null;
+
+      for (const attempt of attempts) {
+        try {
+          response = await ai.models.generateContent({
+            model: attempt.model,
+            contents: promptLines.join('\n'),
+            config: {
+              systemInstruction,
+              ...(attempt.useLowThinking
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+            },
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(msg)) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastError ?? new Error('Quinn could not generate an auto-reply right now.');
+      }
+
+      const rawText = (response.text ?? '')
+        .trim()
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 280)
+        .trim();
+
+      if (!rawText) {
+        res.status(502).json({ error: 'Quinn returned an empty auto-reply. Please try again.' });
+        return;
+      }
+
+      res.json({ message: rawText });
+    } catch (error) {
+      const formatted = formatGeminiUpstreamError(
+        error,
+        'Quinn could not generate an auto-reply right now.'
+      );
       res.status(formatted.status).json({ error: formatted.message });
     }
   });

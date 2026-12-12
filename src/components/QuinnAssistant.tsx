@@ -108,6 +108,7 @@ export function QuinnAssistant({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const dragRafRef = useRef<number | null>(null);
   const suppressBackdropCloseRef = useRef(false);
   const dragSessionRef = useRef<{
     pointerId: number;
@@ -119,6 +120,8 @@ export function QuinnAssistant({
     maxDx: number;
     minDy: number;
     maxDy: number;
+    latestX: number;
+    latestY: number;
   } | null>(null);
 
   useEffect(() => {
@@ -134,7 +137,7 @@ export function QuinnAssistant({
     const handleKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') onClose();
     };
-    const handleResize = () => {
+    const clampPanelIntoViewport = () => {
       const panel = panelRef.current;
       if (!panel) return;
       const rect = panel.getBoundingClientRect();
@@ -152,11 +155,16 @@ export function QuinnAssistant({
         }));
       }
     };
+    requestAnimationFrame(clampPanelIntoViewport);
     window.addEventListener('keydown', handleKey);
-    window.addEventListener('resize', handleResize);
+    window.addEventListener('resize', clampPanelIntoViewport);
     return () => {
       window.removeEventListener('keydown', handleKey);
-      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('resize', clampPanelIntoViewport);
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
     };
   }, [isOpen, onClose]);
 
@@ -320,6 +328,8 @@ export function QuinnAssistant({
       maxDx,
       minDy,
       maxDy,
+      latestX: panelOffset.x,
+      latestY: panelOffset.y,
     };
     setIsDraggingPanel(true);
 
@@ -339,15 +349,28 @@ export function QuinnAssistant({
     const clampedDx = Math.min(session.maxDx, Math.max(session.minDx, rawDx));
     const clampedDy = Math.min(session.maxDy, Math.max(session.minDy, rawDy));
 
-    setPanelOffset({
-      x: Math.round(session.originX + clampedDx),
-      y: Math.round(session.originY + clampedDy),
-    });
+    session.latestX = Math.round(session.originX + clampedDx);
+    session.latestY = Math.round(session.originY + clampedDy);
+
+    if (dragRafRef.current === null) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        const cur = dragSessionRef.current;
+        const panel = panelRef.current;
+        if (!cur || !panel) return;
+        panel.style.transform = `translate3d(${cur.latestX}px, ${cur.latestY}px, 0)`;
+      });
+    }
   };
 
   const finishHeaderDrag = (ev: PointerEvent<HTMLDivElement>) => {
     const session = dragSessionRef.current;
     if (!session || session.pointerId !== ev.pointerId) return;
+
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
 
     try {
       if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
@@ -356,6 +379,8 @@ export function QuinnAssistant({
     } catch {
       // Ignore pointer capture errors
     }
+
+    setPanelOffset({ x: session.latestX, y: session.latestY });
 
     suppressBackdropCloseRef.current = true;
     window.setTimeout(() => {
@@ -383,7 +408,9 @@ export function QuinnAssistant({
       <div
         ref={panelRef}
         style={{ transform: `translate3d(${panelOffset.x}px, ${panelOffset.y}px, 0)` }}
-        className="w-full max-w-2xl"
+        className={`w-full max-w-2xl will-change-transform ${
+          isDraggingPanel ? 'transition-none' : 'transition-transform duration-200 ease-out'
+        }`}
       >
         <div
           className={`animate-overlay-enter flex h-[min(700px,92vh)] w-full flex-col overflow-hidden rounded-2xl border bg-white shadow-2xl dark:bg-slate-900 ${
@@ -405,61 +432,63 @@ export function QuinnAssistant({
               }
             }}
             title="Drag to move Quinn anywhere on screen (double-click to re-center)"
-            className={`relative flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 touch-none select-none dark:border-slate-800 ${
+            className={`relative flex flex-col gap-2.5 border-b border-slate-200 px-4 pt-2 pb-3 touch-none select-none dark:border-slate-800 ${
               isDraggingPanel ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           >
-            <div className="pointer-events-none flex w-full items-center justify-center pb-0.5 text-slate-300 dark:text-slate-600">
+            <div className="pointer-events-none flex w-full items-center justify-center text-slate-300 dark:text-slate-600">
               <GripHorizontal className="h-3.5 w-4" />
             </div>
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600/10 text-blue-600 dark:bg-sky-500/15 dark:text-sky-400">
-                <Sparkles className="h-4 w-4" />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-600/10 text-blue-600 dark:bg-sky-500/15 dark:text-sky-400">
+                  <Sparkles className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Quinn</h2>
+                    <span className="shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      {activeControlCount}/{controlItems.length} Active
+                    </span>
+                  </div>
+                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                    Assistant, safety moderation &amp; automation hub
+                  </p>
+                </div>
               </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Quinn</h2>
-                <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                  {activeControlCount}/{controlItems.length} Active
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Assistant, safety moderation &amp; automation hub
-              </p>
-            </div>
-          </div>
 
-          <div className="flex items-center gap-1.5">
-            {isMovedFromCenter && (
-              <button
-                type="button"
-                onClick={() => setPanelOffset({ x: 0, y: 0 })}
-                className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                title="Re-center Quinn window"
-              >
-                Center
-              </button>
-            )}
-            {activeTab === 'chat' && (
-              <button
-                type="button"
-                onClick={handleReset}
-                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                title="Reset conversation"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Quinn"
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {isMovedFromCenter && (
+                  <button
+                    type="button"
+                    onClick={() => setPanelOffset({ x: 0, y: 0 })}
+                    className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    title="Re-center Quinn window"
+                  >
+                    Center
+                  </button>
+                )}
+                {activeTab === 'chat' && (
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title="Reset conversation"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close Quinn"
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
 
           {/* Mode Tabs */}
           <div

@@ -2,7 +2,15 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export type ThreadConnectionStatus = 'pending_outgoing' | 'accepted' | 'declined' | 'offline';
 
-export type MessageKind = 'text' | 'voice' | 'image' | 'video' | 'file' | 'contact' | 'poll';
+export type MessageKind =
+  | 'text'
+  | 'voice'
+  | 'image'
+  | 'video'
+  | 'file'
+  | 'contact'
+  | 'poll'
+  | 'location';
 
 export type MediaProvider = 'klipy' | 'imgflip' | 'giphy';
 
@@ -105,6 +113,9 @@ export interface CallSession {
 export interface AutoMessageConfig {
   enabled: boolean;
   text: string;
+  quinnSmartReply?: boolean;
+  quinnTone?: 'friendly' | 'professional' | 'brief' | 'witty';
+  quinnContext?: string;
 }
 
 export interface UserProfile {
@@ -189,6 +200,39 @@ export interface CallRecordData {
   endedBy: 'self' | 'peer' | 'error';
 }
 
+export interface ChatLocationPoint {
+  lat: number;
+  lng: number;
+  t: number;
+  accuracyMeters?: number;
+}
+
+export interface QuinnGoInsight {
+  fetchedAt: number;
+  summary: string;
+  senderLabel: string;
+  peerLabel: string;
+  forwardEtaMin?: number | null;
+  forwardDistanceKm?: number | null;
+  reverseEtaMin?: number | null;
+  reverseDistanceKm?: number | null;
+  twoWayAvailable: boolean;
+}
+
+export interface ChatLocationData {
+  sessionId: string;
+  active: boolean;
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+  speedMps?: number | null;
+  headingDeg?: number | null;
+  startedAt: number;
+  updatedAt: number;
+  trail: ChatLocationPoint[];
+  quinnGo?: QuinnGoInsight;
+}
+
 export interface ChatMessage {
   id: string;
   chatCode: string;
@@ -210,6 +254,7 @@ export interface ChatMessage {
   sharedName?: string;
   poll?: PollData;
   callRecord?: CallRecordData;
+  location?: ChatLocationData;
   e2ee?: E2EEEnvelope;
   e2eeStatus?: MessageE2EEStatus;
   reactions?: Record<string, string[]>;
@@ -530,6 +575,22 @@ export type ServerOutboundEvent =
       type: 'group_history_policy_updated';
       groupId: string;
       historyPolicy: GroupHistoryPolicy;
+    }
+  | {
+      type: 'location_update';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+      e2ee: E2EEEnvelope;
+      timestamp: number;
+    }
+  | {
+      type: 'group_location_update';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      e2ee: E2EEEnvelope;
+      timestamp: number;
     };
 
 export type ClientInboundEvent =
@@ -718,4 +779,20 @@ export type ClientInboundEvent =
       fromName?: string;
       pinned: boolean;
       pinnedAt: number;
+    }
+  | {
+      type: 'location_update';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+      e2ee: E2EEEnvelope;
+      timestamp: number;
+    }
+  | {
+      type: 'group_location_update';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      e2ee: E2EEEnvelope;
+      timestamp: number;
     };

@@ -11,14 +11,20 @@ import {
   Film,
   Lock,
   Mail,
+  MapPin,
   MessageSquare,
+  Navigation,
   Phone,
   Pin,
   PinOff,
   Plus,
+  RefreshCw,
   Reply,
+  Route,
   ShieldAlert,
   SmilePlus,
+  Sparkles,
+  Square,
   UserPlus,
   Video,
 } from 'lucide-react';
@@ -221,6 +227,9 @@ function getQuotedSnippet(msg: ChatMessage): string {
   if (msg.kind === 'poll' && msg.poll) {
     return `Poll: ${msg.poll.question}`;
   }
+  if (msg.kind === 'location' && msg.location) {
+    return `ChatLoc (${msg.location.lat.toFixed(4)}, ${msg.location.lng.toFixed(4)})`;
+  }
   return msg.text;
 }
 
@@ -254,7 +263,13 @@ interface MessageBubbleProps {
   onQuoteMessage?: (quote: QuotedMessageRef) => void;
   onReplyPrivately?: (quote: QuotedMessageRef) => void;
   onJumpToMessage?: (messageId: string) => void;
+  onOpenLocationMap?: (messageId: string) => void;
+  onRunQuinnGo?: (messageId: string) => void;
+  onStopChatLoc?: (messageId: string) => void;
+  isRunningQuinnGo?: boolean;
+  quinnGoError?: string | null;
   registerMessageRef?: (messageId: string, el: HTMLDivElement | null) => void;
+  animateEnter?: boolean;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -287,7 +302,13 @@ export const MessageBubble = memo(function MessageBubble({
   onQuoteMessage,
   onReplyPrivately,
   onJumpToMessage,
+  onOpenLocationMap,
+  onRunQuinnGo,
+  onStopChatLoc,
+  isRunningQuinnGo = false,
+  quinnGoError = null,
   registerMessageRef,
+  animateEnter = true,
 }: MessageBubbleProps) {
   const isMine = message.senderCode === myCode;
   const trimmedSearch = searchQuery.trim();
@@ -377,6 +398,8 @@ export const MessageBubble = memo(function MessageBubble({
       return;
     }
 
+    let rafId: number | null = null;
+
     const updatePosition = () => {
       const triggerEl = pickerTriggerRef.current;
       if (!triggerEl) return;
@@ -384,21 +407,47 @@ export const MessageBubble = memo(function MessageBubble({
       const width = Math.min(252, window.innerWidth - 24);
       const menuHeight = pickerMenuRef.current?.offsetHeight || 224;
       const desiredLeft = isMine ? rect.right - width : rect.left;
-      const left = Math.max(12, Math.min(desiredLeft, window.innerWidth - width - 12));
+      const left = Math.round(Math.max(12, Math.min(desiredLeft, window.innerWidth - width - 12)));
       const spaceAbove = rect.top - 12;
-      const top =
+      const top = Math.round(
         spaceAbove >= menuHeight
           ? rect.top - menuHeight - 8
-          : Math.min(rect.bottom + 8, Math.max(12, window.innerHeight - menuHeight - 12));
-      setPickerCoords({ top, left, width });
+          : Math.min(rect.bottom + 8, Math.max(12, window.innerHeight - menuHeight - 12))
+      );
+      setPickerCoords((prev) =>
+        prev &&
+        Math.abs(prev.top - top) < 1 &&
+        Math.abs(prev.left - left) < 1 &&
+        prev.width === width
+          ? prev
+          : { top, left, width }
+      );
+    };
+
+    const schedulePositionUpdate = (ev?: Event) => {
+      if (
+        ev &&
+        pickerMenuRef.current &&
+        ev.target instanceof Node &&
+        pickerMenuRef.current.contains(ev.target)
+      ) {
+        return;
+      }
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          updatePosition();
+        });
+      }
     };
 
     updatePosition();
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
+    window.addEventListener('resize', schedulePositionUpdate);
+    window.addEventListener('scroll', schedulePositionUpdate, true);
     return () => {
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', schedulePositionUpdate);
+      window.removeEventListener('scroll', schedulePositionUpdate, true);
     };
   }, [isPickerOpen, isMine]);
 
@@ -540,7 +589,7 @@ export const MessageBubble = memo(function MessageBubble({
     <div
       ref={(el) => registerMessageRef?.(message.id, el)}
       data-message-id={message.id}
-      className={`chat-item-vis animate-msg-enter group flex flex-col ${
+      className={`chat-item-vis ${animateEnter ? 'animate-msg-enter ' : ''}group flex flex-col ${
         isMine ? 'items-end' : 'items-start'
       }`}
     >
@@ -623,7 +672,11 @@ export const MessageBubble = memo(function MessageBubble({
       >
         <div
           className={`max-w-[76%] min-w-0 overflow-hidden whitespace-pre-wrap break-words sm:max-w-[70%] ${
-            message.kind === 'poll' ? 'min-w-[230px] sm:min-w-[270px]' : ''
+            message.kind === 'poll'
+              ? 'min-w-[230px] sm:min-w-[270px]'
+              : message.kind === 'location'
+              ? 'min-w-[250px] sm:min-w-[300px]'
+              : ''
           } ${
             compactMode
               ? 'rounded-xl text-[13px] leading-snug'
@@ -1143,6 +1196,215 @@ export const MessageBubble = memo(function MessageBubble({
                       >
                         {isClosed ? 'Reopen Poll' : 'Close Poll'}
                       </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()
+          ) : message.kind === 'location' && message.location ? (
+            (() => {
+              const loc = message.location;
+              const pts =
+                loc.trail.length > 0
+                  ? loc.trail
+                  : [{ lat: loc.lat, lng: loc.lng, t: loc.updatedAt }];
+              const lats = pts.map((p) => p.lat);
+              const lngs = pts.map((p) => p.lng);
+              const minLat = Math.min(...lats);
+              const maxLat = Math.max(...lats);
+              const minLng = Math.min(...lngs);
+              const maxLng = Math.max(...lngs);
+              const spanLat = Math.max(0.0004, maxLat - minLat);
+              const spanLng = Math.max(0.0004, maxLng - minLng);
+              const project = (lat: number, lng: number) => ({
+                x: 20 + ((lng - minLng) / spanLng) * 200,
+                y: 66 - ((lat - minLat) / spanLat) * 48,
+              });
+              const polyPoints = pts
+                .map((p) => {
+                  const pt = project(p.lat, p.lng);
+                  return `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
+                })
+                .join(' ');
+              const head = project(loc.lat, loc.lng);
+
+              return (
+                <div className="space-y-2.5" data-chatloc-card={message.id}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${
+                        isMine ? 'text-blue-100' : 'text-blue-600 dark:text-blue-400'
+                      }`}
+                    >
+                      <Navigation className="h-3.5 w-3.5 shrink-0" />
+                      <span>ChatLoc</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                          loc.active
+                            ? isMine
+                              ? 'bg-emerald-400/25 text-emerald-100'
+                              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : isMine
+                            ? 'bg-white/15 text-blue-100'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {loc.active ? (
+                          <>
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                            <span>Live</span>
+                          </>
+                        ) : (
+                          <span>Ended</span>
+                        )}
+                      </span>
+                      {isMine && loc.active && onStopChatLoc && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onStopChatLoc(message.id);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md bg-red-500/85 px-1.5 py-0.5 text-[10px] font-semibold text-white transition-colors hover:bg-red-600"
+                        >
+                          <Square className="h-2.5 w-2.5 fill-current" />
+                          <span>Stop</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Clickable Card Surface to expand lazy-loaded 3D MapLibre viewer */}
+                  <button
+                    type="button"
+                    onClick={() => onOpenLocationMap?.(message.id)}
+                    className={`group block w-full overflow-hidden rounded-xl border text-left transition-colors ${
+                      isMine
+                        ? 'border-white/25 bg-slate-950/25 hover:bg-slate-950/35'
+                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950/70 dark:hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <div className="relative h-20 w-full overflow-hidden bg-slate-900">
+                      <svg
+                        viewBox="0 0 240 84"
+                        className="h-full w-full"
+                        aria-hidden="true"
+                      >
+                        <defs>
+                          <pattern
+                            id={`grid-${message.id}`}
+                            width="20"
+                            height="20"
+                            patternUnits="userSpaceOnUse"
+                          >
+                            <path
+                              d="M 20 0 L 0 0 0 20"
+                              fill="none"
+                              stroke="rgba(148,163,184,0.16)"
+                              strokeWidth="0.75"
+                            />
+                          </pattern>
+                        </defs>
+                        <rect width="240" height="84" fill={`url(#grid-${message.id})`} />
+                        {pts.length > 1 && (
+                          <polyline
+                            fill="none"
+                            stroke="#60a5fa"
+                            strokeWidth="3"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            points={polyPoints}
+                          />
+                        )}
+                        <circle cx={head.x} cy={head.y} r="9" fill="rgba(59,130,246,0.28)" />
+                        <circle
+                          cx={head.x}
+                          cy={head.y}
+                          r="4.5"
+                          fill="#2563eb"
+                          stroke="#ffffff"
+                          strokeWidth="2"
+                        />
+                      </svg>
+                      <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                        <MapPin className="h-2.5 w-2.5 text-sky-400" />
+                        <span>Open 3D Map</span>
+                      </span>
+                    </div>
+
+                    <div className="px-2.5 py-2">
+                      <p
+                        className={`font-mono text-xs font-semibold tabular-nums ${
+                          isMine ? 'text-white' : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}
+                      </p>
+                      <p
+                        className={`mt-0.5 text-[11px] tabular-nums ${
+                          isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {typeof loc.accuracyMeters === 'number'
+                          ? `±${Math.round(loc.accuracyMeters)}m accuracy · `
+                          : ''}
+                        {loc.trail.length} trail pt{loc.trail.length === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                  </button>
+
+                  {/* On-demand QuinnGo button & output */}
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      disabled={isRunningQuinnGo}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRunQuinnGo?.(message.id);
+                      }}
+                      className={`inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                        isMine
+                          ? 'bg-white text-blue-700 hover:bg-blue-50'
+                          : 'bg-blue-600 text-white hover:bg-blue-700'
+                      }`}
+                    >
+                      {isRunningQuinnGo ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      <span>{isRunningQuinnGo ? 'Fetching OSRM & QuinnGo...' : 'QuinnGo'}</span>
+                    </button>
+
+                    {quinnGoError && (
+                      <p
+                        role="alert"
+                        className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                          isMine
+                            ? 'bg-red-950/55 text-red-100'
+                            : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300'
+                        }`}
+                      >
+                        {quinnGoError}
+                      </p>
+                    )}
+
+                    {loc.quinnGo && (
+                      <div
+                        className={`rounded-xl px-2.5 py-2 text-[11px] leading-relaxed ${
+                          isMine
+                            ? 'bg-white/15 text-blue-50'
+                            : 'border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center gap-1 font-semibold">
+                          <Route className="h-3 w-3 shrink-0" />
+                          <span>QuinnGo Brief</span>
+                        </div>
+                        <p className="whitespace-pre-line">{loc.quinnGo.summary}</p>
+                      </div>
                     )}
                   </div>
                 </div>

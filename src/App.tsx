@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { WifiOff } from 'lucide-react';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { JoinGroupInviteModal } from './components/JoinGroupInviteModal';
 import { QuinnAssistant } from './components/QuinnAssistant';
@@ -20,6 +21,7 @@ import {
   sanitizeQuinnAutomationSettings,
 } from './lib/quinnControls';
 import {
+  clearDecryptedBlobUrlCache,
   decryptChatMessageIfNeeded,
   decryptDirectEnvelope,
   encryptDirectMessage,
@@ -42,6 +44,7 @@ import { WebSocketTransport, type ChatTransport } from './lib/transport';
 import type {
   AuthenticatedAccount,
   AutoMessageConfig,
+  ChatLocationData,
   ChatMessage,
   ChatThread,
   ConnectionState,
@@ -54,6 +57,7 @@ import type {
   MessageFontStyle,
   PollData,
   QuinnAutomationSettings,
+  QuinnGoInsight,
   QuotedMessageRef,
   ScheduledMessageRecord,
   ServerOutboundEvent,
@@ -163,6 +167,7 @@ function toDecryptedContent(msg: ChatMessage): DecryptedMessageContent {
     fileEncryption: msg.fileEncryption,
     sharedCode: msg.sharedCode,
     sharedName: msg.sharedName,
+    location: msg.location,
   };
 }
 
@@ -361,6 +366,16 @@ function readStoredAutoMessage(): AutoMessageConfig {
         typeof parsed.text === 'string' && parsed.text.trim().length > 0
           ? parsed.text.slice(0, 280)
           : DEFAULT_AUTO_MESSAGE_TEXT,
+      quinnSmartReply: Boolean(parsed.quinnSmartReply),
+      quinnTone:
+        parsed.quinnTone === 'friendly' ||
+        parsed.quinnTone === 'professional' ||
+        parsed.quinnTone === 'brief' ||
+        parsed.quinnTone === 'witty'
+          ? parsed.quinnTone
+          : 'friendly',
+      quinnContext:
+        typeof parsed.quinnContext === 'string' ? parsed.quinnContext.slice(0, 140) : '',
     };
   } catch {
     return { enabled: false, text: DEFAULT_AUTO_MESSAGE_TEXT };
@@ -438,6 +453,9 @@ export default function App() {
   const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.visibilityState === 'visible' : true
   );
+  const [isInternetConnected, setIsInternetConnected] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     try {
@@ -459,6 +477,7 @@ export default function App() {
 
   const transportRef = useRef<ChatTransport | null>(null);
   const authTokenRef = useRef<string | null>(null);
+  const accountCodeRef = useRef<string | null>(accountCode);
   const profileRef = useRef<UserProfile | null>(profile);
   const activeChatCodeRef = useRef<string | null>(activeChatCode);
   const threadsRef = useRef<Record<string, ChatThread>>(threads);
@@ -607,12 +626,29 @@ export default function App() {
   }, [toggleFullscreen]);
 
   useEffect(() => {
-    const handleVisibilityChange = () => {
+    const syncNetworkAndVisibility = () => {
       setIsPageVisible(document.visibilityState === 'visible');
+      setIsInternetConnected(typeof navigator !== 'undefined' ? navigator.onLine : true);
     };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const handleOnline = () => {
+      setIsInternetConnected(true);
+      if (profileRef.current && transportRef.current) {
+        transportRef.current.connect();
+      }
+    };
+    const handleOffline = () => {
+      setIsInternetConnected(false);
+    };
+
+    document.addEventListener('visibilitychange', syncNetworkAndVisibility);
+    window.addEventListener('focus', syncNetworkAndVisibility);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('visibilitychange', syncNetworkAndVisibility);
+      window.removeEventListener('focus', syncNetworkAndVisibility);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
@@ -659,6 +695,10 @@ export default function App() {
   useEffect(() => {
     authTokenRef.current = authToken;
   }, [authToken]);
+
+  useEffect(() => {
+    accountCodeRef.current = accountCode;
+  }, [accountCode]);
 
   useEffect(() => {
     quinnSettingsRef.current = quinnSettings;
@@ -755,6 +795,12 @@ export default function App() {
             text:
               account.autoMessageConfig.text?.trim().slice(0, 280) ||
               DEFAULT_AUTO_MESSAGE_TEXT,
+            quinnSmartReply: Boolean(account.autoMessageConfig.quinnSmartReply),
+            quinnTone: account.autoMessageConfig.quinnTone ?? 'friendly',
+            quinnContext:
+              typeof account.autoMessageConfig.quinnContext === 'string'
+                ? account.autoMessageConfig.quinnContext.slice(0, 140)
+                : '',
           };
           autoMessageConfigRef.current = syncedAuto;
           setAutoMessageConfig(syncedAuto);
@@ -1326,9 +1372,20 @@ export default function App() {
     const normalized: AutoMessageConfig = {
       enabled: nextConfig.enabled,
       text: nextConfig.text.slice(0, 280),
+      quinnSmartReply: Boolean(nextConfig.quinnSmartReply),
+      quinnTone: nextConfig.quinnTone ?? 'friendly',
+      quinnContext:
+        typeof nextConfig.quinnContext === 'string'
+          ? nextConfig.quinnContext.slice(0, 140)
+          : '',
     };
     const prev = autoMessageConfigRef.current;
-    if (prev.enabled !== normalized.enabled || prev.text.trim() !== normalized.text.trim()) {
+    if (
+      prev.enabled !== normalized.enabled ||
+      prev.text.trim() !== normalized.text.trim() ||
+      Boolean(prev.quinnSmartReply) !== Boolean(normalized.quinnSmartReply) ||
+      (prev.quinnContext ?? '') !== (normalized.quinnContext ?? '')
+    ) {
       autoRepliedPeersRef.current.clear();
     }
     autoMessageConfigRef.current = normalized;
@@ -1722,49 +1779,18 @@ export default function App() {
         });
       };
 
-      if (baseMsg.e2ee && profileRef.current) {
-        const myCode = profileRef.current.code;
-        void (async () => {
-          const identity = await getOrInitE2EEIdentity(myCode).catch(() => null);
-          const resolved = await decryptChatMessageIfNeeded({
-            identity,
-            message: baseMsg,
-            peerCode,
-            peerPublicKey:
-              event.e2ee?.senderPublicKey ?? peerPublicKeysRef.current[peerCode],
-          });
-          appendIncomingDm(resolved);
-        })();
-      } else {
-        appendIncomingDm(baseMsg);
-      }
-
-      if (!alreadyProcessed && !hasActiveCallRef.current) {
-        const { soundId, volume } = resolveMessageSoundForChat(peerCode);
-        void playMessageNotificationSound(soundId, volume);
-      }
-
-      const currentProfile = profileRef.current;
-      const currentAuto = autoMessageConfigRef.current;
-      const autoText = currentAuto.text.trim();
-      if (
-        !alreadyProcessed &&
-        !event.isAutoMessage &&
-        currentProfile &&
-        currentAuto.enabled &&
-        autoText.length > 0 &&
-        !autoRepliedPeersRef.current.has(peerCode)
-      ) {
-        autoRepliedPeersRef.current.add(peerCode);
+      const dispatchAutoReply = (replyText: string) => {
+        const currentMe = profileRef.current;
+        if (!currentMe) return;
         const autoId = createMessageId();
         const autoTimestamp = Math.max(Date.now(), event.timestamp + 1);
         const autoMsg: ChatMessage = {
           id: autoId,
           chatCode: peerCode,
-          senderCode: currentProfile.code,
-          senderName: currentProfile.name,
+          senderCode: currentMe.code,
+          senderName: currentMe.name,
           kind: 'text',
-          text: autoText,
+          text: replyText,
           timestamp: autoTimestamp,
           status: 'sending',
           e2eeStatus: 'decrypted',
@@ -1785,6 +1811,82 @@ export default function App() {
         });
 
         void sendEncryptedDirectMessage(peerCode, autoMsg);
+      };
+
+      const incomingDecryptionPromise =
+        baseMsg.e2ee && profileRef.current
+          ? (async (): Promise<ChatMessage> => {
+              const myCode = profileRef.current!.code;
+              const identity = await getOrInitE2EEIdentity(myCode).catch(() => null);
+              const resolved = await decryptChatMessageIfNeeded({
+                identity,
+                message: baseMsg,
+                peerCode,
+                peerPublicKey:
+                  event.e2ee?.senderPublicKey ?? peerPublicKeysRef.current[peerCode],
+              });
+              appendIncomingDm(resolved);
+              return resolved;
+            })()
+          : (() => {
+              appendIncomingDm(baseMsg);
+              return Promise.resolve(baseMsg);
+            })();
+
+      if (!alreadyProcessed && !hasActiveCallRef.current) {
+        const { soundId, volume } = resolveMessageSoundForChat(peerCode);
+        void playMessageNotificationSound(soundId, volume);
+      }
+
+      const currentProfile = profileRef.current;
+      const currentAuto = autoMessageConfigRef.current;
+      const autoText = currentAuto.text.trim();
+      if (
+        !alreadyProcessed &&
+        !event.isAutoMessage &&
+        currentProfile &&
+        currentAuto.enabled &&
+        autoText.length > 0 &&
+        !autoRepliedPeersRef.current.has(peerCode)
+      ) {
+        autoRepliedPeersRef.current.add(peerCode);
+        if (currentAuto.quinnSmartReply) {
+          void (async () => {
+            let replyText = autoText;
+            try {
+              const resolvedMsg = await incomingDecryptionPromise;
+              const incomingPreview =
+                resolvedMsg.text?.trim() ||
+                (resolvedMsg.kind && resolvedMsg.kind !== 'text'
+                  ? `[${resolvedMsg.kind}]`
+                  : '');
+              const res = await fetch('/api/quinn/auto-message', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: AbortSignal.timeout(4500),
+                body: JSON.stringify({
+                  scenario: currentAuto.quinnContext || autoText,
+                  tone: currentAuto.quinnTone || 'friendly',
+                  currentDraft: autoText,
+                  senderName: event.fromName || peerCode,
+                  userName: currentProfile.name,
+                  incomingPreview,
+                }),
+              });
+              if (res.ok) {
+                const data = (await res.json().catch(() => ({}))) as { message?: string };
+                if (typeof data.message === 'string' && data.message.trim().length > 0) {
+                  replyText = data.message.trim().slice(0, 280);
+                }
+              }
+            } catch {
+              // Fall back cleanly to static auto-reply text on timeout or API errors
+            }
+            dispatchAutoReply(replyText);
+          })();
+        } else {
+          dispatchAutoReply(autoText);
+        }
       }
       return;
     }
@@ -2405,6 +2507,116 @@ export default function App() {
       return;
     }
 
+    if (event.type === 'location_update') {
+      const peerCode = event.fromCode;
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      if (event.e2ee.senderPublicKey) {
+        recordPeerPublicKey(peerCode, event.e2ee.senderPublicKey);
+      }
+      void (async () => {
+        const identity = await getOrInitE2EEIdentity(currentProfile.code).catch(() => null);
+        if (!identity) return;
+        try {
+          const dec = await decryptDirectEnvelope({
+            identity,
+            senderCode: peerCode,
+            recipientCode: currentProfile.code,
+            messageId: event.messageId,
+            envelope: event.e2ee,
+            fallbackPeerPublicKey:
+              event.e2ee.senderPublicKey ?? peerPublicKeysRef.current[peerCode],
+          });
+          if (dec.kind !== 'location' || !dec.location) return;
+          setThreads((prev) => {
+            const existing = prev[peerCode];
+            if (!existing) return prev;
+            const hasMsg = existing.messages.some((m) => m.id === event.messageId);
+            if (!hasMsg) return prev;
+            return {
+              ...prev,
+              [peerCode]: {
+                ...existing,
+                lastActivity: Math.max(existing.lastActivity, event.timestamp),
+                messages: existing.messages.map((m) =>
+                  m.id === event.messageId
+                    ? {
+                        ...m,
+                        kind: 'location',
+                        text: dec.text || m.text,
+                        location: dec.location,
+                        e2ee: event.e2ee,
+                        e2eeStatus: 'decrypted',
+                      }
+                    : m
+                ),
+              },
+            };
+          });
+        } catch {
+          // Ignore malformed/outdated location updates
+        }
+      })();
+      return;
+    }
+
+    if (event.type === 'group_location_update') {
+      const { groupId, messageId, fromCode, e2ee, timestamp } = event;
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      void (async () => {
+        const identity = await getOrInitE2EEIdentity(currentProfile.code).catch(() => null);
+        if (!identity) return;
+        const groupThread = threadsRef.current[groupId];
+        if (!groupThread) return;
+        try {
+          const decryptedMsg = await decryptChatMessageIfNeeded({
+            identity,
+            message: {
+              id: messageId,
+              chatCode: groupId,
+              senderCode: fromCode,
+              senderName: fromCode,
+              kind: 'location',
+              text: '[Encrypted message]',
+              e2ee,
+              timestamp,
+            },
+            isGroup: true,
+            groupWrappedKeys: groupThread.wrappedKeys,
+          });
+          if (decryptedMsg.e2eeStatus !== 'decrypted' || !decryptedMsg.location) return;
+          setThreads((prev) => {
+            const existing = prev[groupId];
+            if (!existing) return prev;
+            if (!existing.messages.some((m) => m.id === messageId)) return prev;
+            return {
+              ...prev,
+              [groupId]: {
+                ...existing,
+                lastActivity: Math.max(existing.lastActivity, timestamp),
+                messages: existing.messages.map((m) =>
+                  m.id === messageId
+                    ? {
+                        ...m,
+                        kind: 'location',
+                        text: decryptedMsg.text || m.text,
+                        location: decryptedMsg.location,
+                        e2ee,
+                        e2eeStatus: 'decrypted',
+                      }
+                    : m
+                ),
+              },
+            };
+          });
+        } catch {
+          // Ignore malformed group location updates
+        }
+      })();
+      return;
+    }
+
     if (
       event.type === 'call_invite' ||
       event.type === 'call_ack' ||
@@ -2678,6 +2890,12 @@ export default function App() {
           text:
             authSession.account.autoMessageConfig.text?.trim() ||
             DEFAULT_AUTO_MESSAGE_TEXT,
+          quinnSmartReply: Boolean(authSession.account.autoMessageConfig.quinnSmartReply),
+          quinnTone: authSession.account.autoMessageConfig.quinnTone ?? 'friendly',
+          quinnContext:
+            typeof authSession.account.autoMessageConfig.quinnContext === 'string'
+              ? authSession.account.autoMessageConfig.quinnContext.slice(0, 140)
+              : '',
         };
         autoMessageConfigRef.current = restoredAuto;
         setAutoMessageConfig(restoredAuto);
@@ -2729,6 +2947,7 @@ export default function App() {
     const leavingCode = profileRef.current?.code;
     endCall(true);
     clearAllTypingTimers();
+    clearDecryptedBlobUrlCache();
     transportRef.current?.disconnect();
     transportRef.current = null;
     e2eeIdentityRef.current = null;
@@ -2739,6 +2958,9 @@ export default function App() {
     const resetAuto: AutoMessageConfig = {
       enabled: false,
       text: autoMessageConfigRef.current.text || DEFAULT_AUTO_MESSAGE_TEXT,
+      quinnSmartReply: Boolean(autoMessageConfigRef.current.quinnSmartReply),
+      quinnTone: autoMessageConfigRef.current.quinnTone ?? 'friendly',
+      quinnContext: autoMessageConfigRef.current.quinnContext ?? '',
     };
     autoMessageConfigRef.current = resetAuto;
     setAutoMessageConfig(resetAuto);
@@ -2856,7 +3078,10 @@ export default function App() {
           // Ignore storage migration errors
         }
         profileRef.current = nextProfile;
+        e2eeIdentityRef.current = null;
         setProfile(nextProfile);
+        setScheduledMessages(readStoredScheduled(nextCode));
+        void getOrInitE2EEIdentity(nextCode).catch(() => {});
         try {
           sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
         } catch {
@@ -3774,6 +3999,190 @@ export default function App() {
     [persistGroupMessage]
   );
 
+  const sendEncryptedLocationUpdate = useCallback(
+    async (targetCode: string, updatedMsg: ChatMessage) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+
+      try {
+        const identity = await getOrInitE2EEIdentity(currentProfile.code);
+        if (isGroup) {
+          const groupThread = threadsRef.current[targetCode];
+          const roomKey = await syncGroupE2EEKeys({
+            id: targetCode,
+            members: groupThread?.members,
+            wrappedKeys: groupThread?.wrappedKeys,
+            allowCreateKey: false,
+          });
+          if (!roomKey) return;
+          const e2ee = await encryptGroupMessage({
+            identity,
+            groupId: targetCode,
+            roomKey,
+            keyVersion: 1,
+            messageId: updatedMsg.id,
+            content: toDecryptedContent(updatedMsg),
+          });
+          transportRef.current?.send({
+            type: 'group_location_update',
+            groupId: targetCode,
+            messageId: updatedMsg.id,
+            fromCode: currentProfile.code,
+            e2ee,
+            timestamp: Date.now(),
+          });
+          return;
+        }
+
+        const peerPub = await resolvePeerPublicKey(targetCode);
+        if (!peerPub) return;
+        const e2ee = await encryptDirectMessage({
+          identity,
+          recipientCode: targetCode,
+          recipientPublicKey: peerPub,
+          messageId: updatedMsg.id,
+          content: toDecryptedContent(updatedMsg),
+        });
+        transportRef.current?.send({
+          type: 'location_update',
+          messageId: updatedMsg.id,
+          fromCode: currentProfile.code,
+          toCode: targetCode,
+          e2ee,
+          timestamp: Date.now(),
+        });
+      } catch {
+        // Keep local live state intact if transient encryption/network error occurs
+      }
+    },
+    [getOrInitE2EEIdentity, resolvePeerPublicKey, syncGroupE2EEKeys]
+  );
+
+  const handleStartChatLocMessage = useCallback(
+    (targetCode: string, initialLocation: ChatLocationData): string | null => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return null;
+      const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+      if (!isGroup) {
+        autoRepliedPeersRef.current.delete(targetCode);
+      }
+      const id = createMessageId();
+      const timestamp = Date.now();
+      const normalizedLocation: ChatLocationData = {
+        ...initialLocation,
+        sessionId: id,
+      };
+      const optimisticMsg: ChatMessage = {
+        id,
+        chatCode: targetCode,
+        senderCode: currentProfile.code,
+        senderName: currentProfile.name,
+        kind: 'location',
+        text: 'ChatLoc live location',
+        location: normalizedLocation,
+        timestamp,
+        status: 'sending',
+        e2eeStatus: 'decrypted',
+      };
+
+      setThreads((prev) => {
+        const existing = prev[targetCode] ?? {
+          code: targetCode,
+          name: targetCode,
+          online: false,
+          presence: 'offline' as const,
+          isTyping: false,
+          typingPeers: {},
+          connectionStatus: 'accepted' as const,
+          unreadCount: 0,
+          lastActivity: timestamp,
+          messages: [],
+        };
+        return {
+          ...prev,
+          [targetCode]: {
+            ...existing,
+            lastActivity: timestamp,
+            messages: appendCappedMessage(existing.messages, optimisticMsg),
+          },
+        };
+      });
+
+      if (isGroup) {
+        void persistGroupMessage(targetCode, optimisticMsg);
+      } else {
+        void sendEncryptedDirectMessage(targetCode, optimisticMsg);
+      }
+      return id;
+    },
+    [persistGroupMessage, sendEncryptedDirectMessage]
+  );
+
+  const handleUpdateChatLocMessage = useCallback(
+    (targetCode: string, messageId: string, nextLocation: ChatLocationData) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      const existingThread = threadsRef.current[targetCode];
+      const existingMsg = existingThread?.messages.find((m) => m.id === messageId);
+      if (!existingMsg) return;
+
+      const updatedMsg: ChatMessage = {
+        ...existingMsg,
+        kind: 'location',
+        text: nextLocation.active ? 'ChatLoc live location' : 'ChatLoc location ended',
+        location: nextLocation,
+      };
+
+      setThreads((prev) => {
+        const thread = prev[targetCode];
+        if (!thread) return prev;
+        return {
+          ...prev,
+          [targetCode]: {
+            ...thread,
+            lastActivity: Math.max(thread.lastActivity, nextLocation.updatedAt),
+            messages: thread.messages.map((m) => (m.id === messageId ? updatedMsg : m)),
+          },
+        };
+      });
+
+      void sendEncryptedLocationUpdate(targetCode, updatedMsg);
+    },
+    [sendEncryptedLocationUpdate]
+  );
+
+  const handleSaveChatLocQuinnGo = useCallback(
+    (targetCode: string, messageId: string, quinnGo: QuinnGoInsight) => {
+      const existingThread = threadsRef.current[targetCode];
+      const existingMsg = existingThread?.messages.find((m) => m.id === messageId);
+      if (!existingMsg?.location) return;
+      const nextLocation: ChatLocationData = {
+        ...existingMsg.location,
+        quinnGo,
+      };
+      const updatedMsg: ChatMessage = {
+        ...existingMsg,
+        location: nextLocation,
+      };
+      setThreads((prev) => {
+        const thread = prev[targetCode];
+        if (!thread) return prev;
+        return {
+          ...prev,
+          [targetCode]: {
+            ...thread,
+            messages: thread.messages.map((m) => (m.id === messageId ? updatedMsg : m)),
+          },
+        };
+      });
+      if (existingMsg.senderCode === profileRef.current?.code) {
+        void sendEncryptedLocationUpdate(targetCode, updatedMsg);
+      }
+    },
+    [sendEncryptedLocationUpdate]
+  );
+
   const handleVoteGroupPoll = useCallback(
     (groupId: string, messageId: string, optionId: string) => {
       const currentProfile = profileRef.current;
@@ -4216,20 +4625,38 @@ export default function App() {
   return (
     <>
       {!profile ? (
-        <WelcomeScreen
-          initialProfile={null}
-          isDark={isDark}
-          onToggleDark={handleToggleDark}
-          quinnSettings={quinnSettings}
-          pendingGroupInvite={pendingInvitePreview}
-          pendingGroupInviteError={pendingInviteError}
-          onDismissGroupInvite={() => {
-            setPendingInviteToken(null);
-            setPendingInvitePreview(null);
-            setPendingInviteError(null);
-          }}
-          onEnter={handleEnterWorkspace}
-        />
+        <div className="flex min-h-dvh flex-col">
+          {!isInternetConnected && isPageVisible && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="animate-banner-enter sticky top-0 z-50 border-b border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-900 dark:border-red-900/80 dark:bg-red-950/90 dark:text-red-100 sm:px-6"
+            >
+              <div className="mx-auto flex max-w-5xl items-center justify-center gap-2 text-center font-medium">
+                <WifiOff className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>
+                  You&apos;re not connected to the internet — reconnect to sign in, message friends, or place calls.
+                </span>
+              </div>
+            </div>
+          )}
+          <div className="flex-1">
+            <WelcomeScreen
+              initialProfile={null}
+              isDark={isDark}
+              onToggleDark={handleToggleDark}
+              quinnSettings={quinnSettings}
+              pendingGroupInvite={pendingInvitePreview}
+              pendingGroupInviteError={pendingInviteError}
+              onDismissGroupInvite={() => {
+                setPendingInviteToken(null);
+                setPendingInvitePreview(null);
+                setPendingInviteError(null);
+              }}
+              onEnter={handleEnterWorkspace}
+            />
+          </div>
+        </div>
       ) : (
         <>
           <ChatWorkspace
@@ -4244,6 +4671,8 @@ export default function App() {
             callExpandSignal={callExpandSignal}
             connectionState={connectionState}
             connectionDetail={connectionDetail}
+            isInternetConnected={isInternetConnected}
+            isPageVisible={isPageVisible}
             threads={threads}
             scheduledMessages={scheduledMessages}
             scheduleNotice={scheduleNotice}
@@ -4286,6 +4715,9 @@ export default function App() {
             onSendMediaMessage={handleSendMediaMessage}
             onSendAttachmentMessage={handleSendAttachmentMessage}
             onSendContactMessage={handleSendContactMessage}
+            onStartChatLoc={handleStartChatLocMessage}
+            onUpdateChatLoc={handleUpdateChatLocMessage}
+            onSaveChatLocQuinnGo={handleSaveChatLocQuinnGo}
             onSendPollMessage={handleSendPollMessage}
             onVoteGroupPoll={handleVoteGroupPoll}
             onCloseGroupPoll={handleCloseGroupPoll}
@@ -4314,7 +4746,7 @@ export default function App() {
             onAccountUpdated={handleAccountUpdated}
             onTokenRefreshed={(token) => {
               setAuthToken(token);
-              persistStoredAuth(accountCode, token);
+              persistStoredAuth(accountCodeRef.current, token);
             }}
             quinnSettings={quinnSettings}
             onUpdateQuinnSetting={handleUpdateQuinnSetting}
@@ -4358,6 +4790,14 @@ export default function App() {
         onUpdateSetting={handleUpdateQuinnSetting}
         onClose={() => setIsQuinnOpen(false)}
       />
+
+      {callSession?.status === 'incoming' && (
+        <div
+          data-testid="incoming-call-border-flash"
+          aria-hidden="true"
+          className="incoming-call-border-flash pointer-events-none fixed inset-0 z-[90]"
+        />
+      )}
     </>
   );
 }
