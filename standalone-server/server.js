@@ -367,6 +367,26 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (event.type === 'call_reaction') {
+      const toCode = String(event.toCode || '').toUpperCase().trim();
+      const callId = String(event.callId || '').trim();
+      const emoji = String(event.emoji || '').trim();
+      if (!CODE_REGEX.test(toCode) || !callId || !emoji || emoji.length > 32) return;
+
+      const recipient = clientsByCode.get(toCode);
+      if (recipient && recipient.readyState === WebSocket.OPEN) {
+        sendJson(recipient, {
+          type: 'call_reaction',
+          callId,
+          fromCode: ws.userCode,
+          fromName: ws.userName || ws.userCode,
+          toCode,
+          emoji,
+        });
+      }
+      return;
+    }
+
     if (event.type === 'call_signal') {
       const toCode = String(event.toCode || '').toUpperCase().trim();
       const callId = String(event.callId || '').trim();

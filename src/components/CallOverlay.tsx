@@ -1,17 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppWindow,
   Check,
+  Crop,
   Expand,
+  Eye,
+  EyeOff,
+  Gauge,
+  Globe,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
+  Monitor,
+  MonitorOff,
+  MonitorUp,
+  Pause,
   Phone,
   PhoneOff,
   PictureInPicture2,
   Pin,
   PinOff,
+  Play,
   Plus,
+  RefreshCw,
   Shrink,
   SlidersHorizontal,
   SmilePlus,
@@ -22,6 +34,15 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { CallReaction, CallSession } from '../types/chat';
+import {
+  SCREEN_SHARE_PRESETS,
+  SCREEN_SHARE_SOURCES,
+  SCREEN_SURFACE_LABELS,
+  type ScreenShareControls,
+  type ScreenShareQuality,
+  type ScreenShareSource,
+} from '../hooks/useCallManager';
+import { ScreenAreaPicker } from './ScreenAreaPicker';
 import { EmojiPicker } from './EmojiPicker';
 import { UserAvatar } from './UserAvatar';
 
@@ -112,7 +133,24 @@ interface CallOverlayProps {
   onSwitchAudioDevice: (deviceId: string) => void;
   onSwitchVideoDevice: (deviceId: string) => void;
   onSendReaction: (emoji: string) => void;
+  screenShare: ScreenShareControls;
 }
+
+type ScreenPreviewSize = 'sm' | 'md' | 'lg';
+
+const SCREEN_PREVIEW_SIZES: Record<ScreenPreviewSize, { label: string; className: string }> = {
+  sm: { label: 'Small', className: 'w-40 sm:w-44' },
+  md: { label: 'Medium', className: 'w-56 sm:w-64' },
+  lg: { label: 'Large', className: 'w-[min(24rem,calc(100%-2rem))]' },
+};
+const SCREEN_SOURCE_ICONS: Record<ScreenShareSource, typeof Monitor> = {
+  screen: Monitor,
+  window: AppWindow,
+  tab: Globe,
+  custom: Crop,
+};
+const SCREEN_SOURCE_ORDER: ScreenShareSource[] = ['screen', 'window', 'tab', 'custom'];
+const SCREEN_PREVIEW_SIZE_ORDER: ScreenPreviewSize[] = ['sm', 'md', 'lg'];
 
 function formatDuration(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
@@ -157,6 +195,7 @@ export function CallOverlay({
   onSwitchAudioDevice,
   onSwitchVideoDevice,
   onSendReaction,
+  screenShare,
 }: CallOverlayProps) {
   const [isMinimized, setIsMinimized] = useState(false);
   const [isVideoSwapped, setIsVideoSwapped] = useState(false);
@@ -178,11 +217,17 @@ export function CallOverlay({
   const [isReactionTrayOpen, setIsReactionTrayOpen] = useState(false);
   const [isFullCallEmojiOpen, setIsFullCallEmojiOpen] = useState(false);
   const [isFloatingVoiceBarOpen, setIsFloatingVoiceBarOpen] = useState(false);
+  const [isScreenPreviewHidden, setIsScreenPreviewHidden] = useState(false);
+  const [screenPreviewSize, setScreenPreviewSize] = useState<ScreenPreviewSize>('md');
+  const [isScreenQualityOpen, setIsScreenQualityOpen] = useState(false);
+  const [isShareSetupOpen, setIsShareSetupOpen] = useState(false);
 
   const callDialogRef = useRef<HTMLDivElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const screenPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const screenPickerOpenRef = useRef(false);
   const voicePiPVideoRef = useRef<HTMLVideoElement | null>(null);
   const voicePiPCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const voiceStageGlowRef = useRef<HTMLDivElement | null>(null);
@@ -203,6 +248,7 @@ export function CallOverlay({
 
   onToggleMuteRef.current = onToggleMute;
   onEndCallRef.current = onEndCall;
+  screenPickerOpenRef.current = screenShare.isStarting;
   elapsedSecondsRef.current = elapsedSeconds;
   isMutedRef.current = isMuted;
   sessionRef.current = session;
@@ -274,13 +320,26 @@ export function CallOverlay({
   }, []);
 
   useEffect(() => {
-    if (!isDeviceMenuOpen && !isReactionTrayOpen && !isFullCallEmojiOpen && !isImmersiveVideoFullscreen) {
+    if (
+      !isDeviceMenuOpen &&
+      !isReactionTrayOpen &&
+      !isFullCallEmojiOpen &&
+      !isShareSetupOpen &&
+      !isImmersiveVideoFullscreen
+    ) {
       return;
     }
     const handlePointerDown = (ev: PointerEvent) => {
       const target = ev.target as HTMLElement | null;
       if (isDeviceMenuOpen && !target?.closest('[data-call-devices-popover]')) {
         setIsDeviceMenuOpen(false);
+      }
+      if (
+        isShareSetupOpen &&
+        !target?.closest('[data-call-share-popover]') &&
+        !target?.closest('[data-share-setup-trigger]')
+      ) {
+        setIsShareSetupOpen(false);
       }
       if (
         (isReactionTrayOpen || isFullCallEmojiOpen) &&
@@ -295,9 +354,10 @@ export function CallOverlay({
       if (ev.key === 'Escape') {
         if (isFullCallEmojiOpen) {
           setIsFullCallEmojiOpen(false);
-        } else if (isDeviceMenuOpen || isReactionTrayOpen) {
+        } else if (isDeviceMenuOpen || isReactionTrayOpen || isShareSetupOpen) {
           setIsDeviceMenuOpen(false);
           setIsReactionTrayOpen(false);
+          setIsShareSetupOpen(false);
         } else if (isImmersiveVideoFullscreen) {
           setIsImmersiveVideoFullscreen(false);
         }
@@ -309,7 +369,7 @@ export function CallOverlay({
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isDeviceMenuOpen, isReactionTrayOpen, isFullCallEmojiOpen, isImmersiveVideoFullscreen]);
+  }, [isDeviceMenuOpen, isReactionTrayOpen, isFullCallEmojiOpen, isShareSetupOpen, isImmersiveVideoFullscreen]);
 
   useEffect(() => {
     if (session.status !== 'connected' || !session.startedAt) {
@@ -349,6 +409,22 @@ export function CallOverlay({
       }
     }
   }, [localStream, isMinimized, isVideoSwapped, session.callType, session.status]);
+
+  useEffect(() => {
+    const el = screenPreviewRef.current;
+    if (!el) return;
+    el.srcObject = screenShare.stream;
+    if (screenShare.stream) {
+      el.play().catch(() => {});
+    }
+  }, [screenShare.stream, screenShare.isSharing, isScreenPreviewHidden, isMinimized]);
+
+  useEffect(() => {
+    if (!screenShare.isSharing) {
+      setIsScreenPreviewHidden(false);
+      setIsScreenQualityOpen(false);
+    }
+  }, [screenShare.isSharing]);
 
   const closeVoiceFloatingBar = useCallback(() => {
     autoPoppedVoicePiPRef.current = false;
@@ -665,6 +741,8 @@ export function CallOverlay({
     if (localEl) localEl.autoPictureInPicture = activePiPTarget === localEl;
 
     const triggerBackgroundMini = async () => {
+      // The browser's screen picker steals focus; don't minimize the call underneath it.
+      if (screenPickerOpenRef.current) return;
       setIsImmersiveVideoFullscreen(false);
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
@@ -1561,9 +1639,9 @@ export function CallOverlay({
                   autoPlay
                   playsInline
                   muted
-                  className={`h-full w-full object-cover transition-opacity duration-200 ${
-                    hasRemoteVideoTrack ? 'opacity-100' : 'opacity-0'
-                  }`}
+                  className={`h-full w-full transition-opacity duration-200 ${
+                    screenShare.peerSharing ? 'bg-black object-contain' : 'object-cover'
+                  } ${hasRemoteVideoTrack ? 'opacity-100' : 'opacity-0'}`}
                 />
 
                 {!hasRemoteVideoTrack && (
@@ -1721,6 +1799,238 @@ export function CallOverlay({
                   </span>
                 )}
               </div>
+
+              {/* Custom-area selector */}
+              {screenShare.isSelectingArea && screenShare.sourceStream && !isMinimized && (
+                <ScreenAreaPicker
+                  stream={screenShare.sourceStream}
+                  initialRegion={screenShare.region}
+                  isInitialSelection={!screenShare.isSharing}
+                  onApply={screenShare.setRegion}
+                  onCancel={screenShare.closeAreaPicker}
+                />
+              )}
+
+              {/* Peer is sharing their screen */}
+              {screenShare.peerSharing && !isMinimized && (
+                <div
+                  role="status"
+                  className={`pointer-events-none absolute left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-slate-950/80 px-3 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur ${
+                    isVideoFullscreen ? 'top-20' : 'top-3'
+                  }`}
+                >
+                  <MonitorUp className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span className="truncate">
+                    {session.peerName} is sharing their screen
+                    {screenShare.peerPaused ? ' (paused)' : ''}
+                  </span>
+                </div>
+              )}
+
+              {/* Your screen-share preview + controls */}
+              {screenShare.isSharing && !isMinimized && (
+                isScreenPreviewHidden ? (
+                  <button
+                    type="button"
+                    onClick={() => setIsScreenPreviewHidden(false)}
+                    aria-label="Show screen share preview"
+                    className={`absolute left-4 z-30 inline-flex items-center gap-2 rounded-full border border-red-400/40 bg-red-600/90 px-3 py-1.5 text-xs font-semibold text-white shadow-xl transition-colors hover:bg-red-600 sm:left-5 ${
+                      isVideoFullscreen ? 'bottom-24' : 'bottom-4 sm:bottom-5'
+                    }`}
+                  >
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-white" aria-hidden="true" />
+                    {screenShare.isPaused ? 'Share paused' : 'Sharing screen'}
+                    <Eye className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <div
+                    role="group"
+                    aria-label="Screen share preview and controls"
+                    className={`absolute left-4 z-30 overflow-visible rounded-2xl border border-white/20 bg-slate-950/90 shadow-2xl backdrop-blur-xl sm:left-5 ${
+                      SCREEN_PREVIEW_SIZES[screenPreviewSize].className
+                    } ${isVideoFullscreen ? 'bottom-24' : 'bottom-4 sm:bottom-5'}`}
+                  >
+                    <div className="relative aspect-video overflow-hidden rounded-t-2xl bg-black">
+                      <video
+                        ref={screenPreviewRef}
+                        autoPlay
+                        muted
+                        playsInline
+                        className={`h-full w-full object-contain transition-opacity ${
+                          screenShare.isPaused ? 'opacity-40' : 'opacity-100'
+                        }`}
+                      />
+                      <span className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1.5 rounded-md bg-red-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full bg-white ${
+                            screenShare.isPaused ? '' : 'animate-pulse'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {screenShare.isPaused ? 'Paused' : 'Live'}
+                      </span>
+                      <span className="pointer-events-none absolute bottom-1.5 right-1.5 max-w-[70%] truncate rounded-md bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-medium text-white/90">
+                        {screenShare.region
+                          ? 'Custom area'
+                          : screenShare.surface
+                          ? SCREEN_SURFACE_LABELS[screenShare.surface]
+                          : 'Screen'}
+                        {screenShare.audioOn ? ' · Audio' : ''}
+                      </span>
+                      {screenShare.isPaused && (
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                          <Pause className="h-7 w-7 text-white/80" />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-start justify-between gap-1 p-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={screenShare.togglePause}
+                          aria-label={screenShare.isPaused ? 'Resume sharing' : 'Pause sharing'}
+                          title={screenShare.isPaused ? 'Resume sharing' : 'Pause sharing (peer sees your last frame)'}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+                        >
+                          {screenShare.isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsScreenQualityOpen((prev) => !prev);
+                          }}
+                          aria-expanded={isScreenQualityOpen}
+                          aria-haspopup="menu"
+                          aria-label="Screen share quality"
+                          title="Quality"
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-white transition-colors ${
+                            isScreenQualityOpen ? 'bg-blue-500/40' : 'bg-white/10 hover:bg-white/20'
+                          }`}
+                        >
+                          <Gauge className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const idx = SCREEN_PREVIEW_SIZE_ORDER.indexOf(screenPreviewSize);
+                            setScreenPreviewSize(
+                              SCREEN_PREVIEW_SIZE_ORDER[(idx + 1) % SCREEN_PREVIEW_SIZE_ORDER.length]
+                            );
+                          }}
+                          aria-label={`Preview size: ${SCREEN_PREVIEW_SIZES[screenPreviewSize].label}. Click to change`}
+                          title={`Preview size: ${SCREEN_PREVIEW_SIZES[screenPreviewSize].label}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+                        >
+                          {screenPreviewSize === 'lg' ? (
+                            <Minimize2 className="h-3.5 w-3.5" />
+                          ) : (
+                            <Maximize2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-share-setup-trigger
+                          onClick={() => {
+                            setIsShareSetupOpen((prev) => !prev);
+                            setIsDeviceMenuOpen(false);
+                            setIsReactionTrayOpen(false);
+                          }}
+                          aria-label="Change what you're sharing"
+                          title="Change source (screen, app, tab or area)"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={screenShare.openAreaPicker}
+                          aria-label={screenShare.region ? 'Change shared area' : 'Share only part of the screen'}
+                          title={screenShare.region ? 'Change shared area' : 'Share only part of the screen'}
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-white transition-colors ${
+                            screenShare.region ? 'bg-blue-500/40 hover:bg-blue-500/55' : 'bg-white/10 hover:bg-white/20'
+                          }`}
+                        >
+                          <Crop className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={screenShare.toggleAudio}
+                          aria-pressed={screenShare.audioOn}
+                          aria-label={screenShare.audioOn ? 'Stop sharing system audio' : 'Share system audio'}
+                          title={
+                            screenShare.audioOn
+                              ? 'Stop sharing system audio'
+                              : screenShare.audioAvailable
+                              ? 'Share system audio'
+                              : 'Share system audio (you will be asked to pick a source again)'
+                          }
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-white transition-colors ${
+                            screenShare.audioOn ? 'bg-emerald-500/40 hover:bg-emerald-500/55' : 'bg-white/10 hover:bg-white/20'
+                          }`}
+                        >
+                          {screenShare.audioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsScreenPreviewHidden(true)}
+                          aria-label="Hide preview"
+                          title="Hide preview (useful if you're sharing this tab)"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+                        >
+                          <EyeOff className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={screenShare.stop}
+                        aria-label="Stop sharing screen"
+                        title="Stop sharing"
+                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-2 text-[11px] font-semibold text-white transition-colors hover:bg-red-700"
+                      >
+                        <MonitorOff className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Stop</span>
+                      </button>
+                    </div>
+
+                    {isScreenQualityOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Screen share quality"
+                        className="animate-popover-enter absolute bottom-full left-0 mb-2 w-60 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/15 bg-slate-900/95 p-1.5 shadow-2xl backdrop-blur-xl"
+                      >
+                        {(Object.keys(SCREEN_SHARE_PRESETS) as ScreenShareQuality[]).map((key) => {
+                          const preset = SCREEN_SHARE_PRESETS[key];
+                          const active = screenShare.quality === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={active}
+                              onClick={() => {
+                                screenShare.setQuality(key);
+                                setIsScreenQualityOpen(false);
+                              }}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                                active ? 'bg-blue-600/30 text-white' : 'text-slate-200 hover:bg-white/10'
+                              }`}
+                            >
+                              <span className="min-w-0">
+                                <span className="block text-xs font-semibold">{preset.label}</span>
+                                <span className="block truncate text-[10px] text-slate-400">
+                                  {preset.description}
+                                </span>
+                              </span>
+                              {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-400" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              )}
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center px-6 text-center">
@@ -1926,6 +2236,17 @@ export function CallOverlay({
                 >
                   {isMuted ? <MicOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" /> : <Mic className="h-4 w-4 sm:h-3.5 sm:w-3.5" />}
                 </button>
+                {screenShare.isSharing && (
+                  <button
+                    type="button"
+                    onClick={screenShare.stop}
+                    aria-label="Stop sharing screen"
+                    title="Stop sharing your screen"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-red-300 bg-red-50 text-red-600 transition-colors hover:bg-red-100 dark:border-red-800 dark:bg-red-950/60 dark:text-red-400 sm:h-8 sm:w-8"
+                  >
+                    <MonitorOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleExpandFromMini}
@@ -1994,6 +2315,131 @@ export function CallOverlay({
                   {isCameraOff ? <VideoOff className="h-4 w-4" /> : <Video className="h-4 w-4" />}
                   <span>{isCameraOff ? 'Camera On' : 'Camera Off'}</span>
                 </button>
+              )}
+
+              {/* Share Screen / Stop Sharing + options */}
+              {isVideoCall && screenShare.isSupported && (
+                <div className="relative" data-call-share-popover>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (screenShare.isSharing) {
+                        screenShare.stop();
+                        setIsShareSetupOpen(false);
+                      } else {
+                        setIsShareSetupOpen((prev) => !prev);
+                        setIsDeviceMenuOpen(false);
+                        setIsReactionTrayOpen(false);
+                      }
+                    }}
+                    disabled={session.status !== 'connected' || (screenShare.isStarting && !screenShare.isSharing)}
+                    aria-pressed={screenShare.isSharing}
+                    aria-expanded={isShareSetupOpen}
+                    aria-haspopup={screenShare.isSharing ? undefined : 'dialog'}
+                    aria-label={screenShare.isSharing ? 'Stop sharing screen' : 'Share screen'}
+                    title={
+                      session.status !== 'connected'
+                        ? 'Available once the call is connected'
+                        : screenShare.isSharing
+                        ? 'Stop sharing your screen'
+                        : 'Share your screen'
+                    }
+                    className={`inline-flex h-11 items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 sm:px-4 ${
+                      screenShare.isSharing
+                        ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-100 hover:bg-emerald-500/35'
+                        : isShareSetupOpen
+                        ? 'border-blue-400/60 bg-blue-500/25 text-white'
+                        : 'border-white/10 bg-white/10 text-white hover:bg-white/20'
+                    }`}
+                  >
+                    {screenShare.isSharing ? (
+                      <MonitorOff className="h-4 w-4" />
+                    ) : (
+                      <MonitorUp className="h-4 w-4" />
+                    )}
+                    <span>{screenShare.isSharing ? 'Stop Sharing' : 'Share Screen'}</span>
+                  </button>
+
+                  {isShareSetupOpen && (
+                    <div className="fixed bottom-24 left-1/2 z-30 w-80 max-w-[calc(100vw-2rem)] -translate-x-1/2 sm:absolute sm:bottom-14 sm:left-1/2">
+                      <div
+                        role="dialog"
+                        aria-label="Screen share options"
+                        className="animate-popover-enter rounded-2xl border border-white/15 bg-slate-900/95 p-3.5 text-left shadow-2xl backdrop-blur-xl"
+                      >
+                        <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          <MonitorUp className="h-3 w-3" />
+                          What do you want to share?
+                        </p>
+                        <div role="radiogroup" aria-label="Share source" className="space-y-1">
+                          {SCREEN_SOURCE_ORDER.map((key) => {
+                            const Icon = SCREEN_SOURCE_ICONS[key];
+                            const info = SCREEN_SHARE_SOURCES[key];
+                            const active = screenShare.source === key;
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                onClick={() => screenShare.setSource(key)}
+                                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                                  active ? 'bg-blue-600/30 text-white' : 'text-slate-200 hover:bg-white/10'
+                                }`}
+                              >
+                                <Icon className="h-4 w-4 shrink-0" />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block text-xs font-semibold">{info.label}</span>
+                                  <span className="block truncate text-[10px] text-slate-400">{info.description}</span>
+                                </span>
+                                {active && <Check className="h-3.5 w-3.5 shrink-0 text-blue-400" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="mt-3 flex items-start justify-between gap-3 border-t border-white/10 pt-3">
+                          <div className="min-w-0">
+                            <span className="text-xs font-medium text-slate-200">Share system audio</span>
+                            <p className="mt-0.5 text-[10px] leading-snug text-slate-400">
+                              {screenShare.source === 'window'
+                                ? 'Most browsers can’t capture audio from a single app window. Pick Entire screen or Browser tab for sound.'
+                                : 'Tick “Share audio” in the browser picker. Use headphones to avoid echo.'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={screenShare.wantsAudio}
+                            aria-label="Share system audio"
+                            onClick={() => screenShare.setWantsAudio(!screenShare.wantsAudio)}
+                            className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                              screenShare.wantsAudio ? 'bg-blue-600' : 'bg-slate-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                screenShare.wantsAudio ? 'translate-x-5' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsShareSetupOpen(false);
+                            void screenShare.start();
+                          }}
+                          className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-blue-600 text-xs font-semibold text-white transition-colors hover:bg-blue-500"
+                        >
+                          <MonitorUp className="h-4 w-4" />
+                          {screenShare.isSharing ? 'Switch source' : 'Start sharing'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* Switch Microphone & Webcam Popover */}
