@@ -15,6 +15,7 @@ import {
 } from 'react';
 import {
   ArrowLeft,
+  Ban,
   BarChart3,
   Bold,
   Check,
@@ -98,6 +99,7 @@ import {
   timestampToDateInputValue,
 } from '../lib/groupInvite';
 import { compressImageForChat, formatReadableBytes } from '../lib/imageCompression';
+import { clampMoodInput, countMoodWords, MAX_MOOD_WORDS, sanitizeMood } from '../lib/mood';
 import {
   getRingtoneById,
   startCallRingLoop,
@@ -133,6 +135,7 @@ import type {
   UserProfile,
 } from '../types/chat';
 import { AccountPasswordModal } from './AccountPasswordModal';
+import { BackgroundDoodles } from './BackgroundDoodles';
 import { CallOverlay } from './CallOverlay';
 import { CreateGroupModal } from './CreateGroupModal';
 import { CreatePollModal } from './CreatePollModal';
@@ -140,6 +143,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { GifMemePicker } from './GifMemePicker';
 import { GroupInviteModal } from './GroupInviteModal';
 import { MessageBubble } from './MessageBubble';
+import { MoodBubble } from './MoodBubble';
 import { NumericKeypad } from './NumericKeypad';
 import { ProfileSettingsModal } from './ProfileSettingsModal';
 import {
@@ -263,7 +267,7 @@ interface ChatWorkspaceProps {
   onToggleDark: () => void;
   onToggleCompactMode: () => void;
   onUpdateAutoMessage: (config: AutoMessageConfig) => void;
-  onUpdateProfile: (updates: { name: string; avatar?: string }) => Promise<void> | void;
+  onUpdateProfile: (updates: { name: string; avatar?: string; mood?: string }) => Promise<void> | void;
   onSelectChat: (code: string | null) => void;
   onStartChatWithCode: (targetCode: string, targetName?: string) => void;
   onRespondToConnection: (fromCode: string, accepted: boolean) => void;
@@ -352,6 +356,9 @@ interface ChatWorkspaceProps {
   onRevokeGroupInvite: (groupId: string) => Promise<void>;
   onJoinGroupByInvite: (token: string) => Promise<void>;
   onLeaveSession: () => void;
+  blockedCodes: string[];
+  onBlockNumber: (code: string) => void;
+  onUnblockNumber: (code: string) => void;
   accountCode: string | null;
   authToken: string | null;
   onAccountAuthenticated: (account: AuthenticatedAccount, token: string) => void;
@@ -440,6 +447,9 @@ export function ChatWorkspace({
   onRevokeGroupInvite,
   onJoinGroupByInvite,
   onLeaveSession,
+  blockedCodes,
+  onBlockNumber,
+  onUnblockNumber,
   accountCode,
   authToken,
   onAccountAuthenticated,
@@ -582,6 +592,11 @@ export function ChatWorkspace({
   const [openLocationModalMsgId, setOpenLocationModalMsgId] = useState<string | null>(null);
   const [quinnGoLoadingMsgId, setQuinnGoLoadingMsgId] = useState<string | null>(null);
   const [quinnGoErrors, setQuinnGoErrors] = useState<Record<string, string>>({});
+  const [isMoodPopoverOpen, setIsMoodPopoverOpen] = useState(false);
+  const [moodDraft, setMoodDraft] = useState(profile.mood ?? '');
+  const [isSavingMood, setIsSavingMood] = useState(false);
+
+  const blockedCodesSet = useMemo(() => new Set(blockedCodes), [blockedCodes]);
 
   const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
   const anyFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -655,6 +670,10 @@ export function ChatWorkspace({
   onUpdateChatLocRef.current = onUpdateChatLoc;
 
   useEffect(() => {
+    setMoodDraft(profile.mood ?? '');
+  }, [profile.mood]);
+
+  useEffect(() => {
     setAutoDraftText(autoMessageConfig.text);
     setQuinnSmartReply(Boolean(autoMessageConfig.quinnSmartReply));
     if (autoMessageConfig.quinnTone) {
@@ -708,6 +727,7 @@ export function ChatWorkspace({
       !isMobileMenuOpen &&
       !isShareContactOpen &&
       !isE2EEPopoverOpen &&
+      !isMoodPopoverOpen &&
       !previewImage
     ) {
       return;
@@ -750,6 +770,9 @@ export function ChatWorkspace({
       if (isE2EEPopoverOpen && !target?.closest('[data-e2ee-popover]')) {
         setIsE2EEPopoverOpen(false);
       }
+      if (isMoodPopoverOpen && !target?.closest('[data-mood-popover]')) {
+        setIsMoodPopoverOpen(false);
+      }
     };
     const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
       if (ev.key === 'Escape') {
@@ -765,6 +788,7 @@ export function ChatWorkspace({
         setIsMobileMenuOpen(false);
         setIsShareContactOpen(false);
         setIsE2EEPopoverOpen(false);
+        setIsMoodPopoverOpen(false);
         setPreviewImage(null);
       }
     };
@@ -787,6 +811,7 @@ export function ChatWorkspace({
     isMobileMenuOpen,
     isShareContactOpen,
     isE2EEPopoverOpen,
+    isMoodPopoverOpen,
     previewImage,
   ]);
 
@@ -1032,6 +1057,14 @@ export function ChatWorkspace({
     }
   }, [activeThread]);
 
+  const activeThreadLastMessage =
+    activeThread && activeThread.messages.length > 0
+      ? activeThread.messages[activeThread.messages.length - 1]
+      : null;
+  const activeThreadLastMessageId = activeThreadLastMessage?.id ?? null;
+  const activeThreadLastMessageSender = activeThreadLastMessage?.senderCode ?? null;
+  const activeThreadTyping = Boolean(activeThread?.isTyping);
+
   useEffect(() => {
     const isThreadSwitch = prevActiveChatRef.current !== activeChatCode;
     prevActiveChatRef.current = activeChatCode;
@@ -1046,11 +1079,7 @@ export function ChatWorkspace({
     ) {
       return;
     }
-    const lastMessage =
-      activeThread && activeThread.messages.length > 0
-        ? activeThread.messages[activeThread.messages.length - 1]
-        : null;
-    const sentByMe = lastMessage?.senderCode === profile.code;
+    const sentByMe = activeThreadLastMessageSender === profile.code;
     if (!isThreadSwitch && !isNearBottomRef.current && !sentByMe) {
       return;
     }
@@ -1059,9 +1088,9 @@ export function ChatWorkspace({
     });
   }, [
     activeChatCode,
-    activeThread,
-    activeThread?.messages.length,
-    activeThread?.isTyping,
+    activeThreadLastMessageId,
+    activeThreadLastMessageSender,
+    activeThreadTyping,
     isChatSearchOpen,
     chatSearchQuery,
     chatSearchTypeFilter,
@@ -1202,6 +1231,15 @@ export function ChatWorkspace({
       ) {
         navigator.geolocation.clearWatch(chatLocWatchIdRef.current);
         chatLocWatchIdRef.current = null;
+      }
+      const activeLoc = chatLocSessionRef.current;
+      chatLocSessionRef.current = null;
+      if (activeLoc?.messageId && activeLoc.latestLocation) {
+        onUpdateChatLocRef.current?.(activeLoc.targetCode, activeLoc.messageId, {
+          ...activeLoc.latestLocation,
+          active: false,
+          updatedAt: Date.now(),
+        });
       }
       if (typingStopTimerRef.current !== null) window.clearTimeout(typingStopTimerRef.current);
       if (mediaNoticeTimerRef.current !== null) window.clearTimeout(mediaNoticeTimerRef.current);
@@ -2122,8 +2160,18 @@ export function ChatWorkspace({
     ? 'bg-amber-500'
     : 'bg-red-600 dark:bg-red-500';
 
-  const canMessageActiveThread = activeThread?.connectionStatus === 'accepted';
-  const activePresence = activeThread ? getThreadPresence(activeThread) : 'offline';
+  const isActivePeerBlocked = Boolean(
+    activeThread && !activeThread.isGroup && blockedCodesSet.has(activeThread.code)
+  );
+  const canOpenChatSettings = activeThread?.connectionStatus === 'accepted';
+  const canMessageActiveThread = Boolean(
+    activeThread && activeThread.connectionStatus === 'accepted' && !isActivePeerBlocked
+  );
+  const activePresence = isActivePeerBlocked
+    ? 'offline'
+    : activeThread
+    ? getThreadPresence(activeThread)
+    : 'offline';
   const isCallBlockingSpace = Boolean(callSession && callSession.status !== 'incoming');
 
   const registerMessageRef = useCallback((messageId: string, el: HTMLDivElement | null) => {
@@ -2185,6 +2233,8 @@ export function ChatWorkspace({
         msg.kind === 'image' ? 'gif meme image photo' : '',
         msg.kind === 'video' ? 'video' : '',
         msg.kind === 'file' ? 'file attachment document' : '',
+        msg.kind === 'location' ? 'chatloc live location coordinates map' : '',
+        msg.location?.quinnGo?.summary ?? '',
       ]
         .join(' ')
         .toLowerCase();
@@ -2312,11 +2362,31 @@ export function ChatWorkspace({
     }
   }, []);
 
-  const handleToggleChatLoc = useCallback(() => {
-    if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
-    if (isChatLocOn) {
+  useEffect(() => {
+    if (isChatLocOn && chatLocThreadCode && blockedCodesSet.has(chatLocThreadCode)) {
       stopChatLocSharing();
+    }
+  }, [blockedCodesSet, chatLocThreadCode, isChatLocOn, stopChatLocSharing]);
+
+  const handleLeaveSessionWithCleanup = useCallback(() => {
+    stopChatLocSharing();
+    onLeaveSession();
+  }, [onLeaveSession, stopChatLocSharing]);
+
+  const handleToggleChatLoc = useCallback(() => {
+    if (
+      !activeThread ||
+      activeThread.connectionStatus !== 'accepted' ||
+      (!activeThread.isGroup && blockedCodesSet.has(activeThread.code))
+    ) {
       return;
+    }
+    if (isChatLocOn) {
+      const wasSameChat = chatLocThreadCode === activeThread.code;
+      stopChatLocSharing();
+      if (wasSameChat) {
+        return;
+      }
     }
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -2432,7 +2502,7 @@ export function ChatWorkspace({
     );
 
     chatLocWatchIdRef.current = watchId;
-  }, [activeThread, isChatLocOn, stopChatLocSharing]);
+  }, [activeThread, blockedCodesSet, chatLocThreadCode, isChatLocOn, stopChatLocSharing]);
 
   const handleStopChatLocByMessage = useCallback(
     (messageId: string) => {
@@ -2583,6 +2653,9 @@ export function ChatWorkspace({
       return msg.sharedName
         ? `Friend Code · ${msg.sharedName} (${msg.sharedCode})`
         : `Friend Code · ${msg.sharedCode}`;
+    }
+    if (msg.kind === 'location') {
+      return msg.location?.active ? 'ChatLoc · Live location' : 'ChatLoc · Location snapshot';
     }
     return msg.text;
   };
@@ -2897,6 +2970,23 @@ export function ChatWorkspace({
     }
   };
 
+  const handleSaveMood = async (nextRawMood: string) => {
+    if (isSavingMood) return;
+    const sanitized = sanitizeMood(nextRawMood) ?? '';
+    setIsSavingMood(true);
+    try {
+      await onUpdateProfile({
+        name: profile.name,
+        avatar: profile.avatar,
+        mood: sanitized,
+      });
+      setMoodDraft(sanitized);
+      setIsMoodPopoverOpen(false);
+    } finally {
+      setIsSavingMood(false);
+    }
+  };
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
       {/* Top Workspace Header */}
@@ -2919,6 +3009,85 @@ export function ChatWorkspace({
             </span>
             <Pencil className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
           </button>
+          <div className="relative hidden sm:block shrink-0" data-mood-popover>
+            <MoodBubble
+              mood={profile.mood}
+              editable
+              size="sm"
+              isOpen={isMoodPopoverOpen}
+              onClick={() => {
+                setMoodDraft(profile.mood ?? '');
+                setIsMoodPopoverOpen((prev) => !prev);
+                setIsAutoPopoverOpen(false);
+                setIsChatSettingsOpen(false);
+                setIsGroupMembersOpen(false);
+                setIsE2EEPopoverOpen(false);
+              }}
+            />
+            {isMoodPopoverOpen && (
+              <div
+                role="dialog"
+                aria-label="Set your mood"
+                className="animate-popover-enter absolute left-0 top-full z-50 mt-2 w-72 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Your Mood Bubble
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                    {countMoodWords(moodDraft)} / {MAX_MOOD_WORDS} words
+                  </span>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSaveMood(moodDraft);
+                  }}
+                  className="mt-2 space-y-2.5"
+                >
+                  <input
+                    type="text"
+                    value={moodDraft}
+                    onChange={(e) => setMoodDraft(clampMoodInput(e.target.value))}
+                    placeholder="What are you doing or feeling?"
+                    aria-label="Mood sentence (up to 10 words)"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {['Listening to music', 'In the zone', 'Coffee break', 'Down to chat'].map(
+                      (preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setMoodDraft(clampMoodInput(preset))}
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10.5px] font-medium text-slate-600 transition-colors hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300"
+                        >
+                          {preset}
+                        </button>
+                      )
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={isSavingMood || (!profile.mood && !moodDraft.trim())}
+                      onClick={() => void handleSaveMood('')}
+                      className="inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingMood}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+                    >
+                      {isSavingMood ? 'Saving...' : 'Save Mood'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={handleCopyMyCode}
@@ -3259,35 +3428,49 @@ export function ChatWorkspace({
           >
             <div className="space-y-4">
               {/* Session Identity & Avatar Edit */}
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-800 dark:bg-slate-950/70">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <UserAvatar name={profile.name} avatar={profile.avatar} size="md" />
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {profile.name}
-                    </p>
-                    <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                      <span className={`h-2 w-2 rounded-full ${connectionDotClass}`} aria-hidden="true" />
-                      <span>{connectionLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
-                        {profile.code}
-                      </span>
-                    </p>
+              <div className="space-y-2.5" data-mood-popover>
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-800 dark:bg-slate-950/70">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <UserAvatar name={profile.name} avatar={profile.avatar} size="md" />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {profile.name}
+                        </p>
+                        <MoodBubble
+                          mood={profile.mood}
+                          editable
+                          size="xs"
+                          isOpen={isMoodPopoverOpen}
+                          className="ml-0"
+                          onClick={() => {
+                            setMoodDraft(profile.mood ?? '');
+                            setIsMoodPopoverOpen((prev) => !prev);
+                          }}
+                        />
+                      </div>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        <span className={`h-2 w-2 rounded-full ${connectionDotClass}`} aria-hidden="true" />
+                        <span>{connectionLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                          {profile.code}
+                        </span>
+                      </p>
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMobileMenuOpen(false);
-                      setIsProfileModalOpen(true);
-                    }}
-                    className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    <span>Edit</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileMenuOpen(false);
+                        setIsProfileModalOpen(true);
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>Edit</span>
+                    </button>
                   <button
                     type="button"
                     onClick={handleCopyMyCode}
@@ -3301,6 +3484,50 @@ export function ChatWorkspace({
                     )}
                   </button>
                 </div>
+              </div>
+                {isMoodPopoverOpen && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSaveMood(moodDraft);
+                    }}
+                    className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2 dark:border-indigo-900/60 dark:bg-indigo-950/30"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Update Mood
+                      </span>
+                      <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                        {countMoodWords(moodDraft)} / {MAX_MOOD_WORDS} words
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={moodDraft}
+                      onChange={(e) => setMoodDraft(clampMoodInput(e.target.value))}
+                      placeholder="What are you doing or feeling?"
+                      aria-label="Mood sentence (up to 10 words)"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        disabled={isSavingMood || (!profile.mood && !moodDraft.trim())}
+                        onClick={() => void handleSaveMood('')}
+                        className="inline-flex min-h-[36px] items-center rounded-lg px-2.5 text-xs font-medium text-slate-600 hover:bg-white/80 disabled:opacity-45 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isSavingMood}
+                        className="inline-flex min-h-[36px] items-center rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                      >
+                        {isSavingMood ? 'Saving...' : 'Save Mood'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
 
               {/* Primary Phone Views */}
@@ -3577,7 +3804,7 @@ export function ChatWorkspace({
                   data-no-press-scale="true"
                   onClick={() => {
                     setIsMobileMenuOpen(false);
-                    onLeaveSession();
+                    handleLeaveSessionWithCleanup();
                   }}
                   className="ui-press-subtle flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 px-3.5 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
                 >
@@ -3667,6 +3894,8 @@ export function ChatWorkspace({
         compactMode={compactMode}
         isFullscreen={isFullscreen}
         appPrefs={appPrefs}
+        blockedCodes={blockedCodes}
+        threads={threads}
         onClose={() => setIsAppSettingsOpen(false)}
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
         onOpenAccountModal={() => setIsAccountModalOpen(true)}
@@ -3680,7 +3909,9 @@ export function ChatWorkspace({
         onToggleCompactMode={onToggleCompactMode}
         onToggleFullscreen={onToggleFullscreen}
         onUpdateAppPref={handleUpdateAppPref}
-        onLeaveSession={onLeaveSession}
+        onBlockNumber={onBlockNumber}
+        onUnblockNumber={onUnblockNumber}
+        onLeaveSession={handleLeaveSessionWithCleanup}
       />
 
       {/* Call Overlay & Incoming Call Banner */}
@@ -3822,22 +4053,33 @@ export function ChatWorkspace({
                 size="sm"
               />
               <div className="min-w-0 text-sm">
-                <p className="text-slate-900 dark:text-slate-100">
-                  <span className="font-semibold">{activeIncomingRequest.fromName}</span>{' '}
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-slate-900 dark:text-slate-100">
+                  <span className="font-semibold">{activeIncomingRequest.fromName}</span>
                   <span className="font-mono text-xs text-slate-600 dark:text-slate-300">
                     ({activeIncomingRequest.fromCode})
-                  </span>{' '}
-                  is trying to connect with you
+                  </span>
+                  {activeIncomingRequest.fromMood && (
+                    <MoodBubble mood={activeIncomingRequest.fromMood} size="xs" className="ml-0" />
+                  )}
+                  <span>is trying to connect with you</span>
                   {incomingRequests.length > 1 && (
-                    <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
                       · 1 of {incomingRequests.length} pending
                     </span>
                   )}
-                </p>
+                </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onBlockNumber(activeIncomingRequest.fromCode)}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 dark:hover:bg-red-950/80 sm:min-h-[36px] whitespace-nowrap shrink-0"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                Block
+              </button>
               <button
                 type="button"
                 onClick={() => onRespondToConnection(activeIncomingRequest.fromCode, false)}
@@ -3973,6 +4215,7 @@ export function ChatWorkspace({
                   key={thread.code}
                   thread={thread}
                   isSelected={thread.code === activeChatCode}
+                  isBlocked={!thread.isGroup && blockedCodesSet.has(thread.code)}
                   scheduledCount={scheduledCountByCode[thread.code] ?? 0}
                   myCode={profile.code}
                   onSelect={handleSelectThread}
@@ -3989,10 +4232,17 @@ export function ChatWorkspace({
           onDrop={handleChatDrop}
           className={`${
             !activeThread && mobileShowChats ? 'hidden md:flex' : 'flex'
-          } relative min-w-0 flex-1 flex-col bg-slate-50 dark:bg-slate-950`}
+          } relative min-w-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950`}
         >
+          <BackgroundDoodles
+            enabled={appPrefs.doodlesEnabled}
+            density={appPrefs.doodleDensity}
+            motion={appPrefs.doodleMotion}
+            hue={appPrefs.doodleHue}
+            saturation={appPrefs.doodleSaturation}
+          />
           {!activeThread ? (
-            <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
+            <div className="relative z-10 flex flex-1 items-center justify-center overflow-y-auto p-6">
               <div className="animate-panel-enter w-full max-w-xl space-y-6">
                 {sortedThreads.length > 0 && (
                   <div className="flex items-center justify-between md:hidden">
@@ -4132,7 +4382,7 @@ export function ChatWorkspace({
             /* Active 1-on-1 Chat Interface */
             <>
               {/* Chat Header */}
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:gap-3 sm:px-6 sm:py-3.5">
+              <div className="relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:gap-3 sm:px-6 sm:py-3.5">
                 <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
                   <button
                     type="button"
@@ -4164,7 +4414,7 @@ export function ChatWorkspace({
                   )}
 
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                         {activeThread.isGroup
                           ? activeThread.name
@@ -4175,6 +4425,9 @@ export function ChatWorkspace({
                       <span className="hidden shrink-0 font-mono text-xs text-slate-400 dark:text-slate-500 sm:inline tabular-nums">
                         {activeThread.code}
                       </span>
+                      {!activeThread.isGroup && !isActivePeerBlocked && activeThread.mood && (
+                        <MoodBubble mood={activeThread.mood} size="xs" className="ml-0" />
+                      )}
                     </div>
                     {activeThread.isGroup ? (
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
@@ -4245,6 +4498,13 @@ export function ChatWorkspace({
                             </div>
                           )}
                         </div>
+                      </div>
+                    ) : isActivePeerBlocked ? (
+                      <div className="mt-0.5 flex items-center gap-1.5 text-xs">
+                        <Ban className="h-3 w-3 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+                        <span className="truncate font-medium text-red-700 dark:text-red-400">
+                          Blocked number · Calls &amp; messages disabled
+                        </span>
                       </div>
                     ) : (
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs">
@@ -4388,7 +4648,7 @@ export function ChatWorkspace({
                   </div>
                 </div>
 
-                {canMessageActiveThread && (
+                {canOpenChatSettings && (
                   <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                     <button
                       type="button"
@@ -4752,7 +5012,7 @@ export function ChatWorkspace({
                         )}
                         </div>
                       </>
-                    ) : (
+                    ) : canMessageActiveThread ? (
                       <>
                         <button
                           type="button"
@@ -4805,9 +5065,9 @@ export function ChatWorkspace({
                           <span className="hidden sm:inline md:hidden lg:inline">Video</span>
                         </button>
                       </>
-                    )}
+                    ) : null}
 
-                    {effectiveChatSettings.shoulderSurfingGuard && (
+                    {canMessageActiveThread && effectiveChatSettings.shoulderSurfingGuard && (
                       <button
                         type="button"
                         onClick={() => {
@@ -4900,6 +5160,15 @@ export function ChatWorkspace({
                         override={activeChatOverride}
                         resolved={effectiveChatSettings}
                         customCount={activeChatCustomCount}
+                        isBlocked={isActivePeerBlocked}
+                        onToggleBlock={
+                          !activeThread.isGroup
+                            ? () =>
+                                isActivePeerBlocked
+                                  ? onUnblockNumber(activeThread.code)
+                                  : onBlockNumber(activeThread.code)
+                            : undefined
+                        }
                         onClose={() => setIsChatSettingsOpen(false)}
                         onUpdateChatSetting={(key, value) =>
                           handleUpdateChatSetting(activeThread.code, key, value)
@@ -4918,11 +5187,11 @@ export function ChatWorkspace({
               </div>
 
               {/* In-Chat Keyword Search & Filter Bar */}
-              {canMessageActiveThread && isChatSearchOpen && (
+              {canOpenChatSettings && isChatSearchOpen && (
                 <div
                   role="search"
                   aria-label="Filter and search messages in this chat"
-                  className="animate-drawer-enter shrink-0 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
+                  className="animate-drawer-enter relative z-10 shrink-0 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
                 >
                   <div className="mx-auto max-w-3xl space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -5078,7 +5347,7 @@ export function ChatWorkspace({
 
               {/* Pinned Messages Banner */}
               {canMessageActiveThread && currentPinnedMessage && (
-                <div className="animate-banner-enter shrink-0 border-b border-amber-200/80 bg-amber-50/70 px-3 py-2 dark:border-amber-900/50 dark:bg-amber-950/25 sm:px-6">
+                <div className="animate-banner-enter relative z-10 shrink-0 border-b border-amber-200/80 bg-amber-50/70 px-3 py-2 dark:border-amber-900/50 dark:bg-amber-950/25 sm:px-6">
                   <div className="mx-auto max-w-3xl">
                     <div className="flex items-center justify-between gap-2">
                       <button
@@ -5195,7 +5464,7 @@ export function ChatWorkspace({
                 (shoulderGuard.isAlertActive || shoulderGuard.errorMessage) && (
                   <div
                     role="status"
-                    className={`animate-banner-enter shrink-0 border-b px-3 py-2 sm:px-6 ${
+                    className={`animate-banner-enter relative z-10 shrink-0 border-b px-3 py-2 sm:px-6 ${
                       shoulderGuard.isAlertActive
                         ? 'border-red-200 bg-red-50/90 dark:border-red-900/60 dark:bg-red-950/35'
                         : 'border-amber-200 bg-amber-50/85 dark:border-amber-900/50 dark:bg-amber-950/25'
@@ -5264,7 +5533,7 @@ export function ChatWorkspace({
                   isNearBottomRef.current =
                     el.scrollHeight - el.scrollTop - el.clientHeight < 160;
                 }}
-                className={`relative flex-1 overflow-y-auto ${
+                className={`relative z-10 min-h-0 flex-1 overflow-y-auto ${
                   effectiveCompactMode ? 'px-3 py-3 sm:px-5 sm:py-3.5' : 'px-4 py-6 sm:px-6'
                 }`}
               >
@@ -5678,7 +5947,7 @@ export function ChatWorkspace({
                 <div
                   role="region"
                   aria-label="Scheduled messages"
-                  className="animate-panel-enter shrink-0 border-t border-slate-200 bg-slate-50/90 px-4 py-2 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
+                  className="animate-panel-enter relative z-10 shrink-0 border-t border-slate-200 bg-slate-50/90 px-4 py-2 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
                 >
                   <div className="mx-auto max-w-3xl">
                     <div className="flex items-center justify-between gap-2">
@@ -5790,7 +6059,7 @@ export function ChatWorkspace({
               )}
 
               {/* Streamlined Enter-to-Send Composer + Unified Attach Menu + Voice Recording */}
-              <div className="shrink-0 border-t border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6 sm:py-3.5">
+              <div className="relative z-20 shrink-0 border-t border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6 sm:py-3.5">
                 <input
                   ref={mediaFileInputRef}
                   type="file"
@@ -5880,6 +6149,36 @@ export function ChatWorkspace({
                       aria-label="Dismiss confirmation"
                     >
                       <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {isActivePeerBlocked && (
+                  <div
+                    role="status"
+                    data-testid="blocked-peer-banner"
+                    className="animate-banner-enter mx-auto mb-3 flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/90 px-3.5 py-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/45 dark:text-red-200"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Ban className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p className="font-semibold">
+                          You blocked{' '}
+                          {activeThread.name !== activeThread.code
+                            ? `${activeThread.name} (${activeThread.code})`
+                            : activeThread.code}
+                        </p>
+                        <p className="text-[11px] text-red-700/90 dark:text-red-300/90">
+                          Messages, voice notes, location sharing, and calls are disabled.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onUnblockNumber(activeThread.code)}
+                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 whitespace-nowrap"
+                    >
+                      Unblock Number
                     </button>
                   </div>
                 )}
@@ -6445,6 +6744,8 @@ export function ChatWorkspace({
                         placeholder={
                           canMessageActiveThread
                             ? 'Type a message, paste an image, or drop a file...'
+                            : isActivePeerBlocked
+                            ? 'Unblock this number to send messages...'
                             : 'Waiting for connection acceptance...'
                         }
                         className={`msg-font-${composerFontStyle} w-full min-w-0 max-h-36 min-h-[44px] resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900 sm:flex-1 sm:px-4 md:flex-none lg:flex-1`}

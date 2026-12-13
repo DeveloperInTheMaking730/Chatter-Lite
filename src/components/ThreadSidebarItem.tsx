@@ -1,7 +1,8 @@
 import { memo } from 'react';
-import { Lock, Users } from 'lucide-react';
+import { Ban, Lock, Users } from 'lucide-react';
 import { formatTime } from '../lib/friendCode';
 import type { ChatThread, PresenceStatus } from '../types/chat';
+import { MoodBubble } from './MoodBubble';
 import { UserAvatar } from './UserAvatar';
 
 function getThreadPresence(thread: ChatThread): PresenceStatus {
@@ -26,6 +27,7 @@ function formatSidebarTypingLabel(thread: ChatThread, fallbackName: string): str
 interface ThreadSidebarItemProps {
   thread: ChatThread;
   isSelected: boolean;
+  isBlocked?: boolean;
   scheduledCount?: number;
   myCode?: string;
   onSelect: (code: string) => void;
@@ -34,6 +36,7 @@ interface ThreadSidebarItemProps {
 export const ThreadSidebarItem = memo(function ThreadSidebarItem({
   thread,
   isSelected,
+  isBlocked = false,
   scheduledCount = 0,
   myCode,
   onSelect,
@@ -45,13 +48,17 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
     : thread.name !== thread.code
     ? thread.name
     : `Peer ${thread.code}`;
-  const presence = getThreadPresence(thread);
+  const presence = isBlocked ? 'offline' : getThreadPresence(thread);
 
   const rawPreview = lastMessage
     ? lastMessage.e2eeStatus === 'key_pending'
       ? 'Encrypted message...'
       : lastMessage.e2eeStatus === 'decrypt_failed'
       ? 'Unable to decrypt message'
+      : lastMessage.kind === 'location'
+      ? lastMessage.location?.active
+        ? 'ChatLoc · Live location'
+        : 'ChatLoc · Location snapshot'
       : lastMessage.kind === 'poll' && lastMessage.poll
       ? `Poll · ${lastMessage.poll.question}`
       : lastMessage.kind === 'video'
@@ -104,10 +111,15 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
       )}
 
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-            {displayName}
-          </span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center">
+            <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {displayName}
+            </span>
+            {!isGroup && !isBlocked && thread.mood && (
+              <MoodBubble mood={thread.mood} size="xs" className="max-w-[110px]" />
+            )}
+          </div>
           {lastMessage && (
             <span className="shrink-0 font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
               {formatTime(lastMessage.timestamp)}
@@ -131,25 +143,32 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
             <>
               <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">{thread.code}</span>
               <span aria-hidden="true">·</span>
-              <span
-                className={
-                  presence === 'online'
-                    ? 'text-emerald-700 dark:text-emerald-400'
+              {isBlocked ? (
+                <span className="inline-flex items-center gap-1 font-medium text-red-600 dark:text-red-400">
+                  <Ban className="h-3 w-3" aria-hidden="true" />
+                  <span>Blocked</span>
+                </span>
+              ) : (
+                <span
+                  className={
+                    presence === 'online'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : presence === 'away'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-slate-400 dark:text-slate-500'
+                  }
+                >
+                  {presence === 'online'
+                    ? 'Online'
                     : presence === 'away'
-                    ? 'text-amber-700 dark:text-amber-400'
-                    : 'text-slate-400 dark:text-slate-500'
-                }
-              >
-                {presence === 'online'
-                  ? 'Online'
-                  : presence === 'away'
-                  ? 'Away'
-                  : 'Offline'}
-              </span>
-              {Boolean(thread.peerPublicKey) && (
+                    ? 'Away'
+                    : 'Offline'}
+                </span>
+              )}
+              {Boolean(thread.peerPublicKey) && !isBlocked && (
                 <Lock className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
               )}
-              {scheduledCount > 0 && (
+              {scheduledCount > 0 && !isBlocked && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-medium text-blue-600 dark:text-blue-400 tabular-nums">
@@ -163,7 +182,9 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
 
         <div className="mt-1 flex items-center justify-between gap-2">
           <p className="truncate text-xs text-slate-600 dark:text-slate-300">
-            {thread.isTyping ? (
+            {isBlocked ? (
+              <span className="text-red-600/80 dark:text-red-400/80">Blocked number</span>
+            ) : thread.isTyping ? (
               <span className="font-medium text-blue-600 dark:text-blue-400">
                 {formatSidebarTypingLabel(thread, displayName)}
               </span>

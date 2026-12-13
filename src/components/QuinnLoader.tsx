@@ -88,6 +88,8 @@ export function QuinnLoader({
 
     let rafId = 0;
     let lastTime = performance.now();
+    let lastDrawTime = 0;
+    const minFrameMs = size <= 44 ? 42 : 0;
     let isVisibleInViewport = true;
     let isPageVisible =
       typeof document === 'undefined' ? true : document.visibilityState === 'visible';
@@ -99,10 +101,12 @@ export function QuinnLoader({
     const useShadowFilter = size > 44;
 
     const drawScene = (now: number, advanceMotion: boolean) => {
+      if (size <= 0) return;
       const dt = advanceMotion
         ? Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000))
         : 0;
       lastTime = now;
+      lastDrawTime = now;
 
       if (advanceMotion) {
         // Exponential smoothing prevents abrupt speed/radius jumps when prop changes.
@@ -286,7 +290,9 @@ export function QuinnLoader({
       if (!isVisibleInViewport || !isPageVisible || prefersReducedMotion) {
         return;
       }
-      drawScene(now, true);
+      if (minFrameMs === 0 || now - lastDrawTime >= minFrameMs) {
+        drawScene(now, true);
+      }
       rafId = requestAnimationFrame(tick);
     };
 

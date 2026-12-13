@@ -15,6 +15,7 @@ import { sanitizeAvatarValue } from './lib/avatars';
 import { createMessageId, getDefaultWebSocketUrl, isValidFriendCode } from './lib/friendCode';
 import { playMessageNotificationSound } from './lib/messageSounds';
 import { isValidGroupInviteToken } from './lib/groupInvite';
+import { sanitizeMood } from './lib/mood';
 import {
   loadQuinnAutomationSettings,
   saveQuinnAutomationSettings,
@@ -44,6 +45,7 @@ import { WebSocketTransport, type ChatTransport } from './lib/transport';
 import type {
   AuthenticatedAccount,
   AutoMessageConfig,
+  CallType,
   ChatLocationData,
   ChatMessage,
   ChatThread,
@@ -72,6 +74,7 @@ const SESSION_AUTO_MESSAGE_KEY = 'chatterlite_auto_message_v1';
 const SESSION_THREADS_PREFIX = 'chatterlite_threads_v1:';
 const SESSION_ACTIVE_CHAT_PREFIX = 'chatterlite_active_chat_v1:';
 const SESSION_SCHEDULED_PREFIX = 'chatterlite_scheduled_v1:';
+const BLOCKED_CODES_PREFIX = 'chatterlite_blocked_codes_v1:';
 const THEME_STORAGE_KEY = 'chatterlite_theme_v1';
 const COMPACT_MODE_STORAGE_KEY = 'chatterlite_compact_mode_v1';
 const MAX_MESSAGES_PER_THREAD = 150;
@@ -181,6 +184,7 @@ function readStoredProfile(): UserProfile | null {
         name: String(parsed.name).trim().slice(0, 40),
         code: parsed.code,
         avatar: sanitizeAvatarValue(parsed.avatar),
+        mood: sanitizeMood(parsed.mood),
       };
     }
     return null;
@@ -224,6 +228,47 @@ function persistStoredAuth(accountCode: string | null, authToken: string | null)
   }
 }
 
+function mergeBlockedCodeLists(
+  existing: readonly string[] | undefined,
+  incoming: readonly unknown[] | undefined,
+  ownCode?: string | null
+): string[] {
+  const dedup = new Set<string>();
+  const addCode = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const cleaned = raw.trim();
+    if (!isValidFriendCode(cleaned)) return;
+    if (ownCode && cleaned === ownCode) return;
+    dedup.add(cleaned);
+  };
+  existing?.forEach(addCode);
+  incoming?.forEach(addCode);
+  return Array.from(dedup);
+}
+
+function readStoredBlockedCodes(profileCode: string | null): string[] {
+  if (!profileCode || !isValidFriendCode(profileCode)) return [];
+  try {
+    const raw = localStorage.getItem(`${BLOCKED_CODES_PREFIX}${profileCode}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return mergeBlockedCodeLists(undefined, parsed, profileCode);
+  } catch {
+    return [];
+  }
+}
+
+function persistStoredBlockedCodes(profileCode: string | null | undefined, codes: string[]): void {
+  if (!profileCode || !isValidFriendCode(profileCode)) return;
+  try {
+    const clean = mergeBlockedCodeLists(codes, undefined, profileCode);
+    localStorage.setItem(`${BLOCKED_CODES_PREFIX}${profileCode}`, JSON.stringify(clean));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function readStoredThreads(profileCode: string | null): Record<string, ChatThread> {
   if (!profileCode || !isValidFriendCode(profileCode)) return {};
   try {
@@ -238,6 +283,7 @@ function readStoredThreads(profileCode: string | null): Record<string, ChatThrea
         ...thread,
         code,
         avatar: sanitizeAvatarValue(thread.avatar),
+        mood: sanitizeMood(thread.mood),
         online: false,
         presence: 'offline',
         isTyping: false,
@@ -414,7 +460,15 @@ export default function App() {
     const storedThreads = readStoredThreads(storedProfile?.code ?? null);
     const storedActiveChat = readStoredActiveChat(storedProfile?.code ?? null, storedThreads);
     const storedScheduled = readStoredScheduled(storedProfile?.code ?? null);
-    return { storedProfile, storedAuth, storedThreads, storedActiveChat, storedScheduled };
+    const storedBlockedCodes = readStoredBlockedCodes(storedProfile?.code ?? null);
+    return {
+      storedProfile,
+      storedAuth,
+      storedThreads,
+      storedActiveChat,
+      storedScheduled,
+      storedBlockedCodes,
+    };
   });
 
   const [profile, setProfile] = useState<UserProfile | null>(initialBootData.storedProfile);
@@ -439,6 +493,7 @@ export default function App() {
   );
   const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
   const [incomingRequests, setIncomingRequests] = useState<IncomingConnectionRequest[]>([]);
+  const [blockedCodes, setBlockedCodes] = useState<string[]>(initialBootData.storedBlockedCodes);
   const [activeChatCode, setActiveChatCode] = useState<string | null>(
     initialBootData.storedActiveChat
   );
@@ -483,6 +538,8 @@ export default function App() {
   const threadsRef = useRef<Record<string, ChatThread>>(threads);
   const scheduledMessagesRef = useRef<ScheduledMessageRecord[]>(scheduledMessages);
   const incomingRequestsRef = useRef<IncomingConnectionRequest[]>(incomingRequests);
+  const blockedCodesRef = useRef<string[]>(blockedCodes);
+  blockedCodesRef.current = blockedCodes;
   const typingClearTimersRef = useRef<Record<string, number>>({});
   const autoMessageConfigRef = useRef<AutoMessageConfig>(autoMessageConfig);
   const quinnSettingsRef = useRef<QuinnAutomationSettings>(quinnSettings);
@@ -565,6 +622,7 @@ export default function App() {
   const handleCallEventRef = useRef(handleCallEvent);
   const handlePeerStatusChangeRef = useRef(handlePeerStatusChange);
   const hasActiveCallRef = useRef(Boolean(callSession));
+  const callPeerCodeRef = useRef<string | null>(callSession?.peerCode ?? null);
   useEffect(() => {
     handleCallEventRef.current = handleCallEvent;
   }, [handleCallEvent]);
@@ -573,6 +631,7 @@ export default function App() {
   }, [handlePeerStatusChange]);
   useEffect(() => {
     hasActiveCallRef.current = Boolean(callSession);
+    callPeerCodeRef.current = callSession?.peerCode ?? null;
   }, [callSession]);
 
   useEffect(() => {
@@ -772,11 +831,17 @@ export default function App() {
         if (current && current.code === account.friendCode) {
           const syncedName = account.name?.trim().slice(0, 40) || current.name;
           const syncedAvatar = sanitizeAvatarValue(account.avatar);
-          if (syncedName !== current.name || syncedAvatar !== current.avatar) {
+          const syncedMood = 'mood' in account ? sanitizeMood(account.mood) : current.mood;
+          if (
+            syncedName !== current.name ||
+            syncedAvatar !== current.avatar ||
+            syncedMood !== current.mood
+          ) {
             const nextProfile: UserProfile = {
               ...current,
               name: syncedName,
               avatar: syncedAvatar,
+              mood: syncedMood,
             };
             profileRef.current = nextProfile;
             setProfile(nextProfile);
@@ -786,6 +851,21 @@ export default function App() {
               // Ignore storage errors
             }
             transportRef.current?.updateProfile(nextProfile);
+          }
+
+          if (Array.isArray(account.blockedCodes)) {
+            const mergedBlocked = mergeBlockedCodeLists(
+              blockedCodesRef.current,
+              account.blockedCodes,
+              account.friendCode
+            );
+            blockedCodesRef.current = mergedBlocked;
+            setBlockedCodes(mergedBlocked);
+            persistStoredBlockedCodes(account.friendCode, mergedBlocked);
+            transportRef.current?.send({
+              type: 'sync_blocked',
+              blockedCodes: mergedBlocked,
+            });
           }
         }
 
@@ -1435,12 +1515,19 @@ export default function App() {
 
   const handleServerEvent = useCallback((event: ServerOutboundEvent) => {
     if (event.type === 'registered') {
+      if (blockedCodesRef.current.length > 0) {
+        transportRef.current?.send({
+          type: 'sync_blocked',
+          blockedCodes: blockedCodesRef.current,
+        });
+      }
       if (autoMessageConfigRef.current.enabled) {
         transportRef.current?.send({ type: 'set_presence', presence: 'away' });
       }
       const myCode = profileRef.current?.code;
+      const blockedSet = new Set(blockedCodesRef.current);
       const dmCodes = Object.entries(threadsRef.current)
-        .filter(([code, thread]) => !thread.isGroup && isValidFriendCode(code))
+        .filter(([code, thread]) => !thread.isGroup && isValidFriendCode(code) && !blockedSet.has(code))
         .map(([code]) => code);
       dmCodes.forEach((code) => {
         transportRef.current?.send({ type: 'lookup', targetCode: code });
@@ -1507,14 +1594,19 @@ export default function App() {
     }
 
     if (event.type === 'peer_status') {
-      const nextPresence = event.presence ?? (event.online ? 'online' : 'offline');
+      const isBlockedPeer = blockedCodesRef.current.includes(event.code);
+      const effectiveOnline = isBlockedPeer ? false : event.online;
+      const nextPresence = isBlockedPeer
+        ? 'offline'
+        : event.presence ?? (event.online ? 'online' : 'offline');
       const incomingAvatar =
         'avatar' in event ? sanitizeAvatarValue(event.avatar) : undefined;
-      handlePeerStatusChangeRef.current(event.code, event.online);
-      if (event.publicKey) {
+      const incomingMood = 'mood' in event ? sanitizeMood(event.mood) : undefined;
+      handlePeerStatusChangeRef.current(event.code, effectiveOnline);
+      if (event.publicKey && !isBlockedPeer) {
         recordPeerPublicKey(event.code, event.publicKey);
       }
-      if (!event.online) {
+      if (!effectiveOnline) {
         const timerKey = `${event.code}:${event.code}`;
         if (typingClearTimersRef.current[timerKey]) {
           window.clearTimeout(typingClearTimersRef.current[timerKey]);
@@ -1530,14 +1622,15 @@ export default function App() {
             ...existing,
             name: event.name || existing.name,
             avatar: 'avatar' in event ? incomingAvatar : existing.avatar,
+            mood: isBlockedPeer ? undefined : 'mood' in event ? incomingMood : existing.mood,
             peerPublicKey:
               event.publicKey && isValidSpkiPublicKeyFormat(event.publicKey)
                 ? event.publicKey
                 : existing.peerPublicKey,
-            online: event.online,
+            online: effectiveOnline,
             presence: nextPresence,
-            isTyping: event.online ? existing.isTyping : false,
-            typingPeers: event.online ? existing.typingPeers : {},
+            isTyping: effectiveOnline ? existing.isTyping : false,
+            typingPeers: effectiveOnline ? existing.typingPeers : {},
           },
         };
       });
@@ -1550,10 +1643,15 @@ export default function App() {
     }
 
     if (event.type === 'connect_request') {
+      if (blockedCodesRef.current.includes(event.fromCode)) {
+        return;
+      }
       const currentProfile = profileRef.current;
       const existingThread = threadsRef.current[event.fromCode];
       const hasAvatarField = 'fromAvatar' in event;
+      const hasMoodField = 'fromMood' in event;
       const incomingAvatar = hasAvatarField ? sanitizeAvatarValue(event.fromAvatar) : undefined;
+      const incomingMood = hasMoodField ? sanitizeMood(event.fromMood) : undefined;
       if (event.fromPublicKey) {
         recordPeerPublicKey(event.fromCode, event.fromPublicKey);
       }
@@ -1571,6 +1669,7 @@ export default function App() {
           fromCode: currentProfile.code,
           fromName: currentProfile.name,
           fromAvatar: currentProfile.avatar ?? null,
+          fromMood: currentProfile.mood ?? null,
           toCode: event.fromCode,
           accepted: true,
         });
@@ -1583,6 +1682,7 @@ export default function App() {
               ...target,
               name: event.fromName || target.name,
               avatar: hasAvatarField ? incomingAvatar : target.avatar,
+              mood: hasMoodField ? incomingMood : target.mood,
               peerPublicKey:
                 event.fromPublicKey && isValidSpkiPublicKeyFormat(event.fromPublicKey)
                   ? event.fromPublicKey
@@ -1605,6 +1705,7 @@ export default function App() {
             fromCode: event.fromCode,
             fromName: event.fromName || event.fromCode,
             fromAvatar: incomingAvatar,
+            fromMood: incomingMood,
             fromPublicKey:
               event.fromPublicKey && isValidSpkiPublicKeyFormat(event.fromPublicKey)
                 ? event.fromPublicKey
@@ -1643,11 +1744,16 @@ export default function App() {
     }
 
     if (event.type === 'connect_response') {
+      if (blockedCodesRef.current.includes(event.fromCode)) {
+        return;
+      }
       if (event.accepted) {
         setIncomingRequests((prev) => prev.filter((req) => req.fromCode !== event.fromCode));
       }
       const hasAvatarField = 'fromAvatar' in event;
+      const hasMoodField = 'fromMood' in event;
       const incomingAvatar = hasAvatarField ? sanitizeAvatarValue(event.fromAvatar) : undefined;
+      const incomingMood = hasMoodField ? sanitizeMood(event.fromMood) : undefined;
       if (event.fromPublicKey) {
         recordPeerPublicKey(event.fromCode, event.fromPublicKey);
       }
@@ -1656,6 +1762,7 @@ export default function App() {
           code: event.fromCode,
           name: event.fromName || event.fromCode,
           avatar: incomingAvatar,
+          mood: incomingMood,
           peerPublicKey:
             event.fromPublicKey && isValidSpkiPublicKeyFormat(event.fromPublicKey)
               ? event.fromPublicKey
@@ -1676,6 +1783,7 @@ export default function App() {
             ...existing,
             name: event.fromName || existing.name,
             avatar: hasAvatarField ? incomingAvatar : existing.avatar,
+            mood: hasMoodField ? incomingMood : existing.mood,
             peerPublicKey:
               event.fromPublicKey && isValidSpkiPublicKeyFormat(event.fromPublicKey)
                 ? event.fromPublicKey
@@ -1692,6 +1800,9 @@ export default function App() {
 
     if (event.type === 'message') {
       const peerCode = event.fromCode;
+      if (blockedCodesRef.current.includes(peerCode)) {
+        return;
+      }
       const hasAvatarField = 'fromAvatar' in event;
       const incomingAvatar = hasAvatarField ? sanitizeAvatarValue(event.fromAvatar) : undefined;
       const alreadyProcessed = Boolean(
@@ -1918,6 +2029,7 @@ export default function App() {
 
     if (event.type === 'read_receipt') {
       const peerCode = event.fromCode;
+      if (blockedCodesRef.current.includes(peerCode)) return;
       const currentProfile = profileRef.current;
       if (!currentProfile || !Array.isArray(event.messageIds) || event.messageIds.length === 0) {
         return;
@@ -1960,6 +2072,7 @@ export default function App() {
 
     if (event.type === 'reaction') {
       const peerCode = event.fromCode;
+      if (blockedCodesRef.current.includes(peerCode)) return;
       setThreads((prev) => {
         const thread = prev[peerCode];
         if (!thread) return prev;
@@ -1988,6 +2101,7 @@ export default function App() {
 
     if (event.type === 'pin_message') {
       const peerCode = event.fromCode;
+      if (blockedCodesRef.current.includes(peerCode)) return;
       const pinned = Boolean(event.pinned);
       const pinnedAt =
         typeof event.pinnedAt === 'number' && Number.isFinite(event.pinnedAt) && event.pinnedAt > 0
@@ -2022,6 +2136,7 @@ export default function App() {
     }
 
     if (event.type === 'typing') {
+      if (blockedCodesRef.current.includes(event.fromCode)) return;
       applyPeerTypingState(
         event.fromCode,
         event.fromCode,
@@ -2509,6 +2624,7 @@ export default function App() {
 
     if (event.type === 'location_update') {
       const peerCode = event.fromCode;
+      if (blockedCodesRef.current.includes(peerCode)) return;
       const currentProfile = profileRef.current;
       if (!currentProfile) return;
       if (event.e2ee.senderPublicKey) {
@@ -2625,6 +2741,9 @@ export default function App() {
       event.type === 'call_signal' ||
       event.type === 'call_reaction'
     ) {
+      if (event.type === 'call_invite' && blockedCodesRef.current.includes(event.fromCode)) {
+        return;
+      }
       void handleCallEventRef.current(event);
     }
   }, [
@@ -2867,11 +2986,29 @@ export default function App() {
     nextProfile: UserProfile,
     authSession?: { account: AuthenticatedAccount; token: string }
   ) => {
-    const restoredThreads = readStoredThreads(nextProfile.code);
-    const restoredActive = readStoredActiveChat(nextProfile.code, restoredThreads);
-    const restoredScheduled = readStoredScheduled(nextProfile.code);
-    peerPublicKeysRef.current = loadCachedPeerPublicKeys(nextProfile.code);
-    void getOrInitE2EEIdentity(nextProfile.code).catch(() => {});
+    const normalizedProfile: UserProfile = {
+      ...nextProfile,
+      mood: sanitizeMood(
+        nextProfile.mood ??
+          (authSession?.account && 'mood' in authSession.account
+            ? authSession.account.mood
+            : undefined)
+      ),
+    };
+    const restoredThreads = readStoredThreads(normalizedProfile.code);
+    const restoredActive = readStoredActiveChat(normalizedProfile.code, restoredThreads);
+    const restoredScheduled = readStoredScheduled(normalizedProfile.code);
+    const mergedBlocked = mergeBlockedCodeLists(
+      readStoredBlockedCodes(normalizedProfile.code),
+      authSession?.account?.blockedCodes,
+      normalizedProfile.code
+    );
+    blockedCodesRef.current = mergedBlocked;
+    setBlockedCodes(mergedBlocked);
+    persistStoredBlockedCodes(normalizedProfile.code, mergedBlocked);
+
+    peerPublicKeysRef.current = loadCachedPeerPublicKeys(normalizedProfile.code);
+    void getOrInitE2EEIdentity(normalizedProfile.code).catch(() => {});
     threadsRef.current = restoredThreads;
     activeChatCodeRef.current = restoredActive;
     setThreads(restoredThreads);
@@ -2879,7 +3016,7 @@ export default function App() {
     setScheduledMessages(restoredScheduled);
     setScheduleNotice(null);
     setIncomingRequests([]);
-    setProfile(nextProfile);
+    setProfile(normalizedProfile);
     if (authSession) {
       setAccountCode(authSession.account.accountCode);
       setAuthToken(authSession.token);
@@ -2925,7 +3062,7 @@ export default function App() {
       persistStoredAuth(null, null);
     }
     try {
-      sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
+      sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(normalizedProfile));
     } catch {
       // Ignore storage errors
     }
@@ -2933,7 +3070,7 @@ export default function App() {
     if (pendingInviteToken && !pendingInviteError) {
       void joinGroupWithProfile(
         pendingInviteToken,
-        nextProfile,
+        normalizedProfile,
         authSession?.token ?? null
       ).catch((err: unknown) => {
         setPendingInviteError(
@@ -2972,6 +3109,8 @@ export default function App() {
     setScheduledMessages([]);
     setScheduleNotice(null);
     setIncomingRequests([]);
+    blockedCodesRef.current = [];
+    setBlockedCodes([]);
     setActiveChatCode(null);
     try {
       sessionStorage.removeItem(SESSION_PROFILE_KEY);
@@ -2987,11 +3126,12 @@ export default function App() {
   };
 
   const handleUpdateProfile = useCallback(
-    async (updates: { name: string; avatar?: string }) => {
+    async (updates: { name: string; avatar?: string; mood?: string }) => {
       const current = profileRef.current;
       if (!current) return;
       const cleanedName = updates.name.trim().slice(0, 40) || current.name;
       const cleanedAvatar = sanitizeAvatarValue(updates.avatar);
+      const cleanedMood = 'mood' in updates ? sanitizeMood(updates.mood) : current.mood;
 
       if (authTokenRef.current) {
         const res = await fetch('/api/auth/account', {
@@ -3003,6 +3143,7 @@ export default function App() {
           body: JSON.stringify({
             name: cleanedName,
             avatar: cleanedAvatar ?? null,
+            mood: cleanedMood ?? null,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -3015,6 +3156,7 @@ export default function App() {
         ...current,
         name: cleanedName,
         avatar: cleanedAvatar,
+        mood: cleanedMood,
       };
       profileRef.current = nextProfile;
       setProfile(nextProfile);
@@ -3050,11 +3192,13 @@ export default function App() {
           : current.code;
       const nextAvatar =
         'avatar' in account ? sanitizeAvatarValue(account.avatar) : current.avatar;
+      const nextMood = 'mood' in account ? sanitizeMood(account.mood) : current.mood;
 
       const nextProfile: UserProfile = {
         name: nextName,
         code: nextCode,
         avatar: nextAvatar,
+        mood: nextMood,
       };
 
       if (oldCode !== nextCode) {
@@ -3074,9 +3218,23 @@ export default function App() {
             sessionStorage.setItem(`${SESSION_SCHEDULED_PREFIX}${nextCode}`, oldScheduled);
             sessionStorage.removeItem(`${SESSION_SCHEDULED_PREFIX}${oldCode}`);
           }
+          const oldBlocked = localStorage.getItem(`${BLOCKED_CODES_PREFIX}${oldCode}`);
+          if (oldBlocked !== null) {
+            localStorage.setItem(`${BLOCKED_CODES_PREFIX}${nextCode}`, oldBlocked);
+            localStorage.removeItem(`${BLOCKED_CODES_PREFIX}${oldCode}`);
+          }
         } catch {
           // Ignore storage migration errors
         }
+        const mergedBlocked = mergeBlockedCodeLists(
+          blockedCodesRef.current,
+          account.blockedCodes,
+          nextCode
+        );
+        blockedCodesRef.current = mergedBlocked;
+        setBlockedCodes(mergedBlocked);
+        persistStoredBlockedCodes(nextCode, mergedBlocked);
+
         profileRef.current = nextProfile;
         e2eeIdentityRef.current = null;
         setProfile(nextProfile);
@@ -3087,15 +3245,35 @@ export default function App() {
         } catch {
           // Ignore storage errors
         }
-      } else if (nextName !== current.name || nextAvatar !== current.avatar) {
-        profileRef.current = nextProfile;
-        setProfile(nextProfile);
-        try {
-          sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
-        } catch {
-          // Ignore storage errors
+      } else {
+        if (Array.isArray(account.blockedCodes)) {
+          const mergedBlocked = mergeBlockedCodeLists(
+            blockedCodesRef.current,
+            account.blockedCodes,
+            nextCode
+          );
+          blockedCodesRef.current = mergedBlocked;
+          setBlockedCodes(mergedBlocked);
+          persistStoredBlockedCodes(nextCode, mergedBlocked);
+          transportRef.current?.send({
+            type: 'sync_blocked',
+            blockedCodes: mergedBlocked,
+          });
         }
-        transportRef.current?.updateProfile(nextProfile);
+        if (
+          nextName !== current.name ||
+          nextAvatar !== current.avatar ||
+          nextMood !== current.mood
+        ) {
+          profileRef.current = nextProfile;
+          setProfile(nextProfile);
+          try {
+            sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
+          } catch {
+            // Ignore storage errors
+          }
+          transportRef.current?.updateProfile(nextProfile);
+        }
       }
     },
     []
@@ -3147,6 +3325,123 @@ export default function App() {
     [hydrateGroupWithDecryption, resolvePeerPublicKey]
   );
 
+  const isBlockedDirectTarget = useCallback((targetCode: string): boolean => {
+    if (!targetCode || isGroupCode(targetCode) || threadsRef.current[targetCode]?.isGroup) {
+      return false;
+    }
+    return blockedCodesRef.current.includes(targetCode);
+  }, []);
+
+  const handleBlockNumber = useCallback(
+    (rawCode: string) => {
+      const currentProfile = profileRef.current;
+      const targetCode = rawCode.trim();
+      if (!currentProfile || !isValidFriendCode(targetCode) || targetCode === currentProfile.code) {
+        return;
+      }
+      if (blockedCodesRef.current.includes(targetCode)) return;
+
+      const nextBlocked = mergeBlockedCodeLists(
+        blockedCodesRef.current,
+        [targetCode],
+        currentProfile.code
+      );
+      blockedCodesRef.current = nextBlocked;
+      setBlockedCodes(nextBlocked);
+      persistStoredBlockedCodes(currentProfile.code, nextBlocked);
+
+      setIncomingRequests((prev) => prev.filter((req) => req.fromCode !== targetCode));
+      const timerKey = `${targetCode}:${targetCode}`;
+      if (typingClearTimersRef.current[timerKey]) {
+        window.clearTimeout(typingClearTimersRef.current[timerKey]);
+        delete typingClearTimersRef.current[timerKey];
+      }
+
+      setThreads((prev) => {
+        const existing = prev[targetCode];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [targetCode]: {
+            ...existing,
+            online: false,
+            presence: 'offline',
+            isTyping: false,
+            typingPeers: {},
+            mood: undefined,
+          },
+        };
+      });
+
+      if (callPeerCodeRef.current === targetCode) {
+        endCall(true);
+      }
+
+      transportRef.current?.send({
+        type: 'block_user',
+        targetCode,
+      });
+
+      if (authTokenRef.current) {
+        void fetch('/api/auth/account', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authTokenRef.current}`,
+          },
+          body: JSON.stringify({ blockedCodes: nextBlocked }),
+        }).catch(() => {
+          // Local block remains intact even offline
+        });
+      }
+    },
+    [endCall]
+  );
+
+  const handleUnblockNumber = useCallback((rawCode: string) => {
+    const currentProfile = profileRef.current;
+    const targetCode = rawCode.trim();
+    if (!currentProfile || !isValidFriendCode(targetCode)) return;
+    if (!blockedCodesRef.current.includes(targetCode)) return;
+
+    const nextBlocked = blockedCodesRef.current.filter((code) => code !== targetCode);
+    blockedCodesRef.current = nextBlocked;
+    setBlockedCodes(nextBlocked);
+    persistStoredBlockedCodes(currentProfile.code, nextBlocked);
+
+    transportRef.current?.send({
+      type: 'unblock_user',
+      targetCode,
+    });
+    if (threadsRef.current[targetCode]) {
+      transportRef.current?.send({ type: 'lookup', targetCode });
+    }
+
+    if (authTokenRef.current) {
+      void fetch('/api/auth/account', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authTokenRef.current}`,
+        },
+        body: JSON.stringify({ blockedCodes: nextBlocked }),
+      }).catch(() => {
+        // Local unblock remains intact even offline
+      });
+    }
+  }, []);
+
+  const handleStartCall = useCallback(
+    (peerCode: string, peerName: string, callType: CallType) => {
+      if (blockedCodesRef.current.includes(peerCode)) {
+        setScheduleNotice('Unblock this number before placing a call.');
+        return;
+      }
+      void startCall(peerCode, peerName, callType);
+    },
+    [startCall]
+  );
+
   const handleRespondToConnection = useCallback((fromCode: string, accepted: boolean) => {
     const currentProfile = profileRef.current;
     if (!currentProfile) return;
@@ -3154,11 +3449,16 @@ export default function App() {
     const req = incomingRequestsRef.current.find((r) => r.fromCode === fromCode);
     setIncomingRequests((prev) => prev.filter((r) => r.fromCode !== fromCode));
 
+    if (accepted && blockedCodesRef.current.includes(fromCode)) {
+      return;
+    }
+
     transportRef.current?.send({
       type: 'connect_response',
       fromCode: currentProfile.code,
       fromName: currentProfile.name,
       fromAvatar: currentProfile.avatar ?? null,
+      fromMood: currentProfile.mood ?? null,
       toCode: fromCode,
       accepted,
     });
@@ -3172,6 +3472,7 @@ export default function App() {
             code: fromCode,
             name: req?.fromName || existing?.name || fromCode,
             avatar: req?.fromAvatar ?? existing?.avatar,
+            mood: req?.fromMood ?? existing?.mood,
             peerPublicKey: req?.fromPublicKey ?? existing?.peerPublicKey ?? peerPublicKeysRef.current[fromCode],
             online: true,
             presence: existing?.presence === 'away' ? 'away' : 'online',
@@ -3196,6 +3497,16 @@ export default function App() {
       if (!currentProfile) return;
       if (targetCode === currentProfile.code) return;
 
+      const existing = threadsRef.current[targetCode];
+      if (blockedCodesRef.current.includes(targetCode)) {
+        if (existing) {
+          setActiveChatCode(targetCode);
+        } else {
+          setScheduleNotice(`Number ${targetCode} is blocked. Unblock it in Settings to connect.`);
+        }
+        return;
+      }
+
       // If target already sent us an incoming request, accept it immediately
       const pendingInbound = incomingRequestsRef.current.find((r) => r.fromCode === targetCode);
       if (pendingInbound) {
@@ -3203,7 +3514,6 @@ export default function App() {
         return;
       }
 
-      const existing = threadsRef.current[targetCode];
       const cleanTargetName = targetName?.trim();
 
       // If already accepted, open the existing chat directly
@@ -3245,6 +3555,7 @@ export default function App() {
         fromCode: currentProfile.code,
         fromName: currentProfile.name,
         fromAvatar: currentProfile.avatar ?? null,
+        fromMood: currentProfile.mood ?? null,
         toCode: targetCode,
         timestamp: Date.now(),
       });
@@ -3633,7 +3944,7 @@ export default function App() {
     text: string,
     options?: { replyTo?: QuotedMessageRef; fontStyle?: MessageFontStyle }
   ) => {
-    if (!profile) return;
+    if (!profile || isBlockedDirectTarget(targetCode)) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
     if (!isGroup) {
       autoRepliedPeersRef.current.delete(targetCode);
@@ -3692,7 +4003,7 @@ export default function App() {
     durationSec: number,
     options?: { replyTo?: QuotedMessageRef }
   ) => {
-    if (!profile) return;
+    if (!profile || isBlockedDirectTarget(targetCode)) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
     if (!isGroup) {
       autoRepliedPeersRef.current.delete(targetCode);
@@ -3754,7 +4065,7 @@ export default function App() {
     item: MediaItem,
     options?: { replyTo?: QuotedMessageRef }
   ) => {
-    if (!profile) return;
+    if (!profile || isBlockedDirectTarget(targetCode)) return;
     let isSafeUrl = false;
     try {
       const parsed = new URL(item.url);
@@ -3825,7 +4136,7 @@ export default function App() {
     caption?: string,
     options?: { replyTo?: QuotedMessageRef; fontStyle?: MessageFontStyle }
   ) => {
-    if (!profile) return;
+    if (!profile || isBlockedDirectTarget(targetCode)) return;
     const isLocalUpload = attachment.url.startsWith('/api/uploads/');
     let isSafeRemote = false;
     if (!isLocalUpload) {
@@ -3902,7 +4213,7 @@ export default function App() {
     sharedName?: string,
     options?: { replyTo?: QuotedMessageRef }
   ) => {
-    if (!profile || !isValidFriendCode(sharedCode)) return;
+    if (!profile || !isValidFriendCode(sharedCode) || isBlockedDirectTarget(targetCode)) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
     if (!isGroup) {
       autoRepliedPeersRef.current.delete(targetCode);
@@ -4062,7 +4373,7 @@ export default function App() {
   const handleStartChatLocMessage = useCallback(
     (targetCode: string, initialLocation: ChatLocationData): string | null => {
       const currentProfile = profileRef.current;
-      if (!currentProfile) return null;
+      if (!currentProfile || isBlockedDirectTarget(targetCode)) return null;
       const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
       if (!isGroup) {
         autoRepliedPeersRef.current.delete(targetCode);
@@ -4122,7 +4433,7 @@ export default function App() {
   const handleUpdateChatLocMessage = useCallback(
     (targetCode: string, messageId: string, nextLocation: ChatLocationData) => {
       const currentProfile = profileRef.current;
-      if (!currentProfile) return;
+      if (!currentProfile || isBlockedDirectTarget(targetCode)) return;
       const existingThread = threadsRef.current[targetCode];
       const existingMsg = existingThread?.messages.find((m) => m.id === messageId);
       if (!existingMsg) return;
@@ -4457,6 +4768,9 @@ export default function App() {
   const handleTypingChange = (targetCode: string, isTyping: boolean) => {
     if (!profile) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
+    if (!isGroup && blockedCodesRef.current.includes(targetCode)) {
+      return;
+    }
     if (isGroup) {
       transportRef.current?.send({
         type: 'group_typing',
@@ -4480,7 +4794,14 @@ export default function App() {
     (targetCode: string, text: string, scheduledAt: number) => {
       const currentProfile = profileRef.current;
       const cleanedText = text.trim().slice(0, 4000);
-      if (!currentProfile || !isValidFriendCode(targetCode) || !cleanedText) return;
+      if (
+        !currentProfile ||
+        !isValidFriendCode(targetCode) ||
+        !cleanedText ||
+        blockedCodesRef.current.includes(targetCode)
+      ) {
+        return;
+      }
       const id = createMessageId();
       const roundedAt = Math.round(scheduledAt);
       const optimistic: ScheduledMessageRecord = {
@@ -4640,7 +4961,7 @@ export default function App() {
               </div>
             </div>
           )}
-          <div className="flex-1">
+          <div className="flex min-h-0 flex-1 flex-col">
             <WelcomeScreen
               initialProfile={null}
               isDark={isDark}
@@ -4693,7 +5014,7 @@ export default function App() {
             callReactions={callReactions}
             onDismissCallNotice={dismissNotice}
             onDismissScheduleNotice={() => setScheduleNotice(null)}
-            onStartCall={startCall}
+            onStartCall={handleStartCall}
             onAcceptCall={acceptIncomingCall}
             onDeclineCall={declineIncomingCall}
             onEndCall={() => endCall(true)}
@@ -4736,12 +5057,47 @@ export default function App() {
             onRevokeGroupInvite={handleRevokeGroupInvite}
             onJoinGroupByInvite={handleJoinGroupByInvite}
             onLeaveSession={handleLeaveSession}
+            blockedCodes={blockedCodes}
+            onBlockNumber={handleBlockNumber}
+            onUnblockNumber={handleUnblockNumber}
             accountCode={accountCode}
             authToken={authToken}
             onAccountAuthenticated={(account, token) => {
               setAccountCode(account.accountCode);
               setAuthToken(token);
               persistStoredAuth(account.accountCode, token);
+              if (Array.isArray(account.blockedCodes)) {
+                const currentCode = profileRef.current?.code ?? account.friendCode;
+                const mergedBlocked = mergeBlockedCodeLists(
+                  blockedCodesRef.current,
+                  account.blockedCodes,
+                  currentCode
+                );
+                blockedCodesRef.current = mergedBlocked;
+                setBlockedCodes(mergedBlocked);
+                persistStoredBlockedCodes(currentCode, mergedBlocked);
+                transportRef.current?.send({
+                  type: 'sync_blocked',
+                  blockedCodes: mergedBlocked,
+                });
+              }
+              if ('mood' in account && profileRef.current) {
+                const nextMood = sanitizeMood(account.mood);
+                if (nextMood !== profileRef.current.mood) {
+                  const updatedProfile: UserProfile = {
+                    ...profileRef.current,
+                    mood: nextMood,
+                  };
+                  profileRef.current = updatedProfile;
+                  setProfile(updatedProfile);
+                  try {
+                    sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(updatedProfile));
+                  } catch {
+                    // Ignore storage errors
+                  }
+                  transportRef.current?.updateProfile(updatedProfile);
+                }
+              }
             }}
             onAccountUpdated={handleAccountUpdated}
             onTokenRefreshed={(token) => {

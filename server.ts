@@ -10,6 +10,7 @@ import { Pool } from 'pg';
 import { WebSocket, WebSocketServer } from 'ws';
 import { BUILTIN_EMOJI_CATALOG, EMOJI_GROUP_SET } from './src/lib/emojiData';
 import { sanitizeAvatarValue } from './src/lib/avatars';
+import { sanitizeMood } from './src/lib/mood';
 import type {
   ChatMessage,
   DispatchedScheduledMessage,
@@ -38,6 +39,7 @@ interface ClientSocket extends WebSocket {
   userCode?: string;
   userName?: string;
   userAvatar?: string;
+  userMood?: string;
   userPublicKey?: string;
   userPresence?: 'online' | 'away';
   isAlive?: boolean;
@@ -71,6 +73,8 @@ interface StoredAccountRecord {
   name: string;
   friendCode: string;
   avatar?: string;
+  mood?: string;
+  blockedCodes?: string[];
   passwordSalt: string;
   passwordHash: string;
   autoMessageConfig?: {
@@ -100,6 +104,7 @@ const UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const DATA_DIR = path.resolve(__dirname, '.data');
 const ACCOUNTS_FILE = path.resolve(DATA_DIR, 'accounts.json');
+const BLOCKED_FILE = path.resolve(DATA_DIR, 'blocked.json');
 const SCHEDULED_FILE = path.resolve(DATA_DIR, 'scheduled.json');
 const QUINN_SETTINGS_FILE = path.resolve(DATA_DIR, 'quinn-settings.json');
 const PUBLIC_KEYS_FILE = path.resolve(DATA_DIR, 'public-keys.json');
@@ -260,12 +265,31 @@ function verifySessionToken(authHeader: unknown): string | null {
   }
 }
 
+function sanitizeBlockedCodesList(raw: unknown, selfCode?: string): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.toUpperCase().trim();
+    if (!CODE_REGEX.test(cleaned)) continue;
+    if (selfCode && cleaned === selfCode) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    result.push(cleaned);
+    if (result.length >= 200) break;
+  }
+  return result;
+}
+
 function sanitizeAccount(record: StoredAccountRecord) {
   return {
     accountCode: record.accountCode,
     name: record.name,
     friendCode: record.friendCode,
     avatar: sanitizeAvatarValue(record.avatar),
+    mood: sanitizeMood(record.mood),
+    blockedCodes: sanitizeBlockedCodesList(record.blockedCodes, record.friendCode),
     autoMessageConfig: record.autoMessageConfig,
     createdAt: record.createdAt,
   };
@@ -818,6 +842,59 @@ async function startServer() {
     return sanitized;
   }
 
+  const blockedByUser = new Map<string, Set<string>>();
+  try {
+    const rawBlocked = await fs.readFile(BLOCKED_FILE, 'utf8');
+    const parsedBlocked = JSON.parse(rawBlocked) as Record<string, unknown>;
+    if (parsedBlocked && typeof parsedBlocked === 'object') {
+      for (const [ownerCode, list] of Object.entries(parsedBlocked)) {
+        const cleanOwner = ownerCode.toUpperCase().trim();
+        if (!CODE_REGEX.test(cleanOwner)) continue;
+        const sanitizedList = sanitizeBlockedCodesList(list, cleanOwner);
+        if (sanitizedList.length > 0) {
+          blockedByUser.set(cleanOwner, new Set(sanitizedList));
+        }
+      }
+    }
+  } catch {
+    // No persisted blocked-number map yet
+  }
+
+  let blockedWriteQueue: Promise<void> = Promise.resolve();
+  function persistBlocked(): Promise<void> {
+    const plain: Record<string, string[]> = {};
+    for (const [ownerCode, set] of blockedByUser.entries()) {
+      if (set.size > 0) {
+        plain[ownerCode] = Array.from(set);
+      }
+    }
+    const snapshot = JSON.stringify(plain, null, 2);
+    blockedWriteQueue = blockedWriteQueue.then(async () => {
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      const tmpPath = `${BLOCKED_FILE}.tmp`;
+      await fs.writeFile(tmpPath, snapshot, { encoding: 'utf8', mode: 0o600 });
+      await fs.rename(tmpPath, BLOCKED_FILE);
+    });
+    return blockedWriteQueue;
+  }
+
+  function isBlockedEitherWay(codeA?: string, codeB?: string): boolean {
+    if (!codeA || !codeB) return false;
+    return Boolean(blockedByUser.get(codeA)?.has(codeB) || blockedByUser.get(codeB)?.has(codeA));
+  }
+
+  function setBlockedForUser(ownerCode: string, codes: string[]): void {
+    const sanitized = sanitizeBlockedCodesList(codes, ownerCode);
+    if (sanitized.length === 0) {
+      blockedByUser.delete(ownerCode);
+    } else {
+      blockedByUser.set(ownerCode, new Set(sanitized));
+    }
+    void persistBlocked().catch(() => {
+      // Ignore persistence errors
+    });
+  }
+
   const pendingScheduled = new Map<string, ScheduledMessageRecord>();
   const dispatchedScheduled = new Map<string, DispatchedScheduledMessage>();
   const scheduledTimers = new Map<string, NodeJS.Timeout>();
@@ -942,7 +1019,8 @@ async function startServer() {
     name?: string,
     presence?: 'online' | 'away' | 'offline',
     avatar?: string,
-    publicKey?: string
+    publicKey?: string,
+    mood?: string
   ) {
     const subscribers = subscribersByTarget.get(targetCode);
     if (!subscribers) return;
@@ -951,6 +1029,7 @@ async function startServer() {
     const resolvedPublicKey = publicKey ?? publicKeysByCode.get(targetCode) ?? null;
 
     for (const subCode of subscribers) {
+      if (isBlockedEitherWay(targetCode, subCode)) continue;
       const subSocket = clientsByCode.get(subCode);
       if (subSocket) {
         sendJson(subSocket, {
@@ -958,6 +1037,7 @@ async function startServer() {
           code: targetCode,
           name,
           avatar: avatar ?? null,
+          mood: mood ?? null,
           publicKey: resolvedPublicKey,
           online,
           presence: resolvedPresence,
@@ -986,8 +1066,9 @@ async function startServer() {
     const fromName = senderSocket?.userName || record.fromName || record.fromCode;
     const fromAvatar = senderSocket?.userAvatar ?? record.fromAvatar;
 
-    const recipient = clientsByCode.get(record.toCode);
-    const delivered = Boolean(recipient && recipient.readyState === WebSocket.OPEN);
+    const blocked = isBlockedEitherWay(record.fromCode, record.toCode);
+    const recipient = blocked ? undefined : clientsByCode.get(record.toCode);
+    const delivered = Boolean(!blocked && recipient && recipient.readyState === WebSocket.OPEN);
 
     if (delivered && recipient) {
       sendJson(recipient, {
@@ -1005,7 +1086,9 @@ async function startServer() {
     }
 
     if (senderOnline && senderSocket) {
-      subscribePresence(record.fromCode, record.toCode);
+      if (!blocked) {
+        subscribePresence(record.fromCode, record.toCode);
+      }
       sendJson(senderSocket, {
         type: 'scheduled_dispatched',
         scheduled: {
@@ -1191,6 +1274,7 @@ async function startServer() {
       rawKind === 'file' ||
       rawKind === 'contact' ||
       rawKind === 'poll' ||
+      rawKind === 'location' ||
       rawKind === 'text'
         ? rawKind
         : undefined;
@@ -1293,7 +1377,8 @@ async function startServer() {
       rawKind === 'video' ||
       rawKind === 'file' ||
       rawKind === 'contact' ||
-      rawKind === 'poll'
+      rawKind === 'poll' ||
+      rawKind === 'location'
         ? rawKind
         : 'text';
     let parsedReactions: Record<string, string[]> | undefined;
@@ -1702,6 +1787,7 @@ async function startServer() {
         const code = String(event.code || '').toUpperCase().trim();
         const name = String(event.name || '').trim().slice(0, 40);
         const avatar = sanitizeAvatarValue(event.avatar);
+        const mood = sanitizeMood(event.mood);
 
         if (!CODE_REGEX.test(code) || !name) {
           sendJson(ws, {
@@ -1722,6 +1808,7 @@ async function startServer() {
         ws.userCode = code;
         ws.userName = name;
         ws.userAvatar = avatar;
+        ws.userMood = mood;
         ws.userPublicKey = publicKey;
         ws.userPresence = 'online';
         clientsByCode.set(code, ws);
@@ -1731,15 +1818,87 @@ async function startServer() {
           code,
           name,
           avatar: avatar ?? null,
+          mood: mood ?? null,
           publicKey: publicKey ?? null,
         });
-        notifyPresence(code, true, name, 'online', avatar, publicKey);
+        notifyPresence(code, true, name, 'online', avatar, publicKey, mood);
         syncScheduledForUser(ws, code);
         void syncGroupsForUser(ws, code, name, avatar);
         return;
       }
 
       if (!ws.userCode) return;
+
+      if (event.type === 'sync_blocked') {
+        const sanitized = sanitizeBlockedCodesList(event.blockedCodes, ws.userCode);
+        setBlockedForUser(ws.userCode, sanitized);
+        return;
+      }
+
+      if (event.type === 'block_user') {
+        const targetCode = String(event.targetCode || '').toUpperCase().trim();
+        if (!CODE_REGEX.test(targetCode) || targetCode === ws.userCode) return;
+        const current = blockedByUser.get(ws.userCode) ?? new Set<string>();
+        current.add(targetCode);
+        setBlockedForUser(ws.userCode, Array.from(current));
+        sendJson(ws, {
+          type: 'peer_status',
+          code: targetCode,
+          mood: null,
+          online: false,
+          presence: 'offline',
+        });
+        const targetSocket = clientsByCode.get(targetCode);
+        if (targetSocket && targetSocket.readyState === WebSocket.OPEN) {
+          sendJson(targetSocket, {
+            type: 'peer_status',
+            code: ws.userCode,
+            mood: null,
+            online: false,
+            presence: 'offline',
+          });
+        }
+        return;
+      }
+
+      if (event.type === 'unblock_user') {
+        const targetCode = String(event.targetCode || '').toUpperCase().trim();
+        if (!CODE_REGEX.test(targetCode)) return;
+        const current = blockedByUser.get(ws.userCode);
+        if (current) {
+          current.delete(targetCode);
+          setBlockedForUser(ws.userCode, Array.from(current));
+        }
+        if (!isBlockedEitherWay(ws.userCode, targetCode)) {
+          const targetSocket = clientsByCode.get(targetCode);
+          const targetOnline = Boolean(
+            targetSocket && targetSocket.readyState === WebSocket.OPEN
+          );
+          if (targetOnline && targetSocket) {
+            sendJson(ws, {
+              type: 'peer_status',
+              code: targetCode,
+              name: targetSocket.userName,
+              avatar: targetSocket.userAvatar ?? null,
+              mood: targetSocket.userMood ?? null,
+              publicKey: targetSocket.userPublicKey ?? publicKeysByCode.get(targetCode) ?? null,
+              online: true,
+              presence: targetSocket.userPresence ?? 'online',
+            });
+            sendJson(targetSocket, {
+              type: 'peer_status',
+              code: ws.userCode,
+              name: ws.userName,
+              avatar: ws.userAvatar ?? null,
+              mood: ws.userMood ?? null,
+              publicKey: ws.userPublicKey ?? publicKeysByCode.get(ws.userCode) ?? null,
+              online: true,
+              presence: ws.userPresence ?? 'online',
+            });
+          }
+        }
+        return;
+      }
 
       if (event.type === 'update_profile') {
         const nextName = String(event.name || '').trim().slice(0, 40);
@@ -1748,6 +1907,9 @@ async function startServer() {
         }
         if ('avatar' in event) {
           ws.userAvatar = sanitizeAvatarValue(event.avatar);
+        }
+        if ('mood' in event) {
+          ws.userMood = sanitizeMood(event.mood);
         }
         if ('publicKey' in event) {
           const updatedPub = registerPublicKey(ws.userCode, event.publicKey);
@@ -1774,7 +1936,8 @@ async function startServer() {
           ws.userName,
           ws.userPresence ?? 'online',
           ws.userAvatar,
-          ws.userPublicKey
+          ws.userPublicKey,
+          ws.userMood
         );
         return;
       }
@@ -1784,6 +1947,7 @@ async function startServer() {
         const publicKey = registerPublicKey(ws.userCode, event.publicKey);
         if (!CODE_REGEX.test(toCode) || !publicKey) return;
         ws.userPublicKey = publicKey;
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
         subscribePresence(ws.userCode, toCode);
         const recipient = clientsByCode.get(toCode);
         if (recipient && recipient.readyState === WebSocket.OPEN) {
@@ -1805,7 +1969,8 @@ async function startServer() {
           ws.userName,
           presence,
           ws.userAvatar,
-          ws.userPublicKey
+          ws.userPublicKey,
+          ws.userMood
         );
         return;
       }
@@ -1813,6 +1978,18 @@ async function startServer() {
       if (event.type === 'lookup') {
         const targetCode = String(event.targetCode || '').toUpperCase().trim();
         if (!CODE_REGEX.test(targetCode)) return;
+
+        if (isBlockedEitherWay(ws.userCode, targetCode)) {
+          sendJson(ws, {
+            type: 'peer_status',
+            code: targetCode,
+            mood: null,
+            publicKey: null,
+            online: false,
+            presence: 'offline',
+          });
+          return;
+        }
 
         subscribePresence(ws.userCode, targetCode);
 
@@ -1825,6 +2002,7 @@ async function startServer() {
           code: targetCode,
           name: targetSocket?.userName,
           avatar: targetSocket?.userAvatar ?? null,
+          mood: targetSocket?.userMood ?? null,
           publicKey: targetPubKey,
           online: targetOnline,
           presence: targetOnline ? (targetSocket?.userPresence ?? 'online') : 'offline',
@@ -1837,6 +2015,15 @@ async function startServer() {
         const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
         if (!CODE_REGEX.test(toCode)) return;
 
+        if (isBlockedEitherWay(ws.userCode, toCode)) {
+          sendJson(ws, {
+            type: 'connect_ack',
+            toCode,
+            delivered: false,
+          });
+          return;
+        }
+
         subscribePresence(ws.userCode, toCode);
         const recipient = clientsByCode.get(toCode);
         const delivered = Boolean(recipient && recipient.readyState === WebSocket.OPEN);
@@ -1848,6 +2035,7 @@ async function startServer() {
             fromCode: ws.userCode,
             fromName: ws.userName || ws.userCode,
             fromAvatar: ws.userAvatar ?? null,
+            fromMood: ws.userMood ?? null,
             fromPublicKey: ws.userPublicKey ?? publicKeysByCode.get(ws.userCode) ?? null,
             toCode,
             timestamp,
@@ -1866,6 +2054,7 @@ async function startServer() {
         const toCode = String(event.toCode || '').toUpperCase().trim();
         const accepted = Boolean(event.accepted);
         if (!CODE_REGEX.test(toCode)) return;
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
 
         subscribePresence(ws.userCode, toCode);
         const requester = clientsByCode.get(toCode);
@@ -1875,6 +2064,7 @@ async function startServer() {
             fromCode: ws.userCode,
             fromName: ws.userName || ws.userCode,
             fromAvatar: ws.userAvatar ?? null,
+            fromMood: ws.userMood ?? null,
             fromPublicKey: ws.userPublicKey ?? publicKeysByCode.get(ws.userCode) ?? null,
             toCode,
             accepted,
@@ -1891,6 +2081,16 @@ async function startServer() {
         const e2ee = sanitizeE2EEEnvelope(event.e2ee);
 
         if (!CODE_REGEX.test(toCode) || !id) return;
+
+        if (isBlockedEitherWay(ws.userCode, toCode)) {
+          sendJson(ws, {
+            type: 'message_ack',
+            id,
+            toCode,
+            delivered: false,
+          });
+          return;
+        }
 
         subscribePresence(ws.userCode, toCode);
         const recipient = clientsByCode.get(toCode);
@@ -2052,6 +2252,7 @@ async function startServer() {
         const action = event.action === 'remove' ? 'remove' : 'add';
 
         if (!CODE_REGEX.test(toCode) || !messageId || !emoji || emoji.length > 32) return;
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
 
         const recipient = clientsByCode.get(toCode);
         if (recipient && recipient.readyState === WebSocket.OPEN) {
@@ -2070,6 +2271,7 @@ async function startServer() {
       if (event.type === 'typing') {
         const toCode = String(event.toCode || '').toUpperCase().trim();
         const isTyping = Boolean(event.isTyping);
+        if (!CODE_REGEX.test(toCode) || isBlockedEitherWay(ws.userCode, toCode)) return;
         const recipient = clientsByCode.get(toCode);
 
         if (recipient && recipient.readyState === WebSocket.OPEN) {
@@ -2087,6 +2289,7 @@ async function startServer() {
       if (event.type === 'read_receipt') {
         const toCode = String(event.toCode || '').toUpperCase().trim();
         if (!CODE_REGEX.test(toCode) || toCode === ws.userCode) return;
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
 
         const rawIds = Array.isArray(event.messageIds) ? event.messageIds : [];
         const messageIds: string[] = [];
@@ -2125,6 +2328,7 @@ async function startServer() {
         if (!CODE_REGEX.test(toCode) || toCode === ws.userCode || !messageId || messageId.length > 80) {
           return;
         }
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
 
         const pinned = Boolean(event.pinned);
         const now = Date.now();
@@ -2158,6 +2362,16 @@ async function startServer() {
         const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
         if (!CODE_REGEX.test(toCode) || !callId) return;
 
+        if (isBlockedEitherWay(ws.userCode, toCode)) {
+          sendJson(ws, {
+            type: 'call_ack',
+            callId,
+            toCode,
+            delivered: false,
+          });
+          return;
+        }
+
         subscribePresence(ws.userCode, toCode);
         const recipient = clientsByCode.get(toCode);
         const delivered = Boolean(recipient && recipient.readyState === WebSocket.OPEN);
@@ -2190,6 +2404,7 @@ async function startServer() {
         const accepted = Boolean(event.accepted);
         const reason = event.reason === 'busy' ? 'busy' : 'declined';
         if (!CODE_REGEX.test(toCode) || !callId) return;
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
 
         const recipient = clientsByCode.get(toCode);
         if (recipient && recipient.readyState === WebSocket.OPEN) {
@@ -2236,6 +2451,7 @@ async function startServer() {
         if (!CODE_REGEX.test(toCode) || !callId || !event.signal || typeof event.signal !== 'object') {
           return;
         }
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
 
         const recipient = clientsByCode.get(toCode);
         if (recipient && recipient.readyState === WebSocket.OPEN) {
@@ -2257,6 +2473,7 @@ async function startServer() {
         if (!CODE_REGEX.test(toCode) || !callId || !emoji || emoji.length > 32) {
           return;
         }
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
 
         const recipient = clientsByCode.get(toCode);
         if (recipient && recipient.readyState === WebSocket.OPEN) {
@@ -2293,6 +2510,14 @@ async function startServer() {
             type: 'scheduled_error',
             id: id || undefined,
             message: 'Invalid scheduled recipient or message identifier.',
+          });
+          return;
+        }
+        if (isBlockedEitherWay(ws.userCode, toCode)) {
+          sendJson(ws, {
+            type: 'scheduled_error',
+            id,
+            message: 'Cannot schedule a message to a blocked Friend Code.',
           });
           return;
         }
@@ -2639,6 +2864,7 @@ async function startServer() {
         if (!CODE_REGEX.test(toCode) || !messageId || messageId.length > 80 || !e2ee) {
           return;
         }
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
         const recipient = clientsByCode.get(toCode);
         if (recipient && recipient.readyState === WebSocket.OPEN) {
           sendJson(recipient, {
@@ -2706,7 +2932,8 @@ async function startServer() {
           ws.userName,
           'offline',
           ws.userAvatar,
-          ws.userPublicKey
+          ws.userPublicKey,
+          undefined
         );
         for (const [target, subs] of subscribersByTarget.entries()) {
           subs.delete(closedCode);
@@ -3464,6 +3691,8 @@ async function startServer() {
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 40) : '';
     const friendCode = String(body.friendCode || '').toUpperCase().trim();
     const avatar = sanitizeAvatarValue(body.avatar);
+    const mood = sanitizeMood(body.mood);
+    const blockedCodes = sanitizeBlockedCodesList(body.blockedCodes, friendCode);
     const password = typeof body.password === 'string' ? body.password : '';
     const autoMessageConfig = sanitizeAutoMessageConfig(body.autoMessageConfig);
 
@@ -3515,6 +3744,8 @@ async function startServer() {
         name,
         friendCode,
         avatar,
+        mood,
+        blockedCodes,
         passwordSalt,
         passwordHash,
         autoMessageConfig,
@@ -3522,6 +3753,9 @@ async function startServer() {
         updatedAt: now,
       };
       accountsByCode.set(accountCode, record);
+      if (blockedCodes.length > 0) {
+        setBlockedForUser(friendCode, blockedCodes);
+      }
       await persistAccounts();
 
       const token = signSessionToken(accountCode);
@@ -3688,6 +3922,14 @@ async function startServer() {
     }
     if ('avatar' in body) {
       record.avatar = nextAvatar;
+    }
+    if ('mood' in body) {
+      record.mood = sanitizeMood(body.mood);
+    }
+    if ('blockedCodes' in body && Array.isArray(body.blockedCodes)) {
+      const sanitizedBlocked = sanitizeBlockedCodesList(body.blockedCodes, record.friendCode);
+      record.blockedCodes = sanitizedBlocked;
+      setBlockedForUser(record.friendCode, sanitizedBlocked);
     }
     if (body.autoMessageConfig !== undefined) {
       const cleanedAuto = sanitizeAutoMessageConfig(body.autoMessageConfig);

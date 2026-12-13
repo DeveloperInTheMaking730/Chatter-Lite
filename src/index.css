@@ -18,7 +18,7 @@
   html,
   body,
   #root {
-    height: 100%;
+    min-height: 100%;
     font-family: var(--font-sans);
   }
 
@@ -40,8 +40,8 @@
 
   @media (prefers-reduced-motion: no-preference) {
     :where(button, [role="button"]):not(:disabled):not([aria-disabled="true"]):not([data-no-press-scale]):not(svg *) {
-      transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, scale;
-      transition-duration: 150ms;
+      transition-property: scale;
+      transition-duration: 130ms;
       transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
     }
 
@@ -245,14 +245,6 @@
   }
 }
 
-@layer utilities {
-  .transition-colors {
-    transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, scale;
-    transition-duration: 150ms;
-    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-  }
-}
-
 .ui-press-subtle {
   transition:
     transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -366,6 +358,97 @@
     inset 0 0 0 6px rgba(82, 114, 152, 0.78),
     inset 0 0 28px 8px rgba(82, 114, 152, 0.42);
   animation: incoming-call-border-flash 1.05s ease-in-out infinite;
+}
+
+@keyframes doodle-drift-a {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(38px, -22px, 0) rotate(7deg);
+  }
+  50% {
+    transform: translate3d(74px, 12px, 0) rotate(-4deg);
+  }
+  75% {
+    transform: translate3d(26px, 28px, 0) rotate(5deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+@keyframes doodle-drift-b {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(-42px, 18px, 0) rotate(-6deg);
+  }
+  50% {
+    transform: translate3d(-76px, -16px, 0) rotate(5deg);
+  }
+  75% {
+    transform: translate3d(-24px, -30px, 0) rotate(-4deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+@keyframes doodle-drift-c {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  33% {
+    transform: translate3d(52px, 26px, 0) rotate(8deg);
+  }
+  66% {
+    transform: translate3d(-32px, 42px, 0) rotate(-7deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+@keyframes doodle-drift-d {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  33% {
+    transform: translate3d(-48px, -24px, 0) rotate(-8deg);
+  }
+  66% {
+    transform: translate3d(36px, -36px, 0) rotate(6deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+.bg-doodles-surface {
+  color: var(--doodle-color-light, hsla(234, 65%, 34%, 0.15));
+  contain: layout style paint;
+}
+
+html.dark .bg-doodles-surface {
+  color: var(--doodle-color-dark, hsla(234, 65%, 76%, 0.13));
+}
+
+.animate-doodle-drift-a {
+  animation: doodle-drift-a 34s ease-in-out infinite;
+}
+
+.animate-doodle-drift-b {
+  animation: doodle-drift-b 38s ease-in-out infinite;
+}
+
+.animate-doodle-drift-c {
+  animation: doodle-drift-c 42s ease-in-out infinite;
+}
+
+.animate-doodle-drift-d {
+  animation: doodle-drift-d 46s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

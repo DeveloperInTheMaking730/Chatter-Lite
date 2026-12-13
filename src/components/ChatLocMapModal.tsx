@@ -174,6 +174,11 @@ export default function ChatLocMapModal({
     return pts;
   }, [peerLocation]);
 
+  const trailCoordsRef = useRef(trailCoords);
+  trailCoordsRef.current = trailCoords;
+  const peerTrailCoordsRef = useRef(peerTrailCoords);
+  peerTrailCoordsRef.current = peerTrailCoords;
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -231,7 +236,7 @@ export default function ChatLocMapModal({
               properties: {},
               geometry: {
                 type: 'LineString',
-                coordinates: trailCoords,
+                coordinates: trailCoordsRef.current,
               },
             },
           });
@@ -277,7 +282,7 @@ export default function ChatLocMapModal({
               properties: {},
               geometry: {
                 type: 'LineString',
-                coordinates: peerTrailCoords,
+                coordinates: peerTrailCoordsRef.current,
               },
             },
           });
@@ -308,7 +313,12 @@ export default function ChatLocMapModal({
           layout?: Record<string, unknown>;
         }>;
         const has3dLayer = styleLayers.some((layer) => layer.type === 'fill-extrusion');
-        if (!has3dLayer && styleSpec?.sources && 'openmaptiles' in styleSpec.sources) {
+        if (
+          !has3dLayer &&
+          !map.getLayer('chatloc-3d-buildings') &&
+          styleSpec?.sources &&
+          'openmaptiles' in styleSpec.sources
+        ) {
           const firstSymbolLayer = styleLayers.find(
             (l) => l.type === 'symbol' && l.layout && 'text-field' in l.layout
           )?.id;
@@ -492,6 +502,11 @@ export default function ChatLocMapModal({
         .addTo(map);
       peerRenderedPosRef.current = { lat: peerLocation.lat, lng: peerLocation.lng };
       return;
+    }
+
+    const peerBadgeEl = peerMarkerRef.current.getElement().firstElementChild;
+    if (peerBadgeEl && peerBadgeEl.textContent !== peerLabel) {
+      peerBadgeEl.textContent = peerLabel;
     }
 
     const from = peerRenderedPosRef.current ?? {

@@ -43,7 +43,12 @@ import type {
   QuinnAutomationSettings,
   UserProfile,
 } from '../types/chat';
+import { BackgroundDoodles } from './BackgroundDoodles';
 import { NumericKeypad } from './NumericKeypad';
+import {
+  DOODLE_PREFS_EVENT,
+  readInitialAppPreferences,
+} from './SettingsPanels';
 import { UserAvatar } from './UserAvatar';
 
 interface WelcomeScreenProps {
@@ -107,8 +112,37 @@ export function WelcomeScreen({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [doodlePrefs, setDoodlePrefs] = useState(() => {
+    const prefs = readInitialAppPreferences();
+    return {
+      enabled: prefs.doodlesEnabled,
+      density: prefs.doodleDensity,
+      motion: prefs.doodleMotion,
+      hue: prefs.doodleHue,
+      saturation: prefs.doodleSaturation,
+    };
+  });
   const copiedCodeTimerRef = useRef<number | null>(null);
   const copiedLoginTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const syncDoodles = () => {
+      const prefs = readInitialAppPreferences();
+      setDoodlePrefs({
+        enabled: prefs.doodlesEnabled,
+        density: prefs.doodleDensity,
+        motion: prefs.doodleMotion,
+        hue: prefs.doodleHue,
+        saturation: prefs.doodleSaturation,
+      });
+    };
+    window.addEventListener(DOODLE_PREFS_EVENT, syncDoodles);
+    window.addEventListener('storage', syncDoodles);
+    return () => {
+      window.removeEventListener(DOODLE_PREFS_EVENT, syncDoodles);
+      window.removeEventListener('storage', syncDoodles);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -207,7 +241,12 @@ export function WelcomeScreen({
         }
       }
       setError(null);
-      onEnter({ name: trimmedName, code: cleanCode, avatar });
+      onEnter({
+        name: trimmedName,
+        code: cleanCode,
+        avatar,
+        mood: initialProfile?.mood,
+      });
       return;
     }
 
@@ -294,6 +333,7 @@ export function WelcomeScreen({
           name: data.account.name,
           code: data.account.friendCode,
           avatar: data.account.avatar,
+          mood: data.account.mood,
         },
         { account: data.account, token: data.token }
       );
@@ -305,8 +345,15 @@ export function WelcomeScreen({
   };
 
   return (
-    <div className="flex min-h-dvh flex-col justify-between bg-slate-50 px-4 py-6 sm:px-6 sm:py-10 dark:bg-slate-950">
-      <header className="relative mx-auto flex w-full max-w-5xl items-center justify-between gap-4 sm:gap-8">
+    <div className="relative flex flex-1 flex-col justify-between overflow-x-hidden bg-slate-50 px-4 py-6 sm:px-6 sm:py-10 dark:bg-slate-950">
+      <BackgroundDoodles
+        enabled={doodlePrefs.enabled}
+        density={doodlePrefs.density}
+        motion={doodlePrefs.motion}
+        hue={doodlePrefs.hue}
+        saturation={doodlePrefs.saturation}
+      />
+      <header className="relative z-10 mx-auto flex w-full max-w-5xl items-center justify-between gap-4 sm:gap-8">
         <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
           Chatter Lite
         </span>
@@ -363,7 +410,7 @@ export function WelcomeScreen({
         </div>
       </header>
 
-      <main className="mx-auto my-auto grid w-full max-w-5xl grid-cols-1 items-center gap-8 py-8 sm:gap-12 sm:py-12 lg:grid-cols-12">
+      <main className="relative z-10 mx-auto my-auto grid w-full max-w-5xl grid-cols-1 items-center gap-8 py-8 sm:gap-12 sm:py-12 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-5">
           <h1
             className="text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-4xl"
@@ -497,6 +544,7 @@ export function WelcomeScreen({
                       name: createdAuth.account.name,
                       code: createdAuth.account.friendCode,
                       avatar: createdAuth.account.avatar,
+                      mood: createdAuth.account.mood,
                     },
                     createdAuth
                   )
@@ -980,7 +1028,7 @@ export function WelcomeScreen({
         </div>
       </main>
 
-      <footer className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+      <footer className="relative z-10 mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
         <span>Chatter Lite · Private 1-on-1 messaging</span>
         <span>Made by Riddhimaan Dev and Krithikesh Sarkar</span>
       </footer>

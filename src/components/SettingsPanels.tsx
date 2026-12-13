@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
+  Ban,
   Bell,
   Check,
   Clock,
@@ -44,7 +45,8 @@ import {
   stopRingtonePreview,
   type RingtoneId,
 } from '../lib/ringtones';
-import type { AutoMessageConfig, UserProfile } from '../types/chat';
+import { isValidFriendCode, normalizeFriendCode } from '../lib/friendCode';
+import type { AutoMessageConfig, ChatThread, UserProfile } from '../types/chat';
 import { MessageSoundLibraryPanel } from './MessageSoundLibraryPanel';
 import type { QuickMessagesViewMode } from './QuickMessagePanel';
 import { RingtoneLibraryPanel } from './RingtoneLibraryPanel';
@@ -54,6 +56,28 @@ import type { VoiceVisualizerStyle } from './VoiceWaveformVisualizer';
 export const MIN_VOICE_LINE_DENSITY = 12;
 export const MAX_VOICE_LINE_DENSITY = 64;
 export const DEFAULT_VOICE_LINE_DENSITY = 28;
+
+export const MIN_DOODLE_DENSITY = 1;
+export const MAX_DOODLE_DENSITY = 5;
+export const DEFAULT_DOODLE_DENSITY = 2;
+export const MIN_DOODLE_HUE = 0;
+export const MAX_DOODLE_HUE = 360;
+export const DEFAULT_DOODLE_HUE = 234;
+export const MIN_DOODLE_SATURATION = 0;
+export const MAX_DOODLE_SATURATION = 100;
+export const DEFAULT_DOODLE_SATURATION = 65;
+export const DOODLE_DENSITY_LABELS = ['Sparse', 'Light', 'Balanced', 'Cozy', 'Crowded'] as const;
+export const DOODLE_COLOR_PRESETS = [
+  { id: 'indigo', label: 'Indigo', hue: 234, saturation: 65 },
+  { id: 'sky', label: 'Sky', hue: 204, saturation: 82 },
+  { id: 'teal', label: 'Teal', hue: 174, saturation: 72 },
+  { id: 'emerald', label: 'Emerald', hue: 150, saturation: 66 },
+  { id: 'amber', label: 'Amber', hue: 36, saturation: 86 },
+  { id: 'rose', label: 'Rose', hue: 346, saturation: 78 },
+  { id: 'violet', label: 'Violet', hue: 272, saturation: 70 },
+  { id: 'slate', label: 'Slate', hue: 220, saturation: 10 },
+] as const;
+export const DOODLE_PREFS_EVENT = 'chatterlite-doodle-prefs-changed';
 
 const HOLD_SPACE_VOICE_STORAGE_KEY = 'chatterlite_hold_space_voice_v1';
 const ASK_BEFORE_SPACE_VOICE_STORAGE_KEY = 'chatterlite_ask_before_space_voice_v1';
@@ -70,6 +94,11 @@ const RINGTONE_VOLUME_STORAGE_KEY = 'chatterlite_ringtone_volume_v1';
 const RINGBACK_ENABLED_STORAGE_KEY = 'chatterlite_ringback_enabled_v1';
 const MESSAGE_SOUND_ID_STORAGE_KEY = 'chatterlite_message_sound_id_v1';
 const MESSAGE_SOUND_VOLUME_STORAGE_KEY = 'chatterlite_message_sound_volume_v1';
+const DOODLES_ENABLED_STORAGE_KEY = 'chatterlite_doodles_enabled_v1';
+const DOODLE_DENSITY_STORAGE_KEY = 'chatterlite_doodle_density_v1';
+const DOODLE_MOTION_STORAGE_KEY = 'chatterlite_doodle_motion_v1';
+const DOODLE_HUE_STORAGE_KEY = 'chatterlite_doodle_hue_v1';
+const DOODLE_SATURATION_STORAGE_KEY = 'chatterlite_doodle_saturation_v1';
 const PER_CHAT_SETTINGS_STORAGE_KEY = 'chatterlite_per_chat_settings_v1';
 
 export interface AppPreferences {
@@ -88,6 +117,11 @@ export interface AppPreferences {
   ringbackEnabled: boolean;
   messageSoundId: MessageSoundId;
   messageSoundVolume: number;
+  doodlesEnabled: boolean;
+  doodleDensity: number;
+  doodleMotion: boolean;
+  doodleHue: number;
+  doodleSaturation: number;
 }
 
 export interface ChatPreferencesOverride {
@@ -117,6 +151,21 @@ export function clampVoiceLineDensity(value: number): number {
   return Math.max(MIN_VOICE_LINE_DENSITY, Math.min(MAX_VOICE_LINE_DENSITY, Math.round(value)));
 }
 
+export function clampDoodleDensity(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_DOODLE_DENSITY;
+  return Math.max(MIN_DOODLE_DENSITY, Math.min(MAX_DOODLE_DENSITY, Math.round(value)));
+}
+
+export function clampDoodleHue(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_DOODLE_HUE;
+  return Math.max(MIN_DOODLE_HUE, Math.min(MAX_DOODLE_HUE, Math.round(value)));
+}
+
+export function clampDoodleSaturation(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_DOODLE_SATURATION;
+  return Math.max(MIN_DOODLE_SATURATION, Math.min(MAX_DOODLE_SATURATION, Math.round(value)));
+}
+
 export function readInitialAppPreferences(): AppPreferences {
   try {
     const holdSpaceRaw = localStorage.getItem(HOLD_SPACE_VOICE_STORAGE_KEY);
@@ -134,6 +183,11 @@ export function readInitialAppPreferences(): AppPreferences {
     const ringbackRaw = localStorage.getItem(RINGBACK_ENABLED_STORAGE_KEY);
     const messageSoundIdRaw = localStorage.getItem(MESSAGE_SOUND_ID_STORAGE_KEY);
     const messageSoundVolRaw = localStorage.getItem(MESSAGE_SOUND_VOLUME_STORAGE_KEY);
+    const doodlesEnabledRaw = localStorage.getItem(DOODLES_ENABLED_STORAGE_KEY);
+    const doodleDensityRaw = localStorage.getItem(DOODLE_DENSITY_STORAGE_KEY);
+    const doodleMotionRaw = localStorage.getItem(DOODLE_MOTION_STORAGE_KEY);
+    const doodleHueRaw = localStorage.getItem(DOODLE_HUE_STORAGE_KEY);
+    const doodleSaturationRaw = localStorage.getItem(DOODLE_SATURATION_STORAGE_KEY);
 
     return {
       holdSpaceToRecord: holdSpaceRaw === null ? true : holdSpaceRaw === 'true',
@@ -159,6 +213,16 @@ export function readInitialAppPreferences(): AppPreferences {
       messageSoundVolume: messageSoundVolRaw
         ? clampMessageSoundVolume(Number(messageSoundVolRaw))
         : DEFAULT_MESSAGE_SOUND_VOLUME,
+      doodlesEnabled: doodlesEnabledRaw !== 'false',
+      doodleDensity: doodleDensityRaw
+        ? clampDoodleDensity(Number(doodleDensityRaw))
+        : DEFAULT_DOODLE_DENSITY,
+      doodleMotion: doodleMotionRaw !== 'false',
+      doodleHue: doodleHueRaw !== null ? clampDoodleHue(Number(doodleHueRaw)) : DEFAULT_DOODLE_HUE,
+      doodleSaturation:
+        doodleSaturationRaw !== null
+          ? clampDoodleSaturation(Number(doodleSaturationRaw))
+          : DEFAULT_DOODLE_SATURATION,
     };
   } catch {
     return {
@@ -177,6 +241,11 @@ export function readInitialAppPreferences(): AppPreferences {
       ringbackEnabled: true,
       messageSoundId: DEFAULT_MESSAGE_SOUND_ID,
       messageSoundVolume: DEFAULT_MESSAGE_SOUND_VOLUME,
+      doodlesEnabled: true,
+      doodleDensity: DEFAULT_DOODLE_DENSITY,
+      doodleMotion: true,
+      doodleHue: DEFAULT_DOODLE_HUE,
+      doodleSaturation: DEFAULT_DOODLE_SATURATION,
     };
   }
 }
@@ -231,6 +300,26 @@ export function persistAppPreference<K extends keyof AppPreferences>(
         break;
       case 'messageSoundVolume':
         localStorage.setItem(MESSAGE_SOUND_VOLUME_STORAGE_KEY, String(value));
+        break;
+      case 'doodlesEnabled':
+        localStorage.setItem(DOODLES_ENABLED_STORAGE_KEY, String(value));
+        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
+        break;
+      case 'doodleDensity':
+        localStorage.setItem(DOODLE_DENSITY_STORAGE_KEY, String(value));
+        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
+        break;
+      case 'doodleMotion':
+        localStorage.setItem(DOODLE_MOTION_STORAGE_KEY, String(value));
+        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
+        break;
+      case 'doodleHue':
+        localStorage.setItem(DOODLE_HUE_STORAGE_KEY, String(value));
+        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
+        break;
+      case 'doodleSaturation':
+        localStorage.setItem(DOODLE_SATURATION_STORAGE_KEY, String(value));
+        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
         break;
     }
   } catch {
@@ -332,6 +421,11 @@ export function resolveEffectiveChatSettings(
       ringbackEnabled: appPrefs.ringbackEnabled,
       messageSoundId: override?.messageSoundId ?? appPrefs.messageSoundId,
       messageSoundVolume: appPrefs.messageSoundVolume,
+      doodlesEnabled: appPrefs.doodlesEnabled,
+      doodleDensity: appPrefs.doodleDensity,
+      doodleMotion: appPrefs.doodleMotion,
+      doodleHue: appPrefs.doodleHue,
+      doodleSaturation: appPrefs.doodleSaturation,
       shoulderSurfingGuard: override?.shoulderSurfingGuard ?? false,
     },
   };
@@ -424,6 +518,8 @@ interface AppSettingsModalProps {
   compactMode: boolean;
   isFullscreen: boolean;
   appPrefs: AppPreferences;
+  blockedCodes: string[];
+  threads?: Record<string, ChatThread>;
   onClose: () => void;
   onOpenProfileModal: () => void;
   onOpenAccountModal: () => void;
@@ -434,6 +530,8 @@ interface AppSettingsModalProps {
   onToggleCompactMode: () => void;
   onToggleFullscreen: () => void;
   onUpdateAppPref: <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => void;
+  onBlockNumber: (code: string) => void;
+  onUnblockNumber: (code: string) => void;
   onLeaveSession: () => void;
 }
 
@@ -447,6 +545,8 @@ export function AppSettingsModal({
   compactMode,
   isFullscreen,
   appPrefs,
+  blockedCodes,
+  threads,
   onClose,
   onOpenProfileModal,
   onOpenAccountModal,
@@ -457,18 +557,39 @@ export function AppSettingsModal({
   onToggleCompactMode,
   onToggleFullscreen,
   onUpdateAppPref,
+  onBlockNumber,
+  onUnblockNumber,
   onLeaveSession,
 }: AppSettingsModalProps) {
   const [notifPermission, setNotifPermission] = useState<CallNotificationPermissionState>(
     getCallNotificationPermission
   );
   const [testAlertSent, setTestAlertSent] = useState(false);
+  const [blockCodeInput, setBlockCodeInput] = useState('');
+  const [blockInputError, setBlockInputError] = useState<string | null>(null);
+  const doodlePadRef = useRef<HTMLDivElement | null>(null);
+  const isDraggingPadRef = useRef(false);
+
+  const updateDoodlePaletteFromPoint = (clientX: number, clientY: number) => {
+    const pad = doodlePadRef.current;
+    if (!pad || !appPrefs.doodlesEnabled) return;
+    const rect = pad.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const ratioX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const ratioY = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    const nextHue = clampDoodleHue(ratioX * 360);
+    const nextSaturation = clampDoodleSaturation((1 - ratioY) * 100);
+    onUpdateAppPref('doodleHue', nextHue);
+    onUpdateAppPref('doodleSaturation', nextSaturation);
+  };
 
   useEffect(() => {
     if (!isOpen) {
       stopRingtonePreview();
       stopMessageSoundPreview();
       setTestAlertSent(false);
+      setBlockCodeInput('');
+      setBlockInputError(null);
       return;
     }
     setNotifPermission(getCallNotificationPermission());
@@ -663,6 +784,306 @@ export function AppSettingsModal({
                   <span>{isFullscreen ? 'Exit' : 'Enter'}</span>
                   <kbd className="font-mono text-[10px] text-slate-400">F11</kbd>
                 </button>
+              </div>
+            </div>
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
+          {/* Background Doodles */}
+          <section className="space-y-1">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Background Doodles
+            </h3>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              <SettingSwitchRow
+                label="Show Background Doodles"
+                description="Subtle illustrated doodles behind chats and welcome screens"
+                checked={appPrefs.doodlesEnabled}
+                onToggle={() =>
+                  onUpdateAppPref('doodlesEnabled', !appPrefs.doodlesEnabled)
+                }
+              />
+
+              <div className={`space-y-1.5 py-2.5 ${appPrefs.doodlesEnabled ? '' : 'opacity-50'}`}>
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="app-doodle-density-slider"
+                    className="text-xs font-semibold text-slate-800 dark:text-slate-100"
+                  >
+                    Doodle Crowdedness
+                  </label>
+                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    {DOODLE_DENSITY_LABELS[clampDoodleDensity(appPrefs.doodleDensity) - 1]}
+                  </span>
+                </div>
+                <input
+                  id="app-doodle-density-slider"
+                  type="range"
+                  min={MIN_DOODLE_DENSITY}
+                  max={MAX_DOODLE_DENSITY}
+                  step={1}
+                  disabled={!appPrefs.doodlesEnabled}
+                  value={appPrefs.doodleDensity}
+                  onChange={(e) =>
+                    onUpdateAppPref('doodleDensity', clampDoodleDensity(Number(e.target.value)))
+                  }
+                  aria-label="Background doodle crowdedness"
+                  className="h-2 w-full cursor-pointer accent-blue-600 disabled:cursor-not-allowed"
+                />
+                <div className="flex justify-between text-[10px] text-slate-400 dark:text-slate-500">
+                  <span>Sparse</span>
+                  <span>Balanced</span>
+                  <span>Crowded</span>
+                </div>
+              </div>
+
+              <SettingSwitchRow
+                label="Move Doodles Across Screen"
+                description="Slowly float background doodles across the workspace"
+                checked={appPrefs.doodleMotion}
+                disabled={!appPrefs.doodlesEnabled}
+                onToggle={() =>
+                  onUpdateAppPref('doodleMotion', !appPrefs.doodleMotion)
+                }
+              />
+
+              <div
+                data-testid="doodle-color-palette"
+                className={`space-y-3 py-3 ${appPrefs.doodlesEnabled ? '' : 'opacity-50 pointer-events-none'}`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      Doodle Color Palette
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Customize hue and saturation across chats and welcome screen
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span
+                      data-testid="doodle-palette-readout"
+                      className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200 tabular-nums"
+                    >
+                      {appPrefs.doodleHue}° · {appPrefs.doodleSaturation}%
+                    </span>
+                    {(appPrefs.doodleHue !== DEFAULT_DOODLE_HUE ||
+                      appPrefs.doodleSaturation !== DEFAULT_DOODLE_SATURATION) && (
+                      <button
+                        type="button"
+                        disabled={!appPrefs.doodlesEnabled}
+                        onClick={() => {
+                          onUpdateAppPref('doodleHue', DEFAULT_DOODLE_HUE);
+                          onUpdateAppPref('doodleSaturation', DEFAULT_DOODLE_SATURATION);
+                        }}
+                        className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-[10px] font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        <span>Reset</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Mini Preview + Preset Swatches */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div
+                    role="group"
+                    aria-label="Doodle color presets"
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    {DOODLE_COLOR_PRESETS.map((preset) => {
+                      const isActive =
+                        Math.abs(appPrefs.doodleHue - preset.hue) <= 4 &&
+                        Math.abs(appPrefs.doodleSaturation - preset.saturation) <= 4;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={!appPrefs.doodlesEnabled}
+                          aria-label={`${preset.label} doodle palette`}
+                          aria-pressed={isActive}
+                          title={`${preset.label} (${preset.hue}°, ${preset.saturation}%)`}
+                          onClick={() => {
+                            onUpdateAppPref('doodleHue', preset.hue);
+                            onUpdateAppPref('doodleSaturation', preset.saturation);
+                          }}
+                          style={{
+                            backgroundColor: `hsl(${preset.hue}, ${preset.saturation}%, ${
+                              isDark ? 64 : 46
+                            }%)`,
+                          }}
+                          className={`relative h-6 w-6 rounded-full border transition-transform hover:scale-110 ${
+                            isActive
+                              ? 'border-slate-900 ring-2 ring-blue-500 ring-offset-1 dark:border-white dark:ring-offset-slate-900'
+                              : 'border-black/15 dark:border-white/20'
+                          }`}
+                        >
+                          {isActive && (
+                            <Check className="mx-auto h-3 w-3 text-white drop-shadow" strokeWidth={2.8} />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Live Swatch Preview Chip */}
+                  <div
+                    aria-label="Doodle palette preview"
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 dark:border-slate-700 dark:bg-slate-950"
+                    style={{
+                      color: `hsla(${appPrefs.doodleHue}, ${appPrefs.doodleSaturation}%, ${
+                        isDark ? 76 : 34
+                      }%, 0.72)`,
+                    }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                      Preview
+                    </span>
+                  </div>
+                </div>
+
+                {/* 2D Hue × Saturation Color Picker Pad */}
+                <div
+                  ref={doodlePadRef}
+                  role="slider"
+                  tabIndex={appPrefs.doodlesEnabled ? 0 : -1}
+                  aria-label="Doodle hue and saturation pad"
+                  aria-valuemin={0}
+                  aria-valuemax={360}
+                  aria-valuenow={appPrefs.doodleHue}
+                  aria-valuetext={`Hue ${appPrefs.doodleHue} degrees, saturation ${appPrefs.doodleSaturation} percent`}
+                  onPointerDown={(e) => {
+                    if (!appPrefs.doodlesEnabled) return;
+                    isDraggingPadRef.current = true;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    updateDoodlePaletteFromPoint(e.clientX, e.clientY);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!isDraggingPadRef.current || !appPrefs.doodlesEnabled) return;
+                    updateDoodlePaletteFromPoint(e.clientX, e.clientY);
+                  }}
+                  onPointerUp={(e) => {
+                    if (isDraggingPadRef.current) {
+                      isDraggingPadRef.current = false;
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    isDraggingPadRef.current = false;
+                  }}
+                  onKeyDown={(e) => {
+                    if (!appPrefs.doodlesEnabled) return;
+                    const step = e.shiftKey ? 15 : 5;
+                    if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      onUpdateAppPref('doodleHue', clampDoodleHue(appPrefs.doodleHue + step));
+                    } else if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      onUpdateAppPref('doodleHue', clampDoodleHue(appPrefs.doodleHue - step));
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      onUpdateAppPref(
+                        'doodleSaturation',
+                        clampDoodleSaturation(appPrefs.doodleSaturation + step)
+                      );
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      onUpdateAppPref(
+                        'doodleSaturation',
+                        clampDoodleSaturation(appPrefs.doodleSaturation - step)
+                      );
+                    }
+                  }}
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(to bottom, rgba(148, 163, 184, 0) 0%, rgb(148, 163, 184) 100%), linear-gradient(to right, hsl(0, 100%, 50%), hsl(60, 100%, 50%), hsl(120, 100%, 50%), hsl(180, 100%, 50%), hsl(240, 100%, 50%), hsl(300, 100%, 50%), hsl(360, 100%, 50%))',
+                  }}
+                  className="relative h-24 w-full cursor-crosshair touch-none rounded-xl border border-slate-200 shadow-inner focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:border-slate-700"
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      left: `${(appPrefs.doodleHue / 360) * 100}%`,
+                      top: `${100 - appPrefs.doodleSaturation}%`,
+                      backgroundColor: `hsl(${appPrefs.doodleHue}, ${appPrefs.doodleSaturation}%, 52%)`,
+                    }}
+                    className="pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-md ring-1 ring-slate-900/40"
+                  />
+                </div>
+
+                {/* Hue & Saturation Sliders */}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <label
+                        htmlFor="app-doodle-hue-slider"
+                        className="font-medium text-slate-700 dark:text-slate-300"
+                      >
+                        Hue
+                      </label>
+                      <span className="font-mono font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                        {appPrefs.doodleHue}°
+                      </span>
+                    </div>
+                    <input
+                      id="app-doodle-hue-slider"
+                      type="range"
+                      min={MIN_DOODLE_HUE}
+                      max={MAX_DOODLE_HUE}
+                      step={1}
+                      disabled={!appPrefs.doodlesEnabled}
+                      value={appPrefs.doodleHue}
+                      onChange={(e) =>
+                        onUpdateAppPref('doodleHue', clampDoodleHue(Number(e.target.value)))
+                      }
+                      aria-label="Doodle hue"
+                      style={{
+                        background:
+                          'linear-gradient(to right, hsl(0, 85%, 52%), hsl(60, 85%, 52%), hsl(120, 85%, 52%), hsl(180, 85%, 52%), hsl(240, 85%, 52%), hsl(300, 85%, 52%), hsl(360, 85%, 52%))',
+                      }}
+                      className="h-2.5 w-full cursor-pointer appearance-none rounded-full accent-slate-900 disabled:cursor-not-allowed dark:accent-white"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <label
+                        htmlFor="app-doodle-saturation-slider"
+                        className="font-medium text-slate-700 dark:text-slate-300"
+                      >
+                        Saturation
+                      </label>
+                      <span className="font-mono font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                        {appPrefs.doodleSaturation}%
+                      </span>
+                    </div>
+                    <input
+                      id="app-doodle-saturation-slider"
+                      type="range"
+                      min={MIN_DOODLE_SATURATION}
+                      max={MAX_DOODLE_SATURATION}
+                      step={1}
+                      disabled={!appPrefs.doodlesEnabled}
+                      value={appPrefs.doodleSaturation}
+                      onChange={(e) =>
+                        onUpdateAppPref(
+                          'doodleSaturation',
+                          clampDoodleSaturation(Number(e.target.value))
+                        )
+                      }
+                      aria-label="Doodle saturation"
+                      style={{
+                        background: `linear-gradient(to right, hsl(${appPrefs.doodleHue}, 0%, 60%), hsl(${appPrefs.doodleHue}, 100%, 50%))`,
+                      }}
+                      className="h-2.5 w-full cursor-pointer appearance-none rounded-full accent-slate-900 disabled:cursor-not-allowed dark:accent-white"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           </section>
@@ -983,6 +1404,105 @@ export function AppSettingsModal({
             </div>
           </section>
 
+          <hr className="border-slate-200 dark:border-slate-800" />
+
+          {/* Blocked Numbers */}
+          <section className="space-y-3">
+            <div>
+              <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Blocked Numbers
+              </h3>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Blocked 6-digit Friend Codes cannot message, call, or send requests to you.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                const normalized = normalizeFriendCode(blockCodeInput);
+                if (!isValidFriendCode(normalized)) {
+                  setBlockInputError('Enter a valid 6-digit Friend Code.');
+                  return;
+                }
+                if (normalized === profile.code) {
+                  setBlockInputError('You cannot block your own Friend Code.');
+                  return;
+                }
+                if (blockedCodes.includes(normalized)) {
+                  setBlockInputError('That Friend Code is already blocked.');
+                  return;
+                }
+                onBlockNumber(normalized);
+                setBlockCodeInput('');
+                setBlockInputError(null);
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={6}
+                value={blockCodeInput}
+                onChange={(e) => {
+                  setBlockCodeInput(normalizeFriendCode(e.target.value));
+                  if (blockInputError) setBlockInputError(null);
+                }}
+                placeholder="6-digit code to block"
+                aria-label="6-digit Friend Code to block"
+                className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs font-semibold tracking-wider text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:border-red-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+              />
+              <button
+                type="submit"
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-red-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 whitespace-nowrap"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                <span>Block</span>
+              </button>
+            </form>
+
+            {blockInputError && (
+              <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                {blockInputError}
+              </p>
+            )}
+
+            {blockedCodes.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 px-3 py-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                No numbers blocked yet.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/70 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/60">
+                {blockedCodes.map((code) => {
+                  const knownThread = threads?.[code];
+                  return (
+                    <li
+                      key={code}
+                      className="flex items-center justify-between gap-3 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="block truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {knownThread?.name || 'Blocked Friend Code'}
+                        </span>
+                        <span className="block font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {code}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onUnblockNumber(code)}
+                        className="inline-flex min-h-[30px] shrink-0 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                      >
+                        Unblock
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
           {onOpenQuinnControls && (
             <>
               <hr className="border-slate-200 dark:border-slate-800" />
@@ -1054,6 +1574,8 @@ interface ChatSettingsPopoverProps {
   override: ChatPreferencesOverride | undefined;
   resolved: ResolvedChatSettings;
   customCount: number;
+  isBlocked?: boolean;
+  onToggleBlock?: () => void;
   onClose: () => void;
   onUpdateChatSetting: <K extends keyof ChatPreferencesOverride>(
     key: K,
@@ -1072,6 +1594,8 @@ export function ChatSettingsPopover({
   override,
   resolved,
   customCount,
+  isBlocked = false,
+  onToggleBlock,
   onClose,
   onUpdateChatSetting,
   onClearChatSetting,
@@ -1455,6 +1979,25 @@ export function ChatSettingsPopover({
             </button>
           </div>
         </div>
+        {onToggleBlock && (
+          <div className="pt-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                onToggleBlock();
+                onClose();
+              }}
+              className={`inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                isBlocked
+                  ? 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
+                  : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70'
+              }`}
+            >
+              <Ban className="h-3.5 w-3.5 shrink-0" />
+              <span>{isBlocked ? `Unblock ${peerCode}` : `Block Number ${peerCode}`}</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

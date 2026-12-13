@@ -122,6 +122,7 @@ export interface UserProfile {
   name: string;
   code: string;
   avatar?: string;
+  mood?: string;
 }
 
 export interface AuthenticatedAccount {
@@ -129,6 +130,8 @@ export interface AuthenticatedAccount {
   name: string;
   friendCode: string;
   avatar?: string;
+  mood?: string;
+  blockedCodes?: string[];
   autoMessageConfig?: AutoMessageConfig;
   createdAt: number;
 }
@@ -137,6 +140,7 @@ export interface IncomingConnectionRequest {
   fromCode: string;
   fromName: string;
   fromAvatar?: string;
+  fromMood?: string;
   fromPublicKey?: string;
   timestamp: number;
 }
@@ -311,6 +315,7 @@ export interface ChatThread {
   code: string;
   name: string;
   avatar?: string;
+  mood?: string;
   online: boolean;
   presence?: PresenceStatus;
   isTyping: boolean;
@@ -346,7 +351,14 @@ export interface DispatchedScheduledMessage extends ScheduledMessageRecord {
 }
 
 export type ServerOutboundEvent =
-  | { type: 'registered'; code: string; name: string; avatar?: string | null; publicKey?: string | null }
+  | {
+      type: 'registered';
+      code: string;
+      name: string;
+      avatar?: string | null;
+      mood?: string | null;
+      publicKey?: string | null;
+    }
   | { type: 'register_error'; message: string }
   | { type: 'profile_update_error'; message: string }
   | {
@@ -354,6 +366,7 @@ export type ServerOutboundEvent =
       code: string;
       name?: string;
       avatar?: string | null;
+      mood?: string | null;
       publicKey?: string | null;
       online: boolean;
       presence?: PresenceStatus;
@@ -368,6 +381,7 @@ export type ServerOutboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromMood?: string | null;
       fromPublicKey?: string | null;
       toCode: string;
       timestamp: number;
@@ -382,6 +396,7 @@ export type ServerOutboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromMood?: string | null;
       fromPublicKey?: string | null;
       toCode: string;
       accepted: boolean;
@@ -594,8 +609,24 @@ export type ServerOutboundEvent =
     };
 
 export type ClientInboundEvent =
-  | { type: 'register'; code: string; name: string; avatar?: string | null; publicKey?: string | null }
-  | { type: 'update_profile'; name: string; avatar?: string | null; publicKey?: string | null }
+  | {
+      type: 'register';
+      code: string;
+      name: string;
+      avatar?: string | null;
+      mood?: string | null;
+      publicKey?: string | null;
+    }
+  | {
+      type: 'update_profile';
+      name: string;
+      avatar?: string | null;
+      mood?: string | null;
+      publicKey?: string | null;
+    }
+  | { type: 'sync_blocked'; blockedCodes: string[] }
+  | { type: 'block_user'; targetCode: string }
+  | { type: 'unblock_user'; targetCode: string }
   | { type: 'key_exchange'; toCode: string; publicKey: string }
   | { type: 'set_presence'; presence: 'online' | 'away' }
   | { type: 'lookup'; targetCode: string }
@@ -604,6 +635,7 @@ export type ClientInboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromMood?: string | null;
       toCode: string;
       timestamp: number;
     }
@@ -612,6 +644,7 @@ export type ClientInboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromMood?: string | null;
       toCode: string;
       accepted: boolean;
     }

@@ -70,6 +70,7 @@ export class WebSocketTransport implements ChatTransport {
           code: this.profile.code,
           name: this.profile.name,
           avatar: this.profile.avatar ?? null,
+          mood: this.profile.mood ?? null,
           ...(this.publicKey ? { publicKey: this.publicKey } : {}),
         });
         while (this.pendingQueue.length > 0) {
@@ -141,6 +142,7 @@ export class WebSocketTransport implements ChatTransport {
       type: 'update_profile',
       name: nextProfile.name,
       avatar: nextProfile.avatar ?? null,
+      mood: nextProfile.mood ?? null,
       ...(this.publicKey ? { publicKey: this.publicKey } : {}),
     });
   }
@@ -152,6 +154,7 @@ export class WebSocketTransport implements ChatTransport {
         type: 'update_profile',
         name: this.profile.name,
         avatar: this.profile.avatar ?? null,
+        mood: this.profile.mood ?? null,
         publicKey,
       });
     }

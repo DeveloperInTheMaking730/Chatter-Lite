@@ -6,7 +6,9 @@ import {
   processProfileImageFile,
 } from '../lib/avatars';
 import { moderateContentWithQuinn } from '../lib/quinnControls';
+import { clampMoodInput, countMoodWords, MAX_MOOD_WORDS, sanitizeMood } from '../lib/mood';
 import type { QuinnAutomationSettings, UserProfile } from '../types/chat';
+import { MoodBubble } from './MoodBubble';
 import { UserAvatar } from './UserAvatar';
 
 interface ProfileSettingsModalProps {
@@ -14,7 +16,7 @@ interface ProfileSettingsModalProps {
   profile: UserProfile;
   quinnSettings: QuinnAutomationSettings;
   onClose: () => void;
-  onSaveProfile: (updates: { name: string; avatar?: string }) => Promise<void> | void;
+  onSaveProfile: (updates: { name: string; avatar?: string; mood?: string }) => Promise<void> | void;
 }
 
 export function ProfileSettingsModal({
@@ -26,6 +28,7 @@ export function ProfileSettingsModal({
 }: ProfileSettingsModalProps) {
   const [nameInput, setNameInput] = useState(profile.name);
   const [selectedAvatar, setSelectedAvatar] = useState<string | undefined>(profile.avatar);
+  const [moodInput, setMoodInput] = useState(profile.mood ?? '');
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,11 +38,12 @@ export function ProfileSettingsModal({
     if (isOpen) {
       setNameInput(profile.name);
       setSelectedAvatar(profile.avatar);
+      setMoodInput(profile.mood ?? '');
       setError(null);
       setIsProcessingImage(false);
       setIsSaving(false);
     }
-  }, [isOpen, profile.name, profile.avatar]);
+  }, [isOpen, profile.name, profile.avatar, profile.mood]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -113,7 +117,11 @@ export function ProfileSettingsModal({
         }
       }
 
-      await onSaveProfile({ name: cleanedName, avatar: selectedAvatar });
+      await onSaveProfile({
+        name: cleanedName,
+        avatar: selectedAvatar,
+        mood: sanitizeMood(moodInput),
+      });
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to save profile right now.');
@@ -123,6 +131,8 @@ export function ProfileSettingsModal({
   };
 
   const isBusy = isProcessingImage || isSaving;
+  const previewMood = sanitizeMood(moodInput);
+  const moodWordCount = countMoodWords(moodInput);
 
   return (
     <div
@@ -168,12 +178,15 @@ export function ProfileSettingsModal({
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-5">
           {/* Live Avatar Preview + Upload JPG/PNG/WebP */}
           <div className="flex items-center gap-4 rounded-2xl border border-slate-200 bg-slate-50/75 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-            <UserAvatar
-              name={nameInput.trim() || profile.name}
-              avatar={selectedAvatar}
-              size="lg"
-              className="ring-1 ring-slate-200 dark:ring-slate-700"
-            />
+            <div className="flex shrink-0 items-center">
+              <UserAvatar
+                name={nameInput.trim() || profile.name}
+                avatar={selectedAvatar}
+                size="lg"
+                className="ring-1 ring-slate-200 dark:ring-slate-700"
+              />
+              {previewMood && <MoodBubble mood={previewMood} size="xs" />}
+            </div>
             <div className="min-w-0 flex-1 space-y-2">
               <div>
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -284,6 +297,51 @@ export function ProfileSettingsModal({
               placeholder="Your display name"
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
             />
+          </div>
+
+          {/* Mood (max 10 words) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="profile-mood-input"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                Mood Bubble
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                  {moodWordCount} / {MAX_MOOD_WORDS} words
+                </span>
+                {moodInput.trim() && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setMoodInput('');
+                      if (error) setError(null);
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 transition-colors hover:text-slate-800 disabled:opacity-50 dark:text-slate-400 dark:hover:text-slate-200"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+            <input
+              id="profile-mood-input"
+              type="text"
+              disabled={isBusy}
+              value={moodInput}
+              onChange={(e) => {
+                setMoodInput(clampMoodInput(e.target.value));
+                if (error) setError(null);
+              }}
+              placeholder="e.g. Grabbing coffee and coding"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Shown in a small speech bubble next to your profile picture for friends to see.
+            </p>
           </div>
 
           {(quinnSettings.moderateUsernames || quinnSettings.moderateAvatars) && (
