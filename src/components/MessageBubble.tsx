@@ -9,10 +9,12 @@ import {
   ExternalLink,
   FileText,
   Film,
+  Forward,
   Lock,
   Mail,
   MapPin,
   MessageSquare,
+  MoreHorizontal,
   Navigation,
   Phone,
   Pin,
@@ -20,6 +22,7 @@ import {
   Plus,
   RefreshCw,
   Reply,
+  RotateCcw,
   Route,
   ShieldAlert,
   SmilePlus,
@@ -27,6 +30,7 @@ import {
   Square,
   UserPlus,
   Video,
+  X,
 } from 'lucide-react';
 import { decryptUploadedFileToBlobUrl } from '../lib/e2ee';
 import { formatTime } from '../lib/friendCode';
@@ -200,7 +204,7 @@ function getMessageFontClass(fontStyle?: MessageFontStyle): string {
   }
 }
 
-function getQuotedSnippet(msg: ChatMessage): string {
+export function getQuotedSnippet(msg: ChatMessage): string {
   if (msg.e2eeStatus === 'key_pending') {
     return 'Encrypted message';
   }
@@ -268,6 +272,11 @@ interface MessageBubbleProps {
   onStopChatLoc?: (messageId: string) => void;
   isRunningQuinnGo?: boolean;
   quinnGoError?: string | null;
+  isEditing?: boolean;
+  onSaveEdit?: (messageId: string, nextText: string) => void;
+  onCancelEdit?: () => void;
+  onRetryMessage?: (targetCode: string, messageId: string) => void;
+  onOpenContextMenu?: (messageId: string, clientX: number, clientY: number) => void;
   registerMessageRef?: (messageId: string, el: HTMLDivElement | null) => void;
   animateEnter?: boolean;
 }
@@ -307,21 +316,65 @@ export const MessageBubble = memo(function MessageBubble({
   onStopChatLoc,
   isRunningQuinnGo = false,
   quinnGoError = null,
+  isEditing = false,
+  onSaveEdit,
+  onCancelEdit,
+  onRetryMessage,
+  onOpenContextMenu,
   registerMessageRef,
   animateEnter = true,
 }: MessageBubbleProps) {
   const isMine = message.senderCode === myCode;
+  const isCopyBlocked = !isMine && message.allowCopy === false;
   const trimmedSearch = searchQuery.trim();
   const reactionEntries = Object.entries(message.reactions ?? {}).filter(
     ([, users]) => users.length > 0
   );
   const pickerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const pickerMenuRef = useRef<HTMLDivElement | null>(null);
+  const editInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const latestMessageTextRef = useRef(message.text);
+  latestMessageTextRef.current = message.text;
+  const prevEditingIdRef = useRef<string | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchStartPointRef = useRef<{ x: number; y: number } | null>(null);
+  const [editDraft, setEditDraft] = useState(message.text);
   const [pickerCoords, setPickerCoords] = useState<{
     top: number;
     left: number;
     width: number;
   } | null>(null);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchStartPointRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => clearLongPressTimer();
+  }, []);
+
+  useEffect(() => {
+    if (!isEditing) {
+      prevEditingIdRef.current = null;
+      return;
+    }
+    if (prevEditingIdRef.current === message.id) return;
+    prevEditingIdRef.current = message.id;
+    setEditDraft(latestMessageTextRef.current);
+    const raf = requestAnimationFrame(() => {
+      const el = editInputRef.current;
+      if (el) {
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isEditing, message.id]);
 
   const needsFileDecryption = Boolean(
     message.fileEncryption &&
@@ -640,6 +693,32 @@ export const MessageBubble = memo(function MessageBubble({
             <Lock className="h-2.5 w-2.5 shrink-0" aria-label="End-to-end encrypted" />
           </span>
         )}
+        {message.forwarded && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 font-medium text-slate-500 dark:text-slate-400">
+              <Forward className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>Forwarded</span>
+            </span>
+          </>
+        )}
+        {message.editedAt && (
+          <span
+            title={`Edited at ${formatTime(message.editedAt)}`}
+            className="text-[11px] italic text-slate-400 dark:text-slate-500"
+          >
+            (edited)
+          </span>
+        )}
+        {message.allowCopy === false && (
+          <span
+            title="Copying disabled by sender"
+            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-400 dark:text-slate-500"
+          >
+            <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            <span>Copy off</span>
+          </span>
+        )}
         {message.isAutoMessage && (
           <>
             <span aria-hidden="true">·</span>
@@ -671,7 +750,46 @@ export const MessageBubble = memo(function MessageBubble({
         }`}
       >
         <div
+          onContextMenu={(e) => {
+            if (isEditing || !onOpenContextMenu) return;
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenContextMenu(message.id, e.clientX, e.clientY);
+          }}
+          onTouchStart={(e) => {
+            if (isEditing || !onOpenContextMenu || e.touches.length !== 1) return;
+            const touch = e.touches[0];
+            const startX = touch.clientX;
+            const startY = touch.clientY;
+            clearLongPressTimer();
+            touchStartPointRef.current = { x: startX, y: startY };
+            longPressTimerRef.current = window.setTimeout(() => {
+              longPressTimerRef.current = null;
+              touchStartPointRef.current = null;
+              onOpenContextMenu(message.id, startX, startY);
+            }, 480);
+          }}
+          onTouchMove={(e) => {
+            const start = touchStartPointRef.current;
+            if (!start || e.touches.length !== 1) {
+              clearLongPressTimer();
+              return;
+            }
+            const touch = e.touches[0];
+            if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 8) {
+              clearLongPressTimer();
+            }
+          }}
+          onTouchEnd={clearLongPressTimer}
+          onTouchCancel={clearLongPressTimer}
+          onCopy={(e) => {
+            if (isCopyBlocked) {
+              e.preventDefault();
+            }
+          }}
           className={`max-w-[76%] min-w-0 overflow-hidden whitespace-pre-wrap break-words sm:max-w-[70%] ${
+            isCopyBlocked ? 'select-none' : ''
+          } ${
             message.kind === 'poll'
               ? 'min-w-[230px] sm:min-w-[270px]'
               : message.kind === 'location'
@@ -1452,6 +1570,66 @@ export const MessageBubble = memo(function MessageBubble({
                 </div>
               );
             })()
+          ) : isEditing ? (
+            <div className="min-w-[200px] space-y-2 sm:min-w-[260px]">
+              <textarea
+                ref={editInputRef}
+                rows={Math.min(6, Math.max(2, editDraft.split('\n').length))}
+                maxLength={4000}
+                value={editDraft}
+                onChange={(e) => setEditDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    onCancelEdit?.();
+                  } else if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    const trimmed = editDraft.trim();
+                    if (trimmed) {
+                      onSaveEdit?.(message.id, trimmed);
+                    }
+                  }
+                }}
+                aria-label="Edit message"
+                className={`w-full resize-y rounded-xl border px-3 py-2 text-sm leading-relaxed focus:outline-none focus:ring-2 ${
+                  isMine
+                    ? 'border-white/35 bg-white/15 text-white placeholder:text-blue-100 focus:ring-white/40'
+                    : 'border-slate-300 bg-slate-50 text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+                }`}
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onCancelEdit?.()}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    isMine
+                      ? 'text-blue-100 hover:bg-white/15 hover:text-white'
+                      : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <X className="h-3 w-3" />
+                  <span>Cancel</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!editDraft.trim()}
+                  onClick={() => {
+                    const trimmed = editDraft.trim();
+                    if (trimmed) {
+                      onSaveEdit?.(message.id, trimmed);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                    isMine
+                      ? 'bg-white text-blue-700 hover:bg-blue-50'
+                      : 'bg-blue-600 text-white hover:bg-blue-700'
+                  }`}
+                >
+                  <Check className="h-3 w-3" />
+                  <span>Save</span>
+                </button>
+              </div>
+            </div>
           ) : (
             <span className={messageFontClass}>{renderRichText(message.text)}</span>
           )}
@@ -1467,7 +1645,7 @@ export const MessageBubble = memo(function MessageBubble({
           </span>
         )}
 
-        {/* Compact Reaction & Pin Actions (stacked on mobile, inline on sm+ so zero overlap) */}
+        {/* Compact Reaction, Options & Pin Actions (stacked on mobile, inline on sm+ so zero overlap) */}
         <div
           className={`flex shrink-0 flex-col items-center gap-1 self-center sm:flex-row ${
             isMine ? 'sm:flex-row-reverse' : 'sm:flex-row'
@@ -1484,7 +1662,7 @@ export const MessageBubble = memo(function MessageBubble({
               className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-[opacity,background-color,color,transform] duration-150 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:h-7 sm:w-7 ${
                 isPickerOpen
                   ? 'opacity-100'
-                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100'
+                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100'
               }`}
             >
               <SmilePlus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
@@ -1568,7 +1746,7 @@ export const MessageBubble = memo(function MessageBubble({
               className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-[opacity,background-color,color,transform] duration-150 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:h-7 sm:w-7 ${
                 isPickerOpen
                   ? 'opacity-100'
-                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100'
+                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100'
               }`}
             >
               <Reply className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
@@ -1584,7 +1762,7 @@ export const MessageBubble = memo(function MessageBubble({
               className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-[opacity,background-color,color,transform] duration-150 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-blue-950/60 dark:hover:text-blue-300 sm:h-7 sm:w-7 ${
                 isPickerOpen
                   ? 'opacity-100'
-                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100'
+                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100'
               }`}
             >
               <Mail className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
@@ -1603,7 +1781,7 @@ export const MessageBubble = memo(function MessageBubble({
                 : `border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 ${
                     isPickerOpen
                       ? 'opacity-100'
-                      : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100'
+                      : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100'
                   }`
             }`}
           >
@@ -1613,6 +1791,27 @@ export const MessageBubble = memo(function MessageBubble({
               <Pin className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             )}
           </button>
+
+          {onOpenContextMenu && !isEditing && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                onOpenContextMenu(message.id, rect.left, rect.bottom + 4);
+              }}
+              aria-label="Message options"
+              aria-haspopup="menu"
+              title="More message actions"
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-[opacity,background-color,color,transform] duration-150 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:h-7 sm:w-7 ${
+                isPickerOpen
+                  ? 'opacity-100'
+                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100'
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1651,13 +1850,32 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
       )}
 
-      {isMine && message.status === 'offline' && (
-        <span
-          className={`${compactMode ? 'mt-0.5' : 'mt-1'} px-1 text-[11px] text-amber-700 dark:text-amber-400`}
-        >
-          Recipient was offline — not delivered
-        </span>
-      )}
+      {isMine &&
+        (message.status === 'offline' ||
+          message.e2eeStatus === 'key_pending' ||
+          message.e2eeStatus === 'decrypt_failed') && (
+          <div
+            className={`${compactMode ? 'mt-0.5' : 'mt-1'} flex flex-wrap items-center justify-end gap-2 px-1 text-[11px] text-amber-700 dark:text-amber-400`}
+          >
+            <span>
+              {message.e2eeStatus === 'key_pending'
+                ? 'Encrypted key pending — not sent'
+                : message.e2eeStatus === 'decrypt_failed'
+                ? 'Encryption failed — not sent'
+                : 'Recipient was offline — not delivered'}
+            </span>
+            {onRetryMessage && (
+              <button
+                type="button"
+                onClick={() => onRetryMessage(threadCode, message.id)}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-300/80 bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900/60"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
+        )}
     </div>
   );
 });

@@ -715,6 +715,8 @@ async function startServer() {
           ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS reply_to JSONB;
           ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS forwarded BOOLEAN NOT NULL DEFAULT FALSE;
           ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS e2ee JSONB;
+          ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS edited_at BIGINT;
+          ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS allow_copy BOOLEAN NOT NULL DEFAULT TRUE;
           ALTER TABLE group_invites ADD COLUMN IF NOT EXISTS history_share_mode TEXT;
           ALTER TABLE group_invites ADD COLUMN IF NOT EXISTS history_share_since BIGINT;
         `);
@@ -1442,6 +1444,9 @@ async function startServer() {
           ? row.pinned_by_name
           : undefined,
       pinnedAt: row.pinned_at != null ? Number(row.pinned_at) : undefined,
+      forwarded: row.forwarded ? true : undefined,
+      editedAt: row.edited_at != null ? Number(row.edited_at) : undefined,
+      allowCopy: row.allow_copy === false ? false : undefined,
       timestamp: Number(row.timestamp) || Date.now(),
       status: 'sent',
     };
@@ -1644,6 +1649,8 @@ async function startServer() {
         ? Math.round(raw.timestamp)
         : Date.now();
     const e2ee = kind !== 'poll' ? sanitizeE2EEEnvelope(raw.e2ee) : undefined;
+    const forwarded = Boolean(raw.forwarded);
+    const allowCopy = raw.allowCopy === false ? false : undefined;
 
     if (e2ee) {
       return {
@@ -1654,6 +1661,8 @@ async function startServer() {
         kind: 'text',
         text: '[Encrypted message]',
         e2ee,
+        ...(forwarded ? { forwarded: true } : {}),
+        ...(allowCopy === false ? { allowCopy: false } : {}),
         timestamp,
         status: 'sent',
       };
@@ -1699,6 +1708,8 @@ async function startServer() {
       sharedName,
       poll,
       replyTo,
+      ...(forwarded ? { forwarded: true } : {}),
+      ...(allowCopy === false ? { allowCopy: false } : {}),
       timestamp,
       status: 'sent',
     };
@@ -1718,12 +1729,12 @@ async function startServer() {
         id, group_id, sender_code, sender_name, kind, text,
         media_url, media_provider, file_name, file_size, file_mime,
         audio_data_url, audio_duration_sec, shared_code, shared_name, poll, timestamp,
-        reply_to, forwarded, e2ee
+        reply_to, forwarded, e2ee, allow_copy
       ) VALUES (
         $1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10, $11,
         $12, $13, $14, $15, $16::jsonb, $17,
-        $18::jsonb, $19, $20::jsonb
+        $18::jsonb, $19, $20::jsonb, $21
       ) ON CONFLICT (id) DO NOTHING`,
       [
         message.id,
@@ -1744,8 +1755,9 @@ async function startServer() {
         message.poll ? JSON.stringify(message.poll) : null,
         message.timestamp,
         message.replyTo ? JSON.stringify(message.replyTo) : null,
-        false,
+        Boolean(message.forwarded),
         message.e2ee ? JSON.stringify(message.e2ee) : null,
+        message.allowCopy !== false,
       ]
     );
 
@@ -2078,6 +2090,8 @@ async function startServer() {
         const id = String(event.id || '');
         const timestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
         const isAutoMessage = Boolean(event.isAutoMessage);
+        const forwarded = Boolean(event.forwarded);
+        const allowCopy = event.allowCopy === false ? false : undefined;
         const e2ee = sanitizeE2EEEnvelope(event.e2ee);
 
         if (!CODE_REGEX.test(toCode) || !id) return;
@@ -2110,6 +2124,8 @@ async function startServer() {
               e2ee,
               timestamp,
               isAutoMessage,
+              ...(forwarded ? { forwarded: true } : {}),
+              ...(allowCopy === false ? { allowCopy: false } : {}),
             });
           }
 
@@ -2233,6 +2249,8 @@ async function startServer() {
             replyTo,
             timestamp,
             isAutoMessage,
+            ...(forwarded ? { forwarded: true } : {}),
+            ...(allowCopy === false ? { allowCopy: false } : {}),
           });
         }
 
@@ -2350,6 +2368,84 @@ async function startServer() {
             toCode,
             pinned,
             pinnedAt,
+          });
+        }
+        return;
+      }
+
+      if (event.type === 'edit_message') {
+        const toCode = String(event.toCode || '').toUpperCase().trim();
+        const messageId = typeof event.messageId === 'string' ? event.messageId.trim() : '';
+        if (!CODE_REGEX.test(toCode) || toCode === ws.userCode || !messageId || messageId.length > 80) {
+          return;
+        }
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
+
+        const e2ee = sanitizeE2EEEnvelope(event.e2ee);
+        const text = e2ee ? '[Encrypted message]' : String(event.text || '').trim().slice(0, 4000);
+        if (!e2ee && !text) return;
+
+        const now = Date.now();
+        const editedAt =
+          typeof event.editedAt === 'number' &&
+          Number.isFinite(event.editedAt) &&
+          event.editedAt > 0 &&
+          event.editedAt <= now + 60_000
+            ? Math.round(event.editedAt)
+            : now;
+
+        const recipient = clientsByCode.get(toCode);
+        if (recipient && recipient.readyState === WebSocket.OPEN) {
+          sendJson(recipient, {
+            type: 'edit_message',
+            messageId,
+            fromCode: ws.userCode,
+            toCode,
+            text,
+            ...(e2ee ? { e2ee } : {}),
+            editedAt,
+          });
+        }
+        return;
+      }
+
+      if (event.type === 'delete_message') {
+        const toCode = String(event.toCode || '').toUpperCase().trim();
+        const messageId = typeof event.messageId === 'string' ? event.messageId.trim() : '';
+        if (!CODE_REGEX.test(toCode) || toCode === ws.userCode || !messageId || messageId.length > 80) {
+          return;
+        }
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
+
+        const recipient = clientsByCode.get(toCode);
+        if (recipient && recipient.readyState === WebSocket.OPEN) {
+          sendJson(recipient, {
+            type: 'delete_message',
+            messageId,
+            fromCode: ws.userCode,
+            toCode,
+          });
+        }
+        return;
+      }
+
+      if (event.type === 'toggle_message_copy') {
+        const toCode = String(event.toCode || '').toUpperCase().trim();
+        const messageId = typeof event.messageId === 'string' ? event.messageId.trim() : '';
+        if (!CODE_REGEX.test(toCode) || toCode === ws.userCode || !messageId || messageId.length > 80) {
+          return;
+        }
+        if (isBlockedEitherWay(ws.userCode, toCode)) return;
+
+        const allowCopy = event.allowCopy !== false;
+        const recipient = clientsByCode.get(toCode);
+        if (recipient && recipient.readyState === WebSocket.OPEN) {
+          sendJson(recipient, {
+            type: 'toggle_message_copy',
+            messageId,
+            fromCode: ws.userCode,
+            toCode,
+            allowCopy,
           });
         }
         return;
@@ -2848,6 +2944,136 @@ async function startServer() {
             );
           } catch (err) {
             console.error('[groups] WS group_pin_message error:', err);
+          }
+        })();
+        return;
+      }
+
+      if (event.type === 'group_edit_message') {
+        const groupId = String(event.groupId || '').toUpperCase().trim();
+        const messageId = typeof event.messageId === 'string' ? event.messageId.trim() : '';
+        if (!GROUP_ID_REGEX.test(groupId) || !messageId || messageId.length > 80 || !pgPool) {
+          return;
+        }
+        const senderCode = ws.userCode;
+        const e2ee = sanitizeE2EEEnvelope(event.e2ee);
+        const text = e2ee ? '[Encrypted message]' : String(event.text || '').trim().slice(0, 4000);
+        if (!e2ee && !text) return;
+
+        const now = Date.now();
+        const editedAt =
+          typeof event.editedAt === 'number' &&
+          Number.isFinite(event.editedAt) &&
+          event.editedAt > 0 &&
+          event.editedAt <= now + 60_000
+            ? Math.round(event.editedAt)
+            : now;
+
+        void (async () => {
+          try {
+            const isMember = await isGroupMemberInDb(groupId, senderCode);
+            if (!isMember) return;
+            const updateRes = await pgPool.query(
+              `UPDATE group_messages
+               SET text = $1, e2ee = $2::jsonb, edited_at = $3
+               WHERE id = $4 AND group_id = $5 AND sender_code = $6
+               RETURNING id`,
+              [text, e2ee ? JSON.stringify(e2ee) : null, editedAt, messageId, groupId, senderCode]
+            );
+            if ((updateRes.rowCount ?? 0) === 0) return;
+            const memberCodes = await getGroupMemberCodesInDb(groupId);
+            broadcastToGroupMembers(
+              memberCodes,
+              {
+                type: 'group_edit_message',
+                groupId,
+                messageId,
+                fromCode: senderCode,
+                text,
+                ...(e2ee ? { e2ee } : {}),
+                editedAt,
+              },
+              senderCode
+            );
+          } catch (err) {
+            console.error('[groups] WS group_edit_message error:', err);
+          }
+        })();
+        return;
+      }
+
+      if (event.type === 'group_delete_message') {
+        const groupId = String(event.groupId || '').toUpperCase().trim();
+        const messageId = typeof event.messageId === 'string' ? event.messageId.trim() : '';
+        if (!GROUP_ID_REGEX.test(groupId) || !messageId || messageId.length > 80 || !pgPool) {
+          return;
+        }
+        const senderCode = ws.userCode;
+
+        void (async () => {
+          try {
+            const isMember = await isGroupMemberInDb(groupId, senderCode);
+            if (!isMember) return;
+            const deleteRes = await pgPool.query(
+              `DELETE FROM group_messages
+               WHERE id = $1 AND group_id = $2 AND sender_code = $3
+               RETURNING id`,
+              [messageId, groupId, senderCode]
+            );
+            if ((deleteRes.rowCount ?? 0) === 0) return;
+            const memberCodes = await getGroupMemberCodesInDb(groupId);
+            broadcastToGroupMembers(
+              memberCodes,
+              {
+                type: 'group_delete_message',
+                groupId,
+                messageId,
+                fromCode: senderCode,
+              },
+              senderCode
+            );
+          } catch (err) {
+            console.error('[groups] WS group_delete_message error:', err);
+          }
+        })();
+        return;
+      }
+
+      if (event.type === 'group_toggle_message_copy') {
+        const groupId = String(event.groupId || '').toUpperCase().trim();
+        const messageId = typeof event.messageId === 'string' ? event.messageId.trim() : '';
+        if (!GROUP_ID_REGEX.test(groupId) || !messageId || messageId.length > 80 || !pgPool) {
+          return;
+        }
+        const senderCode = ws.userCode;
+        const allowCopy = event.allowCopy !== false;
+
+        void (async () => {
+          try {
+            const isMember = await isGroupMemberInDb(groupId, senderCode);
+            if (!isMember) return;
+            const updateRes = await pgPool.query(
+              `UPDATE group_messages
+               SET allow_copy = $1
+               WHERE id = $2 AND group_id = $3 AND sender_code = $4
+               RETURNING id`,
+              [allowCopy, messageId, groupId, senderCode]
+            );
+            if ((updateRes.rowCount ?? 0) === 0) return;
+            const memberCodes = await getGroupMemberCodesInDb(groupId);
+            broadcastToGroupMembers(
+              memberCodes,
+              {
+                type: 'group_toggle_message_copy',
+                groupId,
+                messageId,
+                fromCode: senderCode,
+                allowCopy,
+              },
+              senderCode
+            );
+          } catch (err) {
+            console.error('[groups] WS group_toggle_message_copy error:', err);
           }
         })();
         return;
@@ -3631,10 +3857,18 @@ async function startServer() {
     }
 
     let mimeType = match[1].toLowerCase();
-    if (mimeType === 'audio/x-m4a' || mimeType === 'audio/m4a') {
+    if (mimeType === 'audio/x-m4a' || mimeType === 'audio/m4a' || mimeType === 'audio/mp4a-latm') {
       mimeType = 'audio/mp4';
-    } else if (mimeType === 'audio/x-wav') {
+    } else if (mimeType === 'audio/x-wav' || mimeType === 'audio/wave') {
       mimeType = 'audio/wav';
+    } else if (mimeType === 'audio/x-mpeg' || mimeType === 'audio/mp3') {
+      mimeType = 'audio/mpeg';
+    } else if (mimeType === 'audio/opus') {
+      mimeType = 'audio/ogg';
+    } else if (mimeType === 'audio/x-aac') {
+      mimeType = 'audio/aac';
+    } else if (mimeType === 'audio/x-flac') {
+      mimeType = 'audio/flac';
     }
     const base64Data = match[2].replace(/\s+/g, '');
     const estimatedBytes = Math.floor((base64Data.length * 3) / 4);
@@ -3664,24 +3898,64 @@ async function startServer() {
         },
       };
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            audioPart,
-            {
-              text: 'Transcribe the spoken words accurately with natural punctuation. Return only the transcribed text, or an empty string if there is no clear speech.',
-            },
-          ],
-        },
-      });
+      const attempts: Array<{ model: string; useLowThinking: boolean }> = [
+        { model: 'gemini-3.5-transcribe', useLowThinking: false },
+        { model: 'gemini-4-hydrogen', useLowThinking: true },
+        { model: 'gemini-3.5-flash-lite', useLowThinking: false },
+      ];
 
-      const transcript = (response.text ?? '').trim();
+      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+      let lastError: unknown = null;
+
+      for (let i = 0; i < attempts.length; i++) {
+        const attempt = attempts[i];
+        try {
+          response = await ai.models.generateContent({
+            model: attempt.model,
+            contents: {
+              parts: [
+                audioPart,
+                {
+                  text: 'Transcribe the spoken words accurately with natural punctuation. Return only the transcribed text, or an empty string if there is no clear speech.',
+                },
+              ],
+            },
+            ...(attempt.useLowThinking
+              ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
+              : {}),
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/401|403|API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg)) {
+            throw err;
+          }
+          if (i === attempts.length - 1) {
+            throw err;
+          }
+        }
+      }
+
+      if (!response) {
+        throw lastError ?? new Error('Failed to transcribe voice message.');
+      }
+
+      let transcript = (response.text ?? '').trim();
+      if (
+        transcript === '""' ||
+        transcript === "''" ||
+        /^\[?\s*(no speech|silence|inaudible|no clear speech|none)\s*\]?\.?$/i.test(transcript)
+      ) {
+        transcript = '';
+      }
       res.json({ transcript });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Failed to transcribe voice message.';
-      res.status(502).json({ error: message });
+      const formatted = formatGeminiUpstreamError(
+        error,
+        'Failed to transcribe voice message.'
+      );
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 

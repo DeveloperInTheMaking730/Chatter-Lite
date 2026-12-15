@@ -36,6 +36,8 @@ export interface DecryptedMessageContent {
   sharedCode?: string;
   sharedName?: string;
   location?: ChatLocationData;
+  forwarded?: boolean;
+  allowCopy?: boolean;
 }
 
 interface StoredIdbRecord {
@@ -434,6 +436,8 @@ function buildPayloadObject(content: DecryptedMessageContent): DecryptedMessageC
     ...(content.sharedCode ? { sharedCode: content.sharedCode } : {}),
     ...(content.sharedName ? { sharedName: content.sharedName } : {}),
     ...(content.location ? { location: content.location } : {}),
+    ...(content.forwarded ? { forwarded: true } : {}),
+    ...(content.allowCopy === false ? { allowCopy: false } : {}),
   };
 }
 
@@ -607,6 +611,8 @@ function validateDecryptedPayload(raw: unknown): DecryptedMessageContent {
     sharedCode: typeof obj.sharedCode === 'string' ? obj.sharedCode : undefined,
     sharedName: typeof obj.sharedName === 'string' ? obj.sharedName : undefined,
     location: kind === 'location' ? sanitizeChatLocationPayload(obj.location) : undefined,
+    forwarded: obj.forwarded === true ? true : undefined,
+    allowCopy: obj.allowCopy === false ? false : undefined,
   };
 }
 
@@ -930,6 +936,9 @@ export async function decryptChatMessageIfNeeded(params: {
       return {
         ...message,
         ...decrypted,
+        forwarded: message.forwarded || decrypted.forwarded ? true : undefined,
+        allowCopy:
+          message.allowCopy === false || decrypted.allowCopy === false ? false : undefined,
         e2eeStatus: 'decrypted',
       };
     }
@@ -948,6 +957,9 @@ export async function decryptChatMessageIfNeeded(params: {
     return {
       ...message,
       ...decrypted,
+      forwarded: message.forwarded || decrypted.forwarded ? true : undefined,
+      allowCopy:
+        message.allowCopy === false || decrypted.allowCopy === false ? false : undefined,
       e2eeStatus: 'decrypted',
     };
   } catch (err) {

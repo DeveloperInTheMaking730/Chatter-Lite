@@ -250,77 +250,110 @@ export function readInitialAppPreferences(): AppPreferences {
   }
 }
 
+const DOODLE_PREF_KEYS = new Set<keyof AppPreferences>([
+  'doodlesEnabled',
+  'doodleDensity',
+  'doodleMotion',
+  'doodleHue',
+  'doodleSaturation',
+]);
+
+function writeAppPrefToStorage<K extends keyof AppPreferences>(
+  key: K,
+  value: AppPreferences[K]
+): void {
+  switch (key) {
+    case 'holdSpaceToRecord':
+      localStorage.setItem(HOLD_SPACE_VOICE_STORAGE_KEY, String(value));
+      break;
+    case 'askBeforeSpaceRecord':
+      localStorage.setItem(ASK_BEFORE_SPACE_VOICE_STORAGE_KEY, String(value));
+      break;
+    case 'voiceVisualizerStyle':
+      localStorage.setItem(VOICE_VISUALIZER_STYLE_STORAGE_KEY, String(value));
+      break;
+    case 'voiceLineDensity':
+      localStorage.setItem(VOICE_LINE_DENSITY_STORAGE_KEY, String(value));
+      break;
+    case 'liveVoiceCaptions':
+      localStorage.setItem(VOICE_LIVE_CAPTIONS_STORAGE_KEY, String(value));
+      break;
+    case 'showPfpWhenVideoOff':
+      localStorage.setItem(SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY, String(value));
+      break;
+    case 'autoMinimizeOnSwitch':
+      localStorage.setItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY, String(value));
+      break;
+    case 'keepVoiceBarOnSwitch':
+      localStorage.setItem(VOICE_BAR_PERSIST_ON_SWITCH_STORAGE_KEY, String(value));
+      break;
+    case 'callPushNotifications':
+      localStorage.setItem(CALL_PUSH_NOTIFICATIONS_STORAGE_KEY, String(value));
+      break;
+    case 'quickMessagesMode':
+      localStorage.setItem(QUICK_MESSAGES_MODE_STORAGE_KEY, String(value));
+      break;
+    case 'ringtoneId':
+      localStorage.setItem(RINGTONE_ID_STORAGE_KEY, String(value));
+      break;
+    case 'ringtoneVolume':
+      localStorage.setItem(RINGTONE_VOLUME_STORAGE_KEY, String(value));
+      break;
+    case 'ringbackEnabled':
+      localStorage.setItem(RINGBACK_ENABLED_STORAGE_KEY, String(value));
+      break;
+    case 'messageSoundId':
+      localStorage.setItem(MESSAGE_SOUND_ID_STORAGE_KEY, String(value));
+      break;
+    case 'messageSoundVolume':
+      localStorage.setItem(MESSAGE_SOUND_VOLUME_STORAGE_KEY, String(value));
+      break;
+    case 'doodlesEnabled':
+      localStorage.setItem(DOODLES_ENABLED_STORAGE_KEY, String(value));
+      break;
+    case 'doodleDensity':
+      localStorage.setItem(DOODLE_DENSITY_STORAGE_KEY, String(value));
+      break;
+    case 'doodleMotion':
+      localStorage.setItem(DOODLE_MOTION_STORAGE_KEY, String(value));
+      break;
+    case 'doodleHue':
+      localStorage.setItem(DOODLE_HUE_STORAGE_KEY, String(value));
+      break;
+    case 'doodleSaturation':
+      localStorage.setItem(DOODLE_SATURATION_STORAGE_KEY, String(value));
+      break;
+  }
+}
+
 export function persistAppPreference<K extends keyof AppPreferences>(
   key: K,
   value: AppPreferences[K]
 ): void {
   try {
-    switch (key) {
-      case 'holdSpaceToRecord':
-        localStorage.setItem(HOLD_SPACE_VOICE_STORAGE_KEY, String(value));
-        break;
-      case 'askBeforeSpaceRecord':
-        localStorage.setItem(ASK_BEFORE_SPACE_VOICE_STORAGE_KEY, String(value));
-        break;
-      case 'voiceVisualizerStyle':
-        localStorage.setItem(VOICE_VISUALIZER_STYLE_STORAGE_KEY, String(value));
-        break;
-      case 'voiceLineDensity':
-        localStorage.setItem(VOICE_LINE_DENSITY_STORAGE_KEY, String(value));
-        break;
-      case 'liveVoiceCaptions':
-        localStorage.setItem(VOICE_LIVE_CAPTIONS_STORAGE_KEY, String(value));
-        break;
-      case 'showPfpWhenVideoOff':
-        localStorage.setItem(SHOW_PFP_WHEN_CAM_OFF_STORAGE_KEY, String(value));
-        break;
-      case 'autoMinimizeOnSwitch':
-        localStorage.setItem(VIDEO_AUTO_MINIMIZE_STORAGE_KEY, String(value));
-        break;
-      case 'keepVoiceBarOnSwitch':
-        localStorage.setItem(VOICE_BAR_PERSIST_ON_SWITCH_STORAGE_KEY, String(value));
-        break;
-      case 'callPushNotifications':
-        localStorage.setItem(CALL_PUSH_NOTIFICATIONS_STORAGE_KEY, String(value));
-        break;
-      case 'quickMessagesMode':
-        localStorage.setItem(QUICK_MESSAGES_MODE_STORAGE_KEY, String(value));
-        break;
-      case 'ringtoneId':
-        localStorage.setItem(RINGTONE_ID_STORAGE_KEY, String(value));
-        break;
-      case 'ringtoneVolume':
-        localStorage.setItem(RINGTONE_VOLUME_STORAGE_KEY, String(value));
-        break;
-      case 'ringbackEnabled':
-        localStorage.setItem(RINGBACK_ENABLED_STORAGE_KEY, String(value));
-        break;
-      case 'messageSoundId':
-        localStorage.setItem(MESSAGE_SOUND_ID_STORAGE_KEY, String(value));
-        break;
-      case 'messageSoundVolume':
-        localStorage.setItem(MESSAGE_SOUND_VOLUME_STORAGE_KEY, String(value));
-        break;
-      case 'doodlesEnabled':
-        localStorage.setItem(DOODLES_ENABLED_STORAGE_KEY, String(value));
-        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
-        break;
-      case 'doodleDensity':
-        localStorage.setItem(DOODLE_DENSITY_STORAGE_KEY, String(value));
-        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
-        break;
-      case 'doodleMotion':
-        localStorage.setItem(DOODLE_MOTION_STORAGE_KEY, String(value));
-        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
-        break;
-      case 'doodleHue':
-        localStorage.setItem(DOODLE_HUE_STORAGE_KEY, String(value));
-        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
-        break;
-      case 'doodleSaturation':
-        localStorage.setItem(DOODLE_SATURATION_STORAGE_KEY, String(value));
-        window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
-        break;
+    writeAppPrefToStorage(key, value);
+    if (DOODLE_PREF_KEYS.has(key)) {
+      window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function persistAppPreferences(updates: Partial<AppPreferences>): void {
+  try {
+    let doodleChanged = false;
+    for (const [rawKey, value] of Object.entries(updates) as Array<
+      [keyof AppPreferences, AppPreferences[keyof AppPreferences] | undefined]
+    >) {
+      if (value === undefined) continue;
+      writeAppPrefToStorage(rawKey, value);
+      if (DOODLE_PREF_KEYS.has(rawKey)) {
+        doodleChanged = true;
+      }
+    }
+    if (doodleChanged) {
+      window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
     }
   } catch {
     // Ignore storage errors
@@ -530,6 +563,7 @@ interface AppSettingsModalProps {
   onToggleCompactMode: () => void;
   onToggleFullscreen: () => void;
   onUpdateAppPref: <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => void;
+  onUpdateAppPrefs?: (updates: Partial<AppPreferences>) => void;
   onBlockNumber: (code: string) => void;
   onUnblockNumber: (code: string) => void;
   onLeaveSession: () => void;
@@ -557,6 +591,7 @@ export function AppSettingsModal({
   onToggleCompactMode,
   onToggleFullscreen,
   onUpdateAppPref,
+  onUpdateAppPrefs,
   onBlockNumber,
   onUnblockNumber,
   onLeaveSession,
@@ -570,6 +605,20 @@ export function AppSettingsModal({
   const doodlePadRef = useRef<HTMLDivElement | null>(null);
   const isDraggingPadRef = useRef(false);
 
+  const applyAppPrefsBatch = (updates: Partial<AppPreferences>) => {
+    if (onUpdateAppPrefs) {
+      onUpdateAppPrefs(updates);
+      return;
+    }
+    for (const [key, value] of Object.entries(updates) as Array<
+      [keyof AppPreferences, AppPreferences[keyof AppPreferences] | undefined]
+    >) {
+      if (value !== undefined) {
+        onUpdateAppPref(key, value);
+      }
+    }
+  };
+
   const updateDoodlePaletteFromPoint = (clientX: number, clientY: number) => {
     const pad = doodlePadRef.current;
     if (!pad || !appPrefs.doodlesEnabled) return;
@@ -579,8 +628,10 @@ export function AppSettingsModal({
     const ratioY = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
     const nextHue = clampDoodleHue(ratioX * 360);
     const nextSaturation = clampDoodleSaturation((1 - ratioY) * 100);
-    onUpdateAppPref('doodleHue', nextHue);
-    onUpdateAppPref('doodleSaturation', nextSaturation);
+    applyAppPrefsBatch({
+      doodleHue: nextHue,
+      doodleSaturation: nextSaturation,
+    });
   };
 
   useEffect(() => {
@@ -874,8 +925,10 @@ export function AppSettingsModal({
                         type="button"
                         disabled={!appPrefs.doodlesEnabled}
                         onClick={() => {
-                          onUpdateAppPref('doodleHue', DEFAULT_DOODLE_HUE);
-                          onUpdateAppPref('doodleSaturation', DEFAULT_DOODLE_SATURATION);
+                          applyAppPrefsBatch({
+                            doodleHue: DEFAULT_DOODLE_HUE,
+                            doodleSaturation: DEFAULT_DOODLE_SATURATION,
+                          });
                         }}
                         className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-[10px] font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                       >
@@ -906,8 +959,10 @@ export function AppSettingsModal({
                           aria-pressed={isActive}
                           title={`${preset.label} (${preset.hue}°, ${preset.saturation}%)`}
                           onClick={() => {
-                            onUpdateAppPref('doodleHue', preset.hue);
-                            onUpdateAppPref('doodleSaturation', preset.saturation);
+                            applyAppPrefsBatch({
+                              doodleHue: preset.hue,
+                              doodleSaturation: preset.saturation,
+                            });
                           }}
                           style={{
                             backgroundColor: `hsl(${preset.hue}, ${preset.saturation}%, ${
@@ -1184,7 +1239,7 @@ export function AppSettingsModal({
               </div>
 
               <SettingSwitchRow
-                label="Live Voice Captions"
+                label="Voice Transcription"
                 description="Automatically transcribe speech while playing voice messages"
                 checked={appPrefs.liveVoiceCaptions}
                 onToggle={() =>
@@ -1783,8 +1838,8 @@ export function ChatSettingsPopover({
         </div>
 
         <SettingSwitchRow
-          label="Live Voice Captions"
-          description="Speech-to-text while listening in this chat"
+          label="Voice Transcription"
+          description="Speech-to-text transcription while listening in this chat"
           checked={resolved.liveVoiceCaptions}
           badgeText={override?.liveVoiceCaptions !== undefined ? 'Custom' : undefined}
           onToggle={() =>

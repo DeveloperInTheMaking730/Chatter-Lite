@@ -45,6 +45,7 @@ import {
 import { ScreenAreaPicker } from './ScreenAreaPicker';
 import { EmojiPicker } from './EmojiPicker';
 import { UserAvatar } from './UserAvatar';
+import { unlockCallAudioPlayback } from '../lib/callAudio';
 
 const CALL_REACTIONS = ['👍', '❤️', '😂', '👏', '🎉', '🔥', '😮', '🙌'];
 const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
@@ -158,6 +159,94 @@ function formatDuration(totalSeconds: number): string {
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
 }
 
+interface RemoteAudioTrackElementProps {
+  track: MediaStreamTrack;
+  retryToken: number;
+  onBlockedChange: (trackId: string, blocked: boolean) => void;
+}
+
+function RemoteAudioTrackElement({
+  track,
+  retryToken,
+  onBlockedChange,
+}: RemoteAudioTrackElementProps) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const onBlockedChangeRef = useRef(onBlockedChange);
+  onBlockedChangeRef.current = onBlockedChange;
+
+  const attemptPlay = useCallback(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.muted = false;
+    el.volume = 1;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      void playPromise
+        .then(() => {
+          onBlockedChangeRef.current(track.id, false);
+        })
+        .catch((err: unknown) => {
+          const name = err instanceof DOMException ? err.name : '';
+          if (name === 'AbortError') return;
+          onBlockedChangeRef.current(track.id, true);
+        });
+    }
+  }, [track.id]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    const audioOnlyStream = new MediaStream([track]);
+    el.srcObject = audioOnlyStream;
+    el.muted = false;
+    el.volume = 1;
+    attemptPlay();
+
+    const handleUnmute = () => {
+      if (el.paused) {
+        attemptPlay();
+      }
+    };
+    const handlePlaying = () => {
+      onBlockedChangeRef.current(track.id, false);
+    };
+    const handleEnded = () => {
+      onBlockedChangeRef.current(track.id, false);
+    };
+
+    track.addEventListener('unmute', handleUnmute);
+    track.addEventListener('ended', handleEnded);
+    el.addEventListener('playing', handlePlaying);
+
+    return () => {
+      track.removeEventListener('unmute', handleUnmute);
+      track.removeEventListener('ended', handleEnded);
+      el.removeEventListener('playing', handlePlaying);
+      el.pause();
+      el.srcObject = null;
+      onBlockedChangeRef.current(track.id, false);
+    };
+  }, [attemptPlay, track]);
+
+  useEffect(() => {
+    if (retryToken === 0) return;
+    const el = audioRef.current;
+    if (el && el.paused) {
+      attemptPlay();
+    }
+  }, [attemptPlay, retryToken]);
+
+  return (
+    <audio
+      ref={audioRef}
+      autoPlay
+      playsInline
+      aria-hidden="true"
+      className="pointer-events-none fixed -left-[9999px] top-0 h-0 w-0 opacity-0"
+    />
+  );
+}
+
 export function CallOverlay({
   session,
   selfName,
@@ -221,12 +310,16 @@ export function CallOverlay({
   const [screenPreviewSize, setScreenPreviewSize] = useState<ScreenPreviewSize>('md');
   const [isScreenQualityOpen, setIsScreenQualityOpen] = useState(false);
   const [isShareSetupOpen, setIsShareSetupOpen] = useState(false);
+  const [isRemoteAudioBlocked, setIsRemoteAudioBlocked] = useState(false);
+  const [audioRetryToken, setAudioRetryToken] = useState(0);
 
   const callDialogRef = useRef<HTMLDivElement | null>(null);
-  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const blockedAudioTracksRef = useRef<Set<string>>(new Set());
+  const assignedRemoteVideoKeyRef = useRef<string | null>(null);
+  const assignedLocalVideoKeyRef = useRef<string | null>(null);
   const screenPickerOpenRef = useRef(false);
   const voicePiPVideoRef = useRef<HTMLVideoElement | null>(null);
   const voicePiPCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -271,6 +364,11 @@ export function CallOverlay({
     setIsDeviceMenuOpen(false);
     setIsReactionTrayOpen(false);
     setIsFullCallEmojiOpen(false);
+    blockedAudioTracksRef.current.clear();
+    assignedRemoteVideoKeyRef.current = null;
+    assignedLocalVideoKeyRef.current = null;
+    setIsRemoteAudioBlocked(false);
+    setAudioRetryToken(0);
   }, [session.callId]);
 
   useEffect(() => {
@@ -385,30 +483,164 @@ export function CallOverlay({
     return () => window.clearInterval(timer);
   }, [session.status, session.startedAt]);
 
-  useEffect(() => {
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = remoteStream;
-      remoteAudioRef.current.muted = false;
-      if (remoteStream && remoteStream.getAudioTracks().length > 0) {
-        remoteAudioRef.current.play().catch(() => {});
-      }
+  const handleRemoteAudioBlockedChange = useCallback((trackId: string, blocked: boolean) => {
+    if (blocked) {
+      blockedAudioTracksRef.current.add(trackId);
+    } else {
+      blockedAudioTracksRef.current.delete(trackId);
     }
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteStream;
-      if (remoteStream && remoteStream.getVideoTracks().length > 0) {
-        remoteVideoRef.current.play().catch(() => {});
-      }
-    }
-  }, [remoteStream, isMinimized, isVideoSwapped, session.callType, session.status]);
+    setIsRemoteAudioBlocked(blockedAudioTracksRef.current.size > 0);
+  }, []);
+
+  const handleUnlockRemoteAudio = useCallback(() => {
+    unlockCallAudioPlayback();
+    setAudioRetryToken((prev) => prev + 1);
+  }, []);
 
   useEffect(() => {
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = localStream;
-      if (localStream && localStream.getVideoTracks().length > 0) {
-        localVideoRef.current.play().catch(() => {});
-      }
+    if (!isRemoteAudioBlocked) return;
+    const retryPlayback = () => {
+      handleUnlockRemoteAudio();
+    };
+    window.addEventListener('pointerdown', retryPlayback);
+    window.addEventListener('keydown', retryPlayback);
+    return () => {
+      window.removeEventListener('pointerdown', retryPlayback);
+      window.removeEventListener('keydown', retryPlayback);
+    };
+  }, [handleUnlockRemoteAudio, isRemoteAudioBlocked]);
+
+  const liveRemoteAudioTracks = remoteStream
+    ? remoteStream.getAudioTracks().filter((track) => track.readyState !== 'ended')
+    : [];
+  const audioTracksToRender = isVideoCall
+    ? liveRemoteAudioTracks.slice(1)
+    : liveRemoteAudioTracks;
+  const liveRemoteMediaKey = remoteStream
+    ? [
+        ...remoteStream
+          .getVideoTracks()
+          .filter((track) => track.readyState !== 'ended')
+          .map((track) => track.id),
+        ...(isVideoCall
+          ? remoteStream
+              .getAudioTracks()
+              .filter((track) => track.readyState !== 'ended')
+              .slice(0, 1)
+              .map((track) => track.id)
+          : []),
+      ].join(',')
+    : '';
+  const liveLocalVideoKey = localStream
+    ? localStream
+        .getVideoTracks()
+        .filter((track) => track.readyState !== 'ended')
+        .map((track) => track.id)
+        .join(',')
+    : '';
+  const isIncomingSession = session.status === 'incoming';
+
+  useEffect(() => {
+    const el = remoteVideoRef.current;
+    if (!el || isIncomingSession || !isVideoCall) {
+      assignedRemoteVideoKeyRef.current = null;
+      handleRemoteAudioBlockedChange('remote-video-primary', false);
+      return;
     }
-  }, [localStream, isMinimized, isVideoSwapped, session.callType, session.status]);
+    const videoTracks = remoteStream
+      ? remoteStream.getVideoTracks().filter((track) => track.readyState !== 'ended')
+      : [];
+    const primaryAudioTrack = remoteStream
+      ? remoteStream.getAudioTracks().filter((track) => track.readyState !== 'ended')[0] ?? null
+      : null;
+    const mediaTracks = primaryAudioTrack
+      ? [...videoTracks, primaryAudioTrack]
+      : videoTracks;
+
+    const srcUpdated =
+      assignedRemoteVideoKeyRef.current !== liveRemoteMediaKey ||
+      (mediaTracks.length > 0 && !el.srcObject);
+
+    if (srcUpdated) {
+      assignedRemoteVideoKeyRef.current = liveRemoteMediaKey;
+      el.srcObject = mediaTracks.length > 0 ? new MediaStream(mediaTracks) : null;
+    }
+
+    el.muted = false;
+    el.volume = 1;
+
+    const tryPlayRemoteVideo = () => {
+      if (mediaTracks.length === 0) {
+        handleRemoteAudioBlockedChange('remote-video-primary', false);
+        return;
+      }
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        void playPromise
+          .then(() => {
+            handleRemoteAudioBlockedChange('remote-video-primary', false);
+          })
+          .catch((err: unknown) => {
+            const name = err instanceof DOMException ? err.name : '';
+            if (name === 'AbortError') return;
+            if (primaryAudioTrack) {
+              handleRemoteAudioBlockedChange('remote-video-primary', true);
+            }
+          });
+      }
+    };
+
+    if (mediaTracks.length > 0 && (srcUpdated || el.paused || audioRetryToken > 0)) {
+      tryPlayRemoteVideo();
+    }
+
+    const handleAudioUnmute = () => {
+      if (el.paused) {
+        tryPlayRemoteVideo();
+      }
+    };
+    const handlePlaying = () => {
+      handleRemoteAudioBlockedChange('remote-video-primary', false);
+    };
+
+    primaryAudioTrack?.addEventListener('unmute', handleAudioUnmute);
+    el.addEventListener('playing', handlePlaying);
+
+    return () => {
+      primaryAudioTrack?.removeEventListener('unmute', handleAudioUnmute);
+      el.removeEventListener('playing', handlePlaying);
+    };
+  }, [
+    audioRetryToken,
+    handleRemoteAudioBlockedChange,
+    isIncomingSession,
+    isMinimized,
+    isVideoCall,
+    isVideoSwapped,
+    liveRemoteMediaKey,
+    remoteStream,
+  ]);
+
+  useEffect(() => {
+    const el = localVideoRef.current;
+    if (!el || isIncomingSession) {
+      assignedLocalVideoKeyRef.current = null;
+      return;
+    }
+    const videoTracks = localStream
+      ? localStream.getVideoTracks().filter((track) => track.readyState !== 'ended')
+      : [];
+    if (
+      assignedLocalVideoKeyRef.current !== liveLocalVideoKey ||
+      (videoTracks.length > 0 && !el.srcObject)
+    ) {
+      assignedLocalVideoKeyRef.current = liveLocalVideoKey;
+      el.srcObject = videoTracks.length > 0 ? new MediaStream(videoTracks) : null;
+    }
+    if (videoTracks.length > 0 && el.paused) {
+      el.play().catch(() => {});
+    }
+  }, [isIncomingSession, isMinimized, isVideoSwapped, liveLocalVideoKey, localStream]);
 
   useEffect(() => {
     const el = screenPreviewRef.current;
@@ -1332,7 +1564,10 @@ export function CallOverlay({
             </button>
             <button
               type="button"
-              onClick={onAccept}
+              onClick={() => {
+                unlockCallAudioPlayback();
+                onAccept();
+              }}
               className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 sm:min-h-[36px] whitespace-nowrap"
             >
               {isVideo ? <Video className="h-3.5 w-3.5" /> : <Phone className="h-3.5 w-3.5" />}
@@ -1358,7 +1593,14 @@ export function CallOverlay({
 
   return (
     <>
-      <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only pointer-events-none" />
+      {audioTracksToRender.map((track) => (
+        <RemoteAudioTrackElement
+          key={track.id}
+          track={track}
+          retryToken={audioRetryToken}
+          onBlockedChange={handleRemoteAudioBlockedChange}
+        />
+      ))}
       <video
         ref={voicePiPVideoRef}
         autoPlay
@@ -1436,6 +1678,18 @@ export function CallOverlay({
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {isRemoteAudioBlocked && (
+                <button
+                  type="button"
+                  onClick={handleUnlockRemoteAudio}
+                  aria-label="Enable call audio"
+                  title="Browser paused call audio — tap to unmute"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-500/25 px-3 py-2 text-xs font-semibold text-amber-100 backdrop-blur-md transition-colors hover:bg-amber-500/35 sm:min-h-[36px] whitespace-nowrap"
+                >
+                  <Volume2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+                  <span>Tap for Audio</span>
+                </button>
+              )}
               {session.status === 'outgoing' && !isRingtoneSilent && onToggleMuteRingtone && (
                 <button
                   type="button"
@@ -1638,10 +1892,9 @@ export function CallOverlay({
                   ref={remoteVideoRef}
                   autoPlay
                   playsInline
-                  muted
-                  className={`h-full w-full transition-opacity duration-200 ${
-                    screenShare.peerSharing ? 'bg-black object-contain' : 'object-cover'
-                  } ${hasRemoteVideoTrack ? 'opacity-100' : 'opacity-0'}`}
+                  className={`h-full w-full bg-black object-contain transition-opacity duration-200 ${
+                    hasRemoteVideoTrack ? 'opacity-100' : 'opacity-0'
+                  }`}
                 />
 
                 {!hasRemoteVideoTrack && (
@@ -1741,7 +1994,7 @@ export function CallOverlay({
                   autoPlay
                   playsInline
                   muted
-                  className={`h-full w-full -scale-x-100 object-cover transition-opacity duration-200 ${
+                  className={`h-full w-full -scale-x-100 object-contain transition-opacity duration-200 ${
                     isCameraOff || !hasLocalVideoTrack ? 'opacity-0' : 'opacity-100'
                   }`}
                 />
@@ -2150,6 +2403,18 @@ export function CallOverlay({
               </div>
 
               <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                {isRemoteAudioBlocked && (
+                  <button
+                    type="button"
+                    onClick={handleUnlockRemoteAudio}
+                    aria-label="Enable call audio"
+                    title="Browser paused call audio — tap to unmute"
+                    className="inline-flex h-10 items-center justify-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2 text-[11px] font-semibold text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300 sm:h-8"
+                  >
+                    <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Audio</span>
+                  </button>
+                )}
                 {!isVideoCall && (
                   <>
                     <button

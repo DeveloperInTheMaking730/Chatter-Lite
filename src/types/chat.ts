@@ -123,6 +123,7 @@ export interface UserProfile {
   name: string;
   code: string;
   avatar?: string;
+  mood?: string;
 }
 
 export interface AuthenticatedAccount {
@@ -130,6 +131,8 @@ export interface AuthenticatedAccount {
   name: string;
   friendCode: string;
   avatar?: string;
+  mood?: string;
+  blockedCodes?: string[];
   autoMessageConfig?: AutoMessageConfig;
   createdAt: number;
 }
@@ -138,6 +141,7 @@ export interface IncomingConnectionRequest {
   fromCode: string;
   fromName: string;
   fromAvatar?: string;
+  fromMood?: string;
   fromPublicKey?: string;
   timestamp: number;
 }
@@ -268,6 +272,9 @@ export interface ChatMessage {
   pinnedByCode?: string;
   pinnedByName?: string;
   pinnedAt?: number;
+  forwarded?: boolean;
+  editedAt?: number;
+  allowCopy?: boolean;
 }
 
 export interface GroupMember {
@@ -312,6 +319,7 @@ export interface ChatThread {
   code: string;
   name: string;
   avatar?: string;
+  mood?: string;
   online: boolean;
   presence?: PresenceStatus;
   isTyping: boolean;
@@ -347,7 +355,14 @@ export interface DispatchedScheduledMessage extends ScheduledMessageRecord {
 }
 
 export type ServerOutboundEvent =
-  | { type: 'registered'; code: string; name: string; avatar?: string | null; publicKey?: string | null }
+  | {
+      type: 'registered';
+      code: string;
+      name: string;
+      avatar?: string | null;
+      mood?: string | null;
+      publicKey?: string | null;
+    }
   | { type: 'register_error'; message: string }
   | { type: 'profile_update_error'; message: string }
   | {
@@ -355,6 +370,7 @@ export type ServerOutboundEvent =
       code: string;
       name?: string;
       avatar?: string | null;
+      mood?: string | null;
       publicKey?: string | null;
       online: boolean;
       presence?: PresenceStatus;
@@ -369,6 +385,7 @@ export type ServerOutboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromMood?: string | null;
       fromPublicKey?: string | null;
       toCode: string;
       timestamp: number;
@@ -383,6 +400,7 @@ export type ServerOutboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromMood?: string | null;
       fromPublicKey?: string | null;
       toCode: string;
       accepted: boolean;
@@ -410,6 +428,8 @@ export type ServerOutboundEvent =
       sharedName?: string;
       timestamp: number;
       isAutoMessage?: boolean;
+      forwarded?: boolean;
+      allowCopy?: boolean;
     }
   | {
       type: 'message_ack';
@@ -447,6 +467,28 @@ export type ServerOutboundEvent =
       toCode: string;
       pinned: boolean;
       pinnedAt: number;
+    }
+  | {
+      type: 'edit_message';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+      text: string;
+      e2ee?: E2EEEnvelope;
+      editedAt: number;
+    }
+  | {
+      type: 'delete_message';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+    }
+  | {
+      type: 'toggle_message_copy';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+      allowCopy: boolean;
     }
   | {
       type: 'call_invite';
@@ -567,6 +609,28 @@ export type ServerOutboundEvent =
       pinnedAt: number;
     }
   | {
+      type: 'group_edit_message';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      text: string;
+      e2ee?: E2EEEnvelope;
+      editedAt: number;
+    }
+  | {
+      type: 'group_delete_message';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+    }
+  | {
+      type: 'group_toggle_message_copy';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      allowCopy: boolean;
+    }
+  | {
       type: 'group_poll_updated';
       groupId: string;
       messageId: string;
@@ -595,8 +659,24 @@ export type ServerOutboundEvent =
     };
 
 export type ClientInboundEvent =
-  | { type: 'register'; code: string; name: string; avatar?: string | null; publicKey?: string | null }
-  | { type: 'update_profile'; name: string; avatar?: string | null; publicKey?: string | null }
+  | {
+      type: 'register';
+      code: string;
+      name: string;
+      avatar?: string | null;
+      mood?: string | null;
+      publicKey?: string | null;
+    }
+  | {
+      type: 'update_profile';
+      name: string;
+      avatar?: string | null;
+      mood?: string | null;
+      publicKey?: string | null;
+    }
+  | { type: 'sync_blocked'; blockedCodes: string[] }
+  | { type: 'block_user'; targetCode: string }
+  | { type: 'unblock_user'; targetCode: string }
   | { type: 'key_exchange'; toCode: string; publicKey: string }
   | { type: 'set_presence'; presence: 'online' | 'away' }
   | { type: 'lookup'; targetCode: string }
@@ -605,6 +685,7 @@ export type ClientInboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromMood?: string | null;
       toCode: string;
       timestamp: number;
     }
@@ -613,6 +694,7 @@ export type ClientInboundEvent =
       fromCode: string;
       fromName: string;
       fromAvatar?: string | null;
+      fromMood?: string | null;
       toCode: string;
       accepted: boolean;
     }
@@ -638,6 +720,8 @@ export type ClientInboundEvent =
       sharedName?: string;
       timestamp: number;
       isAutoMessage?: boolean;
+      forwarded?: boolean;
+      allowCopy?: boolean;
     }
   | {
       type: 'reaction';
@@ -669,6 +753,28 @@ export type ClientInboundEvent =
       toCode: string;
       pinned: boolean;
       pinnedAt: number;
+    }
+  | {
+      type: 'edit_message';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+      text: string;
+      e2ee?: E2EEEnvelope;
+      editedAt: number;
+    }
+  | {
+      type: 'delete_message';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+    }
+  | {
+      type: 'toggle_message_copy';
+      messageId: string;
+      fromCode: string;
+      toCode: string;
+      allowCopy: boolean;
     }
   | {
       type: 'call_invite';
@@ -756,6 +862,8 @@ export type ClientInboundEvent =
       sharedCode?: string;
       sharedName?: string;
       timestamp: number;
+      forwarded?: boolean;
+      allowCopy?: boolean;
     }
   | {
       type: 'group_typing';
@@ -780,6 +888,28 @@ export type ClientInboundEvent =
       fromName?: string;
       pinned: boolean;
       pinnedAt: number;
+    }
+  | {
+      type: 'group_edit_message';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      text: string;
+      e2ee?: E2EEEnvelope;
+      editedAt: number;
+    }
+  | {
+      type: 'group_delete_message';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+    }
+  | {
+      type: 'group_toggle_message_copy';
+      groupId: string;
+      messageId: string;
+      fromCode: string;
+      allowCopy: boolean;
     }
   | {
       type: 'location_update';

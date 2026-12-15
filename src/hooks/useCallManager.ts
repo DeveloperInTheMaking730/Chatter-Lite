@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { unlockCallAudioPlayback } from '../lib/callAudio';
 import { createMessageId } from '../lib/friendCode';
 import { createCropPipeline, type CropPipeline, type ScreenRegion } from '../lib/screenCrop';
 import type { ChatTransport } from '../lib/transport';
@@ -136,16 +137,101 @@ export interface ScreenShareControls {
   setRegion: (region: ScreenRegion | null) => void;
 }
 
+const AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  sampleRate: 48000,
+};
+
 function buildVideoConstraints(deviceId?: string): MediaTrackConstraints {
   const base: MediaTrackConstraints = {
     width: { ideal: 1280 },
     height: { ideal: 720 },
-    frameRate: { ideal: 24, max: 30 },
+    facingMode: 'user',
   };
   if (deviceId) {
     base.deviceId = { exact: deviceId };
   }
   return base;
+}
+
+function boostOpusSdp(sdp?: string): string | undefined {
+  if (!sdp) return sdp;
+  const eol = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(/\r?\n/);
+  const opusPayloadTypes = new Set<string>();
+
+  for (const line of lines) {
+    const match = /^a=rtpmap:(\d+)\s+opus\/48000(?:\/\d+)?/i.exec(line);
+    if (match) {
+      opusPayloadTypes.add(match[1]);
+    }
+  }
+
+  if (opusPayloadTypes.size === 0) return sdp;
+
+  const updatedFmtp = new Set<string>();
+  const nextLines: string[] = [];
+
+  for (const line of lines) {
+    const fmtpMatch = /^a=fmtp:(\d+)\s*(.*)$/i.exec(line);
+    if (fmtpMatch && opusPayloadTypes.has(fmtpMatch[1])) {
+      const pt = fmtpMatch[1];
+      updatedFmtp.add(pt);
+      const params = fmtpMatch[2]
+        .split(';')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .filter(
+          (part) =>
+            !/^maxaveragebitrate=/i.test(part) && !/^useinbandfec=/i.test(part)
+        );
+      params.push('maxaveragebitrate=64000', 'useinbandfec=1');
+      nextLines.push(`a=fmtp:${pt} ${params.join(';')}`);
+      continue;
+    }
+    nextLines.push(line);
+  }
+
+  for (const pt of opusPayloadTypes) {
+    if (updatedFmtp.has(pt)) continue;
+    const rtpmapIdx = nextLines.findIndex((line) =>
+      new RegExp(`^a=rtpmap:${pt}\\s+opus\\/48000`, 'i').test(line)
+    );
+    if (rtpmapIdx !== -1) {
+      nextLines.splice(
+        rtpmapIdx + 1,
+        0,
+        `a=fmtp:${pt} maxaveragebitrate=64000;useinbandfec=1`
+      );
+    }
+  }
+
+  return nextLines.join(eol);
+}
+
+async function applyLocalDescriptionWithOpusBoost(
+  pc: RTCPeerConnection,
+  description: RTCSessionDescriptionInit
+): Promise<RTCSessionDescriptionInit> {
+  const boostedSdp = boostOpusSdp(description.sdp);
+  const boostedDesc: RTCSessionDescriptionInit = {
+    type: description.type,
+    sdp: boostedSdp,
+  };
+  try {
+    await pc.setLocalDescription(boostedDesc);
+  } catch {
+    await pc.setLocalDescription(description);
+  }
+  const finalSdp = boostOpusSdp(
+    pc.localDescription?.sdp ?? boostedSdp ?? description.sdp
+  );
+  return {
+    type: pc.localDescription?.type ?? description.type,
+    sdp: finalSdp,
+  };
 }
 
 export interface RecordedCallSummary {
@@ -216,6 +302,7 @@ export function useCallManager({
   const isMutedRef = useRef(false);
   const isCameraOffRef = useRef(false);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const pendingRenegotiationRef = useRef(false);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const screenQualityRef = useRef<ScreenShareQuality>('balanced');
   const screenStartingRef = useRef(false);
@@ -415,6 +502,7 @@ export function useCallManager({
     setPeerScreenPaused(false);
 
     pendingIceRef.current = [];
+    pendingRenegotiationRef.current = false;
     isMutedRef.current = false;
     isCameraOffRef.current = false;
     setLocalStream(null);
@@ -451,6 +539,9 @@ export function useCallManager({
         pc.addTrack(track, stream);
       });
 
+      if (stream.getAudioTracks().length === 0) {
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      }
       if (callType === 'video' && stream.getVideoTracks().length === 0) {
         pc.addTransceiver('video', { direction: 'recvonly' });
       }
@@ -521,7 +612,8 @@ export function useCallManager({
         const emitRemoteSnapshot = () => {
           const base = remoteStreamRef.current;
           if (!base) return;
-          const next = new MediaStream(base.getTracks());
+          const liveTracks = base.getTracks().filter((track) => track.readyState !== 'ended');
+          const next = new MediaStream(liveTracks);
           remoteStreamRef.current = next;
           setRemoteStream(next);
         };
@@ -591,7 +683,18 @@ export function useCallManager({
 
       if (callType === 'voice') {
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          let stream: MediaStream;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: AUDIO_CONSTRAINTS,
+              video: false,
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          }
+          stream.getAudioTracks().forEach((track) => {
+            track.enabled = true;
+          });
           localStreamRef.current = stream;
           isMutedRef.current = false;
           isCameraOffRef.current = false;
@@ -610,8 +713,11 @@ export function useCallManager({
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
+          audio: AUDIO_CONSTRAINTS,
           video: videoConstraints,
+        });
+        stream.getAudioTracks().forEach((track) => {
+          track.enabled = true;
         });
         localStreamRef.current = stream;
         isMutedRef.current = false;
@@ -626,6 +732,9 @@ export function useCallManager({
           const fallbackVideoStream = await navigator.mediaDevices.getUserMedia({
             audio: true,
             video: true,
+          });
+          fallbackVideoStream.getAudioTracks().forEach((track) => {
+            track.enabled = true;
           });
           localStreamRef.current = fallbackVideoStream;
           isMutedRef.current = false;
@@ -670,6 +779,7 @@ export function useCallManager({
       }
 
       dismissNotice();
+      unlockCallAudioPlayback();
       const stream = await acquireMedia(callType);
       if (!stream) return;
 
@@ -728,6 +838,7 @@ export function useCallManager({
     const active = callSessionRef.current;
     if (!me || !active || active.status !== 'incoming') return;
 
+    unlockCallAudioPlayback();
     const stream = await acquireMedia(active.callType);
     if (callSessionRef.current?.callId !== active.callId || !profileRef.current) {
       stream?.getTracks().forEach((track) => track.stop());
@@ -839,6 +950,31 @@ export function useCallManager({
     setIsCameraOff(nextOff);
   }, [showNotice]);
 
+  const sendRenegotiationOffer = useCallback(async () => {
+    const pc = pcRef.current;
+    const active = callSessionRef.current;
+    const me = profileRef.current;
+    if (!pc || !active || !me) return;
+    if (pc.signalingState !== 'stable') {
+      pendingRenegotiationRef.current = true;
+      return;
+    }
+    pendingRenegotiationRef.current = false;
+    try {
+      const offer = await pc.createOffer();
+      const sdpPayload = await applyLocalDescriptionWithOpusBoost(pc, offer);
+      transportRef.current?.send({
+        type: 'call_signal',
+        callId: active.callId,
+        fromCode: me.code,
+        toCode: active.peerCode,
+        signal: { kind: 'offer', sdp: sdpPayload },
+      });
+    } catch {
+      // Ignore transient renegotiation failures
+    }
+  }, [transportRef]);
+
   const switchAudioDevice = useCallback(
     async (deviceId: string) => {
       const currentStream = localStreamRef.current;
@@ -848,7 +984,7 @@ export function useCallManager({
       let nextAudioStream: MediaStream;
       try {
         nextAudioStream = await navigator.mediaDevices.getUserMedia({
-          audio: deviceId ? { deviceId: { exact: deviceId } } : true,
+          audio: deviceId ? { ...AUDIO_CONSTRAINTS, deviceId: { exact: deviceId } } : AUDIO_CONSTRAINTS,
           video: false,
         });
       } catch {
@@ -878,13 +1014,27 @@ export function useCallManager({
 
       const pc = pcRef.current;
       if (pc) {
-        const audioSender = pc
-          .getSenders()
-          .find((s) => s.track?.kind === 'audio' && s !== screenAudioSenderRef.current);
-        if (audioSender) {
-          await audioSender.replaceTrack(newAudioTrack).catch(() => {});
+        const audioTransceiver = pc
+          .getTransceivers()
+          .find(
+            (t) =>
+              (t.sender.track?.kind === 'audio' || t.receiver.track?.kind === 'audio') &&
+              t.sender !== screenAudioSenderRef.current
+          );
+        if (audioTransceiver) {
+          const needsRenegotiation =
+            audioTransceiver.direction === 'recvonly' ||
+            audioTransceiver.direction === 'inactive';
+          if (needsRenegotiation) {
+            audioTransceiver.direction = 'sendrecv';
+          }
+          await audioTransceiver.sender.replaceTrack(newAudioTrack).catch(() => {});
+          if (needsRenegotiation) {
+            await sendRenegotiationOffer();
+          }
         } else {
           pc.addTrack(newAudioTrack, currentStream);
+          await sendRenegotiationOffer();
         }
       }
 
@@ -898,14 +1048,13 @@ export function useCallManager({
       setSelectedAudioDeviceId(newAudioTrack.getSettings().deviceId || deviceId);
       void refreshMediaDevices(updatedStream);
     },
-    [refreshMediaDevices, showNotice]
+    [refreshMediaDevices, sendRenegotiationOffer, showNotice]
   );
 
   const switchVideoDevice = useCallback(
     async (deviceId: string) => {
       const currentStream = localStreamRef.current;
       const active = callSessionRef.current;
-      const me = profileRef.current;
       if (!currentStream || !active || active.callType !== 'video' || !navigator.mediaDevices?.getUserMedia) {
         return;
       }
@@ -969,35 +1118,23 @@ export function useCallManager({
           );
 
         if (videoTransceiver) {
-          const needsRenegotiation = videoTransceiver.direction === 'recvonly';
+          const needsRenegotiation =
+            videoTransceiver.direction === 'recvonly' ||
+            videoTransceiver.direction === 'inactive';
           if (needsRenegotiation) {
             videoTransceiver.direction = 'sendrecv';
           }
           await videoTransceiver.sender.replaceTrack(newVideoTrack).catch(() => {});
-          if (needsRenegotiation && me && pc.signalingState === 'stable') {
-            try {
-              const offer = await pc.createOffer();
-              await pc.setLocalDescription(offer);
-              const sdpPayload = pc.localDescription
-                ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
-                : { type: offer.type, sdp: offer.sdp };
-              transportRef.current?.send({
-                type: 'call_signal',
-                callId: active.callId,
-                fromCode: me.code,
-                toCode: active.peerCode,
-                signal: { kind: 'offer', sdp: sdpPayload },
-              });
-            } catch {
-              // Ignore transient renegotiation failures
-            }
+          if (needsRenegotiation) {
+            await sendRenegotiationOffer();
           }
         } else {
           pc.addTrack(newVideoTrack, updatedStream);
+          await sendRenegotiationOffer();
         }
       }
     },
-    [refreshMediaDevices, showNotice, transportRef]
+    [refreshMediaDevices, sendRenegotiationOffer, showNotice]
   );
 
   // ---------------------------------------------------------------------------
@@ -1028,29 +1165,6 @@ export function useCallManager({
       .find((t) => t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video');
     return transceiver?.sender ?? null;
   }, []);
-
-  const sendRenegotiationOffer = useCallback(async () => {
-    const pc = pcRef.current;
-    const active = callSessionRef.current;
-    const me = profileRef.current;
-    if (!pc || !active || !me || pc.signalingState !== 'stable') return;
-    try {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      const sdpPayload = pc.localDescription
-        ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
-        : { type: offer.type, sdp: offer.sdp };
-      transportRef.current?.send({
-        type: 'call_signal',
-        callId: active.callId,
-        fromCode: me.code,
-        toCode: active.peerCode,
-        signal: { kind: 'offer', sdp: sdpPayload },
-      });
-    } catch {
-      // Ignore transient renegotiation failures
-    }
-  }, [transportRef]);
 
   /**
    * Points the outgoing video sender at `track` (or at nothing when null),
@@ -1626,10 +1740,7 @@ export function useCallManager({
 
         try {
           const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          const sdpPayload = pc.localDescription
-            ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
-            : { type: offer.type, sdp: offer.sdp };
+          const sdpPayload = await applyLocalDescriptionWithOpusBoost(pc, offer);
 
           transportRef.current?.send({
             type: 'call_signal',
@@ -1693,10 +1804,7 @@ export function useCallManager({
             await pc.setRemoteDescription(new RTCSessionDescription(event.signal.sdp));
             await flushPendingIce(pc);
             const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            const sdpPayload = pc.localDescription
-              ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
-              : { type: answer.type, sdp: answer.sdp };
+            const sdpPayload = await applyLocalDescriptionWithOpusBoost(pc, answer);
 
             transportRef.current?.send({
               type: 'call_signal',
@@ -1705,10 +1813,16 @@ export function useCallManager({
               toCode: active.peerCode,
               signal: { kind: 'answer', sdp: sdpPayload },
             });
+            if (pendingRenegotiationRef.current) {
+              void sendRenegotiationOffer();
+            }
           } else if (event.signal.kind === 'answer') {
             if (pc.signalingState === 'have-local-offer') {
               await pc.setRemoteDescription(new RTCSessionDescription(event.signal.sdp));
               await flushPendingIce(pc);
+              if (pendingRenegotiationRef.current) {
+                void sendRenegotiationOffer();
+              }
             }
           } else if (event.signal.kind === 'ice') {
             if (pc.remoteDescription) {
@@ -1734,6 +1848,8 @@ export function useCallManager({
       endCall,
       flushPendingIce,
       pushReaction,
+      recordFinishedCall,
+      sendRenegotiationOffer,
       showNotice,
       transportRef,
       updateSession,

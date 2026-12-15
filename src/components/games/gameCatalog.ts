@@ -20,6 +20,7 @@ export const GAME_CATALOG: GameDefinition[] = [
     Icon: Sparkles,
     factory: createStarCatcher,
     previewSeconds: 2.6,
+    preferredOrientation: 'landscape',
   },
   {
     id: 'asteroid-dodger',
@@ -36,6 +37,7 @@ export const GAME_CATALOG: GameDefinition[] = [
     Icon: Orbit,
     factory: createAsteroidDodger,
     previewSeconds: 3,
+    preferredOrientation: 'landscape',
   },
   {
     id: 'snake',

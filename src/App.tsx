@@ -12,9 +12,15 @@ import {
   type RecordedCallSummary,
 } from './hooks/useCallManager';
 import { sanitizeAvatarValue } from './lib/avatars';
-import { createMessageId, getDefaultWebSocketUrl, isValidFriendCode } from './lib/friendCode';
+import {
+  createMessageId,
+  getDefaultWebSocketUrl,
+  isValidFriendCode,
+  normalizeFriendCode,
+} from './lib/friendCode';
 import { playMessageNotificationSound } from './lib/messageSounds';
 import { isValidGroupInviteToken } from './lib/groupInvite';
+import { sanitizeMood } from './lib/mood';
 import {
   loadQuinnAutomationSettings,
   saveQuinnAutomationSettings,
@@ -72,12 +78,71 @@ const SESSION_AUTO_MESSAGE_KEY = 'chatterlite_auto_message_v1';
 const SESSION_THREADS_PREFIX = 'chatterlite_threads_v1:';
 const SESSION_ACTIVE_CHAT_PREFIX = 'chatterlite_active_chat_v1:';
 const SESSION_SCHEDULED_PREFIX = 'chatterlite_scheduled_v1:';
+const SESSION_BLOCKED_PREFIX = 'chatterlite_blocked_v1:';
+const LOCAL_DELETED_FOR_ME_PREFIX = 'chatterlite_deleted_for_me_v1:';
 const THEME_STORAGE_KEY = 'chatterlite_theme_v1';
 const COMPACT_MODE_STORAGE_KEY = 'chatterlite_compact_mode_v1';
 const MAX_MESSAGES_PER_THREAD = 150;
 const DEFAULT_AUTO_MESSAGE_TEXT =
   "I'm currently away and will reply as soon as I'm back.";
 const GROUP_ID_REGEX = /^GC-[A-Z0-9]{6,16}$/;
+
+function sanitizeBlockedCodesList(raw: unknown, selfCode?: string | null): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const normalizedSelf = selfCode ? normalizeFriendCode(selfCode) : '';
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = normalizeFriendCode(item);
+    if (!isValidFriendCode(cleaned)) continue;
+    if (normalizedSelf && cleaned === normalizedSelf) continue;
+    seen.add(cleaned);
+  }
+  return Array.from(seen);
+}
+
+function readStoredBlockedCodes(profileCode: string | null): string[] {
+  if (!profileCode || !isValidFriendCode(profileCode)) return [];
+  try {
+    const raw = sessionStorage.getItem(`${SESSION_BLOCKED_PREFIX}${profileCode}`);
+    if (!raw) return [];
+    return sanitizeBlockedCodesList(JSON.parse(raw), profileCode);
+  } catch {
+    return [];
+  }
+}
+
+function persistStoredBlockedCodes(profileCode: string, codes: string[]): void {
+  if (!profileCode || !isValidFriendCode(profileCode)) return;
+  try {
+    sessionStorage.setItem(`${SESSION_BLOCKED_PREFIX}${profileCode}`, JSON.stringify(codes));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readStoredDeletedForMeIds(profileCode: string | null): Set<string> {
+  if (!profileCode || !isValidFriendCode(profileCode)) return new Set();
+  try {
+    const raw = localStorage.getItem(`${LOCAL_DELETED_FOR_ME_PREFIX}${profileCode}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function persistStoredDeletedForMeIds(profileCode: string, ids: Set<string>): void {
+  if (!profileCode || !isValidFriendCode(profileCode)) return;
+  try {
+    const arr = Array.from(ids).slice(-2000);
+    localStorage.setItem(`${LOCAL_DELETED_FOR_ME_PREFIX}${profileCode}`, JSON.stringify(arr));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function isGroupCode(code?: string | null): boolean {
   return Boolean(code && GROUP_ID_REGEX.test(code));
@@ -90,7 +155,11 @@ function appendCappedMessage(messages: ChatMessage[], nextMessage: ChatMessage):
     : combined;
 }
 
-function groupToChatThread(group: GroupRoomRecord, existing?: ChatThread): ChatThread {
+function groupToChatThread(
+  group: GroupRoomRecord,
+  existing?: ChatThread,
+  deletedForMeIds?: Set<string>
+): ChatThread {
   const byId = new Map<string, ChatMessage>();
   const existingById = new Map<string, ChatMessage>();
   if (existing) {
@@ -99,8 +168,16 @@ function groupToChatThread(group: GroupRoomRecord, existing?: ChatThread): ChatT
     }
   }
   for (const msg of group.messages) {
+    if (deletedForMeIds?.has(msg.id)) {
+      continue;
+    }
     const prevMsg = existingById.get(msg.id);
-    if (prevMsg && prevMsg.e2ee && prevMsg.e2eeStatus === 'decrypted') {
+    const sameCiphertext =
+      Boolean(prevMsg?.e2ee) &&
+      Boolean(msg.e2ee) &&
+      prevMsg?.e2ee?.iv === msg.e2ee?.iv &&
+      (prevMsg?.editedAt ?? 0) === (msg.editedAt ?? 0);
+    if (prevMsg && prevMsg.e2ee && prevMsg.e2eeStatus === 'decrypted' && sameCiphertext) {
       byId.set(msg.id, {
         ...prevMsg,
         reactions: msg.reactions ?? prevMsg.reactions,
@@ -108,6 +185,9 @@ function groupToChatThread(group: GroupRoomRecord, existing?: ChatThread): ChatT
         pinnedByCode: msg.pinnedByCode ?? prevMsg.pinnedByCode,
         pinnedByName: msg.pinnedByName ?? prevMsg.pinnedByName,
         pinnedAt: msg.pinnedAt ?? prevMsg.pinnedAt,
+        forwarded: msg.forwarded || prevMsg.forwarded ? true : undefined,
+        editedAt: msg.editedAt ?? prevMsg.editedAt,
+        allowCopy: msg.allowCopy === false ? false : undefined,
         chatCode: group.id,
         status: 'sent',
       });
@@ -168,6 +248,8 @@ function toDecryptedContent(msg: ChatMessage): DecryptedMessageContent {
     sharedCode: msg.sharedCode,
     sharedName: msg.sharedName,
     location: msg.location,
+    forwarded: msg.forwarded ? true : undefined,
+    allowCopy: msg.allowCopy === false ? false : undefined,
   };
 }
 
@@ -181,6 +263,7 @@ function readStoredProfile(): UserProfile | null {
         name: String(parsed.name).trim().slice(0, 40),
         code: parsed.code,
         avatar: sanitizeAvatarValue(parsed.avatar),
+        mood: sanitizeMood(parsed.mood),
       };
     }
     return null;
@@ -238,6 +321,7 @@ function readStoredThreads(profileCode: string | null): Record<string, ChatThrea
         ...thread,
         code,
         avatar: sanitizeAvatarValue(thread.avatar),
+        mood: sanitizeMood(thread.mood),
         online: false,
         presence: 'offline',
         isTyping: false,
@@ -289,7 +373,7 @@ function readStoredActiveChat(
   if (!profileCode) return null;
   try {
     const raw = sessionStorage.getItem(`${SESSION_ACTIVE_CHAT_PREFIX}${profileCode}`);
-    if (raw && isValidFriendCode(raw) && storedThreads[raw]) {
+    if (raw && ((isValidFriendCode(raw) && storedThreads[raw]) || isGroupCode(raw))) {
       return raw;
     }
     return null;
@@ -414,7 +498,15 @@ export default function App() {
     const storedThreads = readStoredThreads(storedProfile?.code ?? null);
     const storedActiveChat = readStoredActiveChat(storedProfile?.code ?? null, storedThreads);
     const storedScheduled = readStoredScheduled(storedProfile?.code ?? null);
-    return { storedProfile, storedAuth, storedThreads, storedActiveChat, storedScheduled };
+    const storedBlocked = readStoredBlockedCodes(storedProfile?.code ?? null);
+    return {
+      storedProfile,
+      storedAuth,
+      storedThreads,
+      storedActiveChat,
+      storedScheduled,
+      storedBlocked,
+    };
   });
 
   const [profile, setProfile] = useState<UserProfile | null>(initialBootData.storedProfile);
@@ -439,6 +531,7 @@ export default function App() {
   );
   const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
   const [incomingRequests, setIncomingRequests] = useState<IncomingConnectionRequest[]>([]);
+  const [blockedCodes, setBlockedCodes] = useState<string[]>(initialBootData.storedBlocked);
   const [activeChatCode, setActiveChatCode] = useState<string | null>(
     initialBootData.storedActiveChat
   );
@@ -483,6 +576,10 @@ export default function App() {
   const threadsRef = useRef<Record<string, ChatThread>>(threads);
   const scheduledMessagesRef = useRef<ScheduledMessageRecord[]>(scheduledMessages);
   const incomingRequestsRef = useRef<IncomingConnectionRequest[]>(incomingRequests);
+  const blockedCodesRef = useRef<string[]>(blockedCodes);
+  useEffect(() => {
+    blockedCodesRef.current = blockedCodes;
+  }, [blockedCodes]);
   const typingClearTimersRef = useRef<Record<string, number>>({});
   const autoMessageConfigRef = useRef<AutoMessageConfig>(autoMessageConfig);
   const quinnSettingsRef = useRef<QuinnAutomationSettings>(quinnSettings);
@@ -493,6 +590,20 @@ export default function App() {
   const peerPublicKeysRef = useRef<Record<string, string>>(
     loadCachedPeerPublicKeys(initialBootData.storedProfile?.code ?? '')
   );
+  const deletedForMeRef = useRef<Set<string>>(
+    readStoredDeletedForMeIds(initialBootData.storedProfile?.code ?? null)
+  );
+  const sendEncryptedDirectMessageRef = useRef<
+    ((targetCode: string, message: ChatMessage) => Promise<void>) | null
+  >(null);
+  const syncGroupE2EEKeysRef = useRef<
+    ((group: {
+      id: string;
+      members?: { code: string }[];
+      wrappedKeys?: Record<string, WrappedGroupKeyEntry>;
+      allowCreateKey?: boolean;
+    }) => Promise<CryptoKey | null>) | null
+  >(null);
 
   const handleCallRecorded = useCallback((summary: RecordedCallSummary) => {
     const me = profileRef.current;
@@ -655,6 +766,7 @@ export default function App() {
 
   useEffect(() => {
     profileRef.current = profile;
+    deletedForMeRef.current = readStoredDeletedForMeIds(profile?.code ?? null);
   }, [profile]);
 
   useEffect(() => {
@@ -773,11 +885,17 @@ export default function App() {
         if (current && current.code === account.friendCode) {
           const syncedName = account.name?.trim().slice(0, 40) || current.name;
           const syncedAvatar = sanitizeAvatarValue(account.avatar);
-          if (syncedName !== current.name || syncedAvatar !== current.avatar) {
+          const syncedMood = 'mood' in account ? sanitizeMood(account.mood) : current.mood;
+          if (
+            syncedName !== current.name ||
+            syncedAvatar !== current.avatar ||
+            syncedMood !== current.mood
+          ) {
             const nextProfile: UserProfile = {
               ...current,
               name: syncedName,
               avatar: syncedAvatar,
+              mood: syncedMood,
             };
             profileRef.current = nextProfile;
             setProfile(nextProfile);
@@ -787,6 +905,16 @@ export default function App() {
               // Ignore storage errors
             }
             transportRef.current?.updateProfile(nextProfile);
+          }
+          if (Array.isArray(account.blockedCodes)) {
+            const syncedBlocked = sanitizeBlockedCodesList(account.blockedCodes, current.code);
+            blockedCodesRef.current = syncedBlocked;
+            setBlockedCodes(syncedBlocked);
+            persistStoredBlockedCodes(current.code, syncedBlocked);
+            transportRef.current?.send({
+              type: 'sync_blocked',
+              blockedCodes: syncedBlocked,
+            });
           }
         }
 
@@ -963,6 +1091,49 @@ export default function App() {
       });
       if (changed) {
         void retryDecryptPendingMessages(peerCode);
+
+        const myCode = profileRef.current?.code;
+        const directThread = threadsRef.current[peerCode];
+        if (myCode && directThread && !directThread.isGroup) {
+          const pendingOutgoing = directThread.messages.filter(
+            (m) => m.senderCode === myCode && m.e2eeStatus === 'key_pending'
+          );
+          if (pendingOutgoing.length > 0 && sendEncryptedDirectMessageRef.current) {
+            setThreads((prev) => {
+              const latest = prev[peerCode];
+              if (!latest) return prev;
+              const pendingIds = new Set(pendingOutgoing.map((m) => m.id));
+              return {
+                ...prev,
+                [peerCode]: {
+                  ...latest,
+                  messages: latest.messages.map((m) =>
+                    pendingIds.has(m.id) ? { ...m, status: 'sending' as const } : m
+                  ),
+                },
+              };
+            });
+            pendingOutgoing.forEach((msg) => {
+              void sendEncryptedDirectMessageRef.current?.(peerCode, { ...msg, status: 'sending' });
+            });
+          }
+        }
+
+        if (syncGroupE2EEKeysRef.current) {
+          for (const thread of Object.values(threadsRef.current)) {
+            if (
+              thread.isGroup &&
+              thread.members?.some((member) => member.code === peerCode) &&
+              !thread.wrappedKeys?.[peerCode]
+            ) {
+              void syncGroupE2EEKeysRef.current({
+                id: thread.code,
+                members: thread.members,
+                wrappedKeys: thread.wrappedKeys,
+              });
+            }
+          }
+        }
       }
     },
     [retryDecryptPendingMessages]
@@ -1083,6 +1254,8 @@ export default function App() {
     [buildGroupHeaders, fetchPeerPublicKeys, getOrInitE2EEIdentity, recordPeerPublicKey]
   );
 
+  syncGroupE2EEKeysRef.current = syncGroupE2EEKeys;
+
   const hydrateGroupWithDecryption = useCallback(
     async (group: GroupRoomRecord) => {
       const currentProfile = profileRef.current;
@@ -1091,7 +1264,7 @@ export default function App() {
 
       setThreads((prev) => ({
         ...prev,
-        [group.id]: groupToChatThread(group, prev[group.id]),
+        [group.id]: groupToChatThread(group, prev[group.id], deletedForMeRef.current),
       }));
 
       await syncGroupE2EEKeys({
@@ -1103,7 +1276,9 @@ export default function App() {
       if (!identity) return;
 
       const decryptedById = new Map<string, ChatMessage>();
-      const encryptedMsgs = group.messages.filter((m) => Boolean(m.e2ee));
+      const encryptedMsgs = group.messages.filter(
+        (m) => Boolean(m.e2ee) && !deletedForMeRef.current.has(m.id)
+      );
       if (encryptedMsgs.length === 0) return;
 
       await Promise.all(
@@ -1271,6 +1446,8 @@ export default function App() {
           e2ee,
           timestamp: message.timestamp,
           isAutoMessage: message.isAutoMessage,
+          ...(message.forwarded ? { forwarded: true } : {}),
+          ...(message.allowCopy === false ? { allowCopy: false } : {}),
         });
       } catch {
         setThreads((prev) => {
@@ -1293,6 +1470,8 @@ export default function App() {
     },
     [getOrInitE2EEIdentity, resolvePeerPublicKey]
   );
+
+  sendEncryptedDirectMessageRef.current = sendEncryptedDirectMessage;
 
   const handleToggleDark = useCallback(() => {
     setIsDark((prev) => !prev);
@@ -1436,6 +1615,12 @@ export default function App() {
 
   const handleServerEvent = useCallback((event: ServerOutboundEvent) => {
     if (event.type === 'registered') {
+      if (blockedCodesRef.current.length > 0) {
+        transportRef.current?.send({
+          type: 'sync_blocked',
+          blockedCodes: blockedCodesRef.current,
+        });
+      }
       if (autoMessageConfigRef.current.enabled) {
         transportRef.current?.send({ type: 'set_presence', presence: 'away' });
       }
@@ -1508,9 +1693,13 @@ export default function App() {
     }
 
     if (event.type === 'peer_status') {
+      if (blockedCodesRef.current.includes(event.code)) {
+        return;
+      }
       const nextPresence = event.presence ?? (event.online ? 'online' : 'offline');
       const incomingAvatar =
         'avatar' in event ? sanitizeAvatarValue(event.avatar) : undefined;
+      const incomingMood = 'mood' in event ? sanitizeMood(event.mood) : undefined;
       handlePeerStatusChangeRef.current(event.code, event.online);
       if (event.publicKey) {
         recordPeerPublicKey(event.code, event.publicKey);
@@ -1531,6 +1720,7 @@ export default function App() {
             ...existing,
             name: event.name || existing.name,
             avatar: 'avatar' in event ? incomingAvatar : existing.avatar,
+            mood: 'mood' in event ? incomingMood : existing.mood,
             peerPublicKey:
               event.publicKey && isValidSpkiPublicKeyFormat(event.publicKey)
                 ? event.publicKey
@@ -1546,15 +1736,21 @@ export default function App() {
     }
 
     if (event.type === 'key_exchange') {
+      if (blockedCodesRef.current.includes(event.fromCode)) return;
       recordPeerPublicKey(event.fromCode, event.publicKey);
       return;
     }
 
     if (event.type === 'connect_request') {
+      if (blockedCodesRef.current.includes(event.fromCode)) {
+        return;
+      }
       const currentProfile = profileRef.current;
       const existingThread = threadsRef.current[event.fromCode];
       const hasAvatarField = 'fromAvatar' in event;
       const incomingAvatar = hasAvatarField ? sanitizeAvatarValue(event.fromAvatar) : undefined;
+      const hasMoodField = 'fromMood' in event;
+      const incomingMood = hasMoodField ? sanitizeMood(event.fromMood) : undefined;
       if (event.fromPublicKey) {
         recordPeerPublicKey(event.fromCode, event.fromPublicKey);
       }
@@ -1572,6 +1768,7 @@ export default function App() {
           fromCode: currentProfile.code,
           fromName: currentProfile.name,
           fromAvatar: currentProfile.avatar ?? null,
+          fromMood: currentProfile.mood ?? null,
           toCode: event.fromCode,
           accepted: true,
         });
@@ -1584,6 +1781,7 @@ export default function App() {
               ...target,
               name: event.fromName || target.name,
               avatar: hasAvatarField ? incomingAvatar : target.avatar,
+              mood: hasMoodField ? incomingMood : target.mood,
               peerPublicKey:
                 event.fromPublicKey && isValidSpkiPublicKeyFormat(event.fromPublicKey)
                   ? event.fromPublicKey
@@ -1606,6 +1804,7 @@ export default function App() {
             fromCode: event.fromCode,
             fromName: event.fromName || event.fromCode,
             fromAvatar: incomingAvatar,
+            fromMood: incomingMood,
             fromPublicKey:
               event.fromPublicKey && isValidSpkiPublicKeyFormat(event.fromPublicKey)
                 ? event.fromPublicKey
@@ -1644,11 +1843,16 @@ export default function App() {
     }
 
     if (event.type === 'connect_response') {
+      if (blockedCodesRef.current.includes(event.fromCode)) {
+        return;
+      }
       if (event.accepted) {
         setIncomingRequests((prev) => prev.filter((req) => req.fromCode !== event.fromCode));
       }
       const hasAvatarField = 'fromAvatar' in event;
       const incomingAvatar = hasAvatarField ? sanitizeAvatarValue(event.fromAvatar) : undefined;
+      const hasMoodField = 'fromMood' in event;
+      const incomingMood = hasMoodField ? sanitizeMood(event.fromMood) : undefined;
       if (event.fromPublicKey) {
         recordPeerPublicKey(event.fromCode, event.fromPublicKey);
       }
@@ -1657,6 +1861,7 @@ export default function App() {
           code: event.fromCode,
           name: event.fromName || event.fromCode,
           avatar: incomingAvatar,
+          mood: incomingMood,
           peerPublicKey:
             event.fromPublicKey && isValidSpkiPublicKeyFormat(event.fromPublicKey)
               ? event.fromPublicKey
@@ -1677,6 +1882,7 @@ export default function App() {
             ...existing,
             name: event.fromName || existing.name,
             avatar: hasAvatarField ? incomingAvatar : existing.avatar,
+            mood: hasMoodField ? incomingMood : existing.mood,
             peerPublicKey:
               event.fromPublicKey && isValidSpkiPublicKeyFormat(event.fromPublicKey)
                 ? event.fromPublicKey
@@ -1693,6 +1899,9 @@ export default function App() {
 
     if (event.type === 'message') {
       const peerCode = event.fromCode;
+      if (blockedCodesRef.current.includes(peerCode)) {
+        return;
+      }
       const hasAvatarField = 'fromAvatar' in event;
       const incomingAvatar = hasAvatarField ? sanitizeAvatarValue(event.fromAvatar) : undefined;
       const alreadyProcessed = Boolean(
@@ -1728,6 +1937,8 @@ export default function App() {
         sharedName: event.sharedName,
         timestamp: event.timestamp,
         isAutoMessage: event.isAutoMessage,
+        forwarded: event.forwarded === true ? true : undefined,
+        allowCopy: event.allowCopy === false ? false : undefined,
       };
 
       const appendIncomingDm = (finalMsg: ChatMessage) => {
@@ -2009,6 +2220,123 @@ export default function App() {
             pinnedByName: pinned ? event.fromName || thread.name || event.fromCode : undefined,
             pinnedAt: pinned ? pinnedAt : undefined,
           };
+        });
+        if (!changed) return prev;
+        return {
+          ...prev,
+          [peerCode]: {
+            ...thread,
+            messages: nextMessages,
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'edit_message') {
+      const peerCode = event.fromCode;
+      const currentProfile = profileRef.current;
+      const existingMsg = threadsRef.current[peerCode]?.messages.find(
+        (m) => m.id === event.messageId && m.senderCode === peerCode
+      );
+      if (!existingMsg) return;
+      const editedAt =
+        typeof event.editedAt === 'number' && Number.isFinite(event.editedAt)
+          ? event.editedAt
+          : Date.now();
+
+      if (event.e2ee && currentProfile) {
+        if (event.e2ee.senderPublicKey) {
+          recordPeerPublicKey(peerCode, event.e2ee.senderPublicKey);
+        }
+        void (async () => {
+          const identity = await getOrInitE2EEIdentity(currentProfile.code).catch(() => null);
+          const resolved = await decryptChatMessageIfNeeded({
+            identity,
+            message: {
+              ...existingMsg,
+              e2ee: event.e2ee,
+              editedAt,
+            },
+            peerCode,
+            peerPublicKey:
+              event.e2ee?.senderPublicKey ?? peerPublicKeysRef.current[peerCode],
+          });
+          setThreads((prev) => {
+            const thread = prev[peerCode];
+            if (!thread) return prev;
+            return {
+              ...prev,
+              [peerCode]: {
+                ...thread,
+                messages: thread.messages.map((m) =>
+                  m.id === event.messageId && m.senderCode === peerCode
+                    ? {
+                        ...m,
+                        text: resolved.text,
+                        e2ee: event.e2ee,
+                        e2eeStatus: resolved.e2eeStatus,
+                        editedAt,
+                      }
+                    : m
+                ),
+              },
+            };
+          });
+        })();
+      } else {
+        setThreads((prev) => {
+          const thread = prev[peerCode];
+          if (!thread) return prev;
+          return {
+            ...prev,
+            [peerCode]: {
+              ...thread,
+              messages: thread.messages.map((m) =>
+                m.id === event.messageId && m.senderCode === peerCode
+                  ? { ...m, text: event.text, editedAt }
+                  : m
+              ),
+            },
+          };
+        });
+      }
+      return;
+    }
+
+    if (event.type === 'delete_message') {
+      const peerCode = event.fromCode;
+      setThreads((prev) => {
+        const thread = prev[peerCode];
+        if (!thread) return prev;
+        const nextMessages = thread.messages.filter(
+          (m) => !(m.id === event.messageId && m.senderCode === peerCode)
+        );
+        if (nextMessages.length === thread.messages.length) return prev;
+        return {
+          ...prev,
+          [peerCode]: {
+            ...thread,
+            messages: nextMessages,
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'toggle_message_copy') {
+      const peerCode = event.fromCode;
+      const nextAllowCopy = event.allowCopy !== false;
+      setThreads((prev) => {
+        const thread = prev[peerCode];
+        if (!thread) return prev;
+        let changed = false;
+        const nextMessages = thread.messages.map((m) => {
+          if (m.id === event.messageId && m.senderCode === peerCode) {
+            changed = true;
+            return { ...m, allowCopy: nextAllowCopy ? undefined : false };
+          }
+          return m;
         });
         if (!changed) return prev;
         return {
@@ -2306,6 +2634,14 @@ export default function App() {
 
     if (event.type === 'groups_sync') {
       const incomingGroups = Array.isArray(event.groups) ? event.groups : [];
+      const activeCode = activeChatCodeRef.current;
+      if (
+        activeCode &&
+        isGroupCode(activeCode) &&
+        !incomingGroups.some((group) => group.id === activeCode)
+      ) {
+        setActiveChatCode(null);
+      }
       setThreads((prev) => {
         const next: Record<string, ChatThread> = {};
         for (const [code, thread] of Object.entries(prev)) {
@@ -2314,7 +2650,7 @@ export default function App() {
           }
         }
         for (const group of incomingGroups) {
-          next[group.id] = groupToChatThread(group, prev[group.id]);
+          next[group.id] = groupToChatThread(group, prev[group.id], deletedForMeRef.current);
         }
         return next;
       });
@@ -2380,6 +2716,9 @@ export default function App() {
 
     if (event.type === 'group_message') {
       const { groupId, message } = event;
+      if (deletedForMeRef.current.has(message.id)) {
+        return;
+      }
       applyPeerTypingState(groupId, message.senderCode, message.senderName, false);
       if (message.e2ee?.senderPublicKey) {
         recordPeerPublicKey(message.senderCode, message.e2ee.senderPublicKey);
@@ -2508,6 +2847,121 @@ export default function App() {
       return;
     }
 
+    if (event.type === 'group_edit_message') {
+      const { groupId, messageId, fromCode } = event;
+      const currentProfile = profileRef.current;
+      const existingGroup = threadsRef.current[groupId];
+      const existingMsg = existingGroup?.messages.find(
+        (m) => m.id === messageId && m.senderCode === fromCode
+      );
+      if (!existingMsg) return;
+      const editedAt =
+        typeof event.editedAt === 'number' && Number.isFinite(event.editedAt)
+          ? event.editedAt
+          : Date.now();
+
+      if (event.e2ee && currentProfile) {
+        void (async () => {
+          const identity = await getOrInitE2EEIdentity(currentProfile.code).catch(() => null);
+          const groupThread = threadsRef.current[groupId];
+          const resolved = await decryptChatMessageIfNeeded({
+            identity,
+            message: {
+              ...existingMsg,
+              e2ee: event.e2ee,
+              editedAt,
+            },
+            isGroup: true,
+            groupWrappedKeys: groupThread?.wrappedKeys,
+          });
+          setThreads((prev) => {
+            const thread = prev[groupId];
+            if (!thread) return prev;
+            return {
+              ...prev,
+              [groupId]: {
+                ...thread,
+                messages: thread.messages.map((m) =>
+                  m.id === messageId && m.senderCode === fromCode
+                    ? {
+                        ...m,
+                        text: resolved.text,
+                        e2ee: event.e2ee,
+                        e2eeStatus: resolved.e2eeStatus,
+                        editedAt,
+                      }
+                    : m
+                ),
+              },
+            };
+          });
+        })();
+      } else {
+        setThreads((prev) => {
+          const thread = prev[groupId];
+          if (!thread) return prev;
+          return {
+            ...prev,
+            [groupId]: {
+              ...thread,
+              messages: thread.messages.map((m) =>
+                m.id === messageId && m.senderCode === fromCode
+                  ? { ...m, text: event.text, editedAt }
+                  : m
+              ),
+            },
+          };
+        });
+      }
+      return;
+    }
+
+    if (event.type === 'group_delete_message') {
+      const { groupId, messageId, fromCode } = event;
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        const nextMessages = existing.messages.filter(
+          (m) => !(m.id === messageId && m.senderCode === fromCode)
+        );
+        if (nextMessages.length === existing.messages.length) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            messages: nextMessages,
+          },
+        };
+      });
+      return;
+    }
+
+    if (event.type === 'group_toggle_message_copy') {
+      const { groupId, messageId, fromCode } = event;
+      const nextAllowCopy = event.allowCopy !== false;
+      setThreads((prev) => {
+        const existing = prev[groupId];
+        if (!existing) return prev;
+        let changed = false;
+        const nextMessages = existing.messages.map((m) => {
+          if (m.id === messageId && m.senderCode === fromCode) {
+            changed = true;
+            return { ...m, allowCopy: nextAllowCopy ? undefined : false };
+          }
+          return m;
+        });
+        if (!changed) return prev;
+        return {
+          ...prev,
+          [groupId]: {
+            ...existing,
+            messages: nextMessages,
+          },
+        };
+      });
+      return;
+    }
+
     if (event.type === 'location_update') {
       const peerCode = event.fromCode;
       const currentProfile = profileRef.current;
@@ -2626,6 +3080,9 @@ export default function App() {
       event.type === 'call_signal' ||
       event.type === 'call_reaction'
     ) {
+      if (event.type === 'call_invite' && blockedCodesRef.current.includes(event.fromCode)) {
+        return;
+      }
       void handleCallEventRef.current(event);
     }
   }, [
@@ -2868,19 +3325,30 @@ export default function App() {
     nextProfile: UserProfile,
     authSession?: { account: AuthenticatedAccount; token: string }
   ) => {
-    const restoredThreads = readStoredThreads(nextProfile.code);
-    const restoredActive = readStoredActiveChat(nextProfile.code, restoredThreads);
-    const restoredScheduled = readStoredScheduled(nextProfile.code);
-    peerPublicKeysRef.current = loadCachedPeerPublicKeys(nextProfile.code);
-    void getOrInitE2EEIdentity(nextProfile.code).catch(() => {});
+    const normalizedProfile: UserProfile = {
+      ...nextProfile,
+      avatar: sanitizeAvatarValue(nextProfile.avatar),
+      mood: sanitizeMood(nextProfile.mood),
+    };
+    const restoredThreads = readStoredThreads(normalizedProfile.code);
+    const restoredActive = readStoredActiveChat(normalizedProfile.code, restoredThreads);
+    const restoredScheduled = readStoredScheduled(normalizedProfile.code);
+    const restoredBlocked = authSession?.account.blockedCodes
+      ? sanitizeBlockedCodesList(authSession.account.blockedCodes, normalizedProfile.code)
+      : readStoredBlockedCodes(normalizedProfile.code);
+    peerPublicKeysRef.current = loadCachedPeerPublicKeys(normalizedProfile.code);
+    void getOrInitE2EEIdentity(normalizedProfile.code).catch(() => {});
     threadsRef.current = restoredThreads;
     activeChatCodeRef.current = restoredActive;
+    blockedCodesRef.current = restoredBlocked;
     setThreads(restoredThreads);
     setActiveChatCode(restoredActive);
     setScheduledMessages(restoredScheduled);
+    setBlockedCodes(restoredBlocked);
+    persistStoredBlockedCodes(normalizedProfile.code, restoredBlocked);
     setScheduleNotice(null);
     setIncomingRequests([]);
-    setProfile(nextProfile);
+    setProfile(normalizedProfile);
     if (authSession) {
       setAccountCode(authSession.account.accountCode);
       setAuthToken(authSession.token);
@@ -2926,7 +3394,7 @@ export default function App() {
       persistStoredAuth(null, null);
     }
     try {
-      sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
+      sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(normalizedProfile));
     } catch {
       // Ignore storage errors
     }
@@ -2934,7 +3402,7 @@ export default function App() {
     if (pendingInviteToken && !pendingInviteError) {
       void joinGroupWithProfile(
         pendingInviteToken,
-        nextProfile,
+        normalizedProfile,
         authSession?.token ?? null
       ).catch((err: unknown) => {
         setPendingInviteError(
@@ -2973,6 +3441,8 @@ export default function App() {
     setScheduledMessages([]);
     setScheduleNotice(null);
     setIncomingRequests([]);
+    blockedCodesRef.current = [];
+    setBlockedCodes([]);
     setActiveChatCode(null);
     try {
       sessionStorage.removeItem(SESSION_PROFILE_KEY);
@@ -2980,6 +3450,7 @@ export default function App() {
         sessionStorage.removeItem(`${SESSION_THREADS_PREFIX}${leavingCode}`);
         sessionStorage.removeItem(`${SESSION_ACTIVE_CHAT_PREFIX}${leavingCode}`);
         sessionStorage.removeItem(`${SESSION_SCHEDULED_PREFIX}${leavingCode}`);
+        sessionStorage.removeItem(`${SESSION_BLOCKED_PREFIX}${leavingCode}`);
       }
       sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(resetAuto));
     } catch {
@@ -2988,11 +3459,12 @@ export default function App() {
   };
 
   const handleUpdateProfile = useCallback(
-    async (updates: { name: string; avatar?: string }) => {
+    async (updates: { name: string; avatar?: string; mood?: string }) => {
       const current = profileRef.current;
       if (!current) return;
       const cleanedName = updates.name.trim().slice(0, 40) || current.name;
       const cleanedAvatar = sanitizeAvatarValue(updates.avatar);
+      const cleanedMood = 'mood' in updates ? sanitizeMood(updates.mood) : current.mood;
 
       if (authTokenRef.current) {
         const res = await fetch('/api/auth/account', {
@@ -3004,6 +3476,7 @@ export default function App() {
           body: JSON.stringify({
             name: cleanedName,
             avatar: cleanedAvatar ?? null,
+            mood: cleanedMood ?? null,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -3016,6 +3489,7 @@ export default function App() {
         ...current,
         name: cleanedName,
         avatar: cleanedAvatar,
+        mood: cleanedMood,
       };
       profileRef.current = nextProfile;
       setProfile(nextProfile);
@@ -3030,6 +3504,88 @@ export default function App() {
     },
     []
   );
+
+  const handleBlockNumber = useCallback(
+    (rawCode: string) => {
+      const current = profileRef.current;
+      if (!current) return;
+      const targetCode = normalizeFriendCode(rawCode);
+      if (!isValidFriendCode(targetCode) || targetCode === current.code) return;
+      if (blockedCodesRef.current.includes(targetCode)) return;
+
+      const nextBlocked = [...blockedCodesRef.current, targetCode];
+      blockedCodesRef.current = nextBlocked;
+      setBlockedCodes(nextBlocked);
+      persistStoredBlockedCodes(current.code, nextBlocked);
+
+      setIncomingRequests((prev) => prev.filter((req) => req.fromCode !== targetCode));
+      setThreads((prev) => {
+        const existing = prev[targetCode];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [targetCode]: {
+            ...existing,
+            online: false,
+            presence: 'offline',
+            isTyping: false,
+            typingPeers: {},
+            mood: undefined,
+          },
+        };
+      });
+
+      if (callSession?.peerCode === targetCode) {
+        endCall(true);
+      }
+
+      transportRef.current?.send({
+        type: 'block_user',
+        targetCode,
+      });
+
+      if (authTokenRef.current) {
+        void fetch('/api/auth/account', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authTokenRef.current}`,
+          },
+          body: JSON.stringify({ blockedCodes: nextBlocked }),
+        }).catch(() => {});
+      }
+    },
+    [callSession?.peerCode, endCall]
+  );
+
+  const handleUnblockNumber = useCallback((rawCode: string) => {
+    const current = profileRef.current;
+    if (!current) return;
+    const targetCode = normalizeFriendCode(rawCode);
+    if (!isValidFriendCode(targetCode)) return;
+    if (!blockedCodesRef.current.includes(targetCode)) return;
+
+    const nextBlocked = blockedCodesRef.current.filter((code) => code !== targetCode);
+    blockedCodesRef.current = nextBlocked;
+    setBlockedCodes(nextBlocked);
+    persistStoredBlockedCodes(current.code, nextBlocked);
+
+    transportRef.current?.send({
+      type: 'unblock_user',
+      targetCode,
+    });
+
+    if (authTokenRef.current) {
+      void fetch('/api/auth/account', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authTokenRef.current}`,
+        },
+        body: JSON.stringify({ blockedCodes: nextBlocked }),
+      }).catch(() => {});
+    }
+  }, []);
 
   const handleAccountUpdated = useCallback(
     (account: AuthenticatedAccount, newToken?: string) => {
@@ -3051,11 +3607,13 @@ export default function App() {
           : current.code;
       const nextAvatar =
         'avatar' in account ? sanitizeAvatarValue(account.avatar) : current.avatar;
+      const nextMood = 'mood' in account ? sanitizeMood(account.mood) : current.mood;
 
       const nextProfile: UserProfile = {
         name: nextName,
         code: nextCode,
         avatar: nextAvatar,
+        mood: nextMood,
       };
 
       if (oldCode !== nextCode) {
@@ -3075,6 +3633,11 @@ export default function App() {
             sessionStorage.setItem(`${SESSION_SCHEDULED_PREFIX}${nextCode}`, oldScheduled);
             sessionStorage.removeItem(`${SESSION_SCHEDULED_PREFIX}${oldCode}`);
           }
+          const oldBlocked = sessionStorage.getItem(`${SESSION_BLOCKED_PREFIX}${oldCode}`);
+          if (oldBlocked !== null) {
+            sessionStorage.setItem(`${SESSION_BLOCKED_PREFIX}${nextCode}`, oldBlocked);
+            sessionStorage.removeItem(`${SESSION_BLOCKED_PREFIX}${oldCode}`);
+          }
         } catch {
           // Ignore storage migration errors
         }
@@ -3088,7 +3651,11 @@ export default function App() {
         } catch {
           // Ignore storage errors
         }
-      } else if (nextName !== current.name || nextAvatar !== current.avatar) {
+      } else if (
+        nextName !== current.name ||
+        nextAvatar !== current.avatar ||
+        nextMood !== current.mood
+      ) {
         profileRef.current = nextProfile;
         setProfile(nextProfile);
         try {
@@ -3160,6 +3727,7 @@ export default function App() {
       fromCode: currentProfile.code,
       fromName: currentProfile.name,
       fromAvatar: currentProfile.avatar ?? null,
+      fromMood: currentProfile.mood ?? null,
       toCode: fromCode,
       accepted,
     });
@@ -3173,6 +3741,7 @@ export default function App() {
             code: fromCode,
             name: req?.fromName || existing?.name || fromCode,
             avatar: req?.fromAvatar ?? existing?.avatar,
+            mood: req?.fromMood ?? existing?.mood,
             peerPublicKey: req?.fromPublicKey ?? existing?.peerPublicKey ?? peerPublicKeysRef.current[fromCode],
             online: true,
             presence: existing?.presence === 'away' ? 'away' : 'online',
@@ -3228,6 +3797,7 @@ export default function App() {
               ? existing.name
               : cleanTargetName || targetCode,
           avatar: existing?.avatar,
+          mood: existing?.mood,
           peerPublicKey: existing?.peerPublicKey ?? peerPublicKeysRef.current[targetCode],
           online: existing?.online ?? false,
           presence: existing?.presence ?? 'offline',
@@ -3246,6 +3816,7 @@ export default function App() {
         fromCode: currentProfile.code,
         fromName: currentProfile.name,
         fromAvatar: currentProfile.avatar ?? null,
+        fromMood: currentProfile.mood ?? null,
         toCode: targetCode,
         timestamp: Date.now(),
       });
@@ -3269,6 +3840,8 @@ export default function App() {
             kind: 'poll',
             text: message.text,
             poll: message.poll,
+            ...(message.forwarded ? { forwarded: true } : {}),
+            ...(message.allowCopy === false ? { allowCopy: false } : {}),
             timestamp: message.timestamp,
           };
         } else {
@@ -3317,6 +3890,8 @@ export default function App() {
             kind: 'text',
             text: '[Encrypted message]',
             e2ee,
+            ...(message.forwarded ? { forwarded: true } : {}),
+            ...(message.allowCopy === false ? { allowCopy: false } : {}),
             timestamp: message.timestamp,
           };
         }
@@ -3632,7 +4207,12 @@ export default function App() {
   const handleSendMessage = (
     targetCode: string,
     text: string,
-    options?: { replyTo?: QuotedMessageRef; fontStyle?: MessageFontStyle }
+    options?: {
+      replyTo?: QuotedMessageRef;
+      fontStyle?: MessageFontStyle;
+      forwarded?: boolean;
+      allowCopy?: boolean;
+    }
   ) => {
     if (!profile) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
@@ -3650,6 +4230,8 @@ export default function App() {
       text,
       fontStyle: options?.fontStyle,
       replyTo: options?.replyTo,
+      forwarded: options?.forwarded ? true : undefined,
+      allowCopy: options?.allowCopy === false ? false : undefined,
       timestamp,
       status: 'sending',
       e2eeStatus: 'decrypted',
@@ -3691,7 +4273,7 @@ export default function App() {
     targetCode: string,
     audioDataUrl: string,
     durationSec: number,
-    options?: { replyTo?: QuotedMessageRef }
+    options?: { replyTo?: QuotedMessageRef; forwarded?: boolean; allowCopy?: boolean }
   ) => {
     if (!profile) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
@@ -3711,6 +4293,8 @@ export default function App() {
       kind: 'voice',
       text: summaryText,
       replyTo: options?.replyTo,
+      forwarded: options?.forwarded ? true : undefined,
+      allowCopy: options?.allowCopy === false ? false : undefined,
       audioDataUrl,
       audioDurationSec: Math.max(1, durationSec),
       timestamp,
@@ -3753,7 +4337,7 @@ export default function App() {
   const handleSendMediaMessage = (
     targetCode: string,
     item: MediaItem,
-    options?: { replyTo?: QuotedMessageRef }
+    options?: { replyTo?: QuotedMessageRef; forwarded?: boolean; allowCopy?: boolean }
   ) => {
     if (!profile) return;
     let isSafeUrl = false;
@@ -3781,6 +4365,8 @@ export default function App() {
       kind: 'image',
       text: label,
       replyTo: options?.replyTo,
+      forwarded: options?.forwarded ? true : undefined,
+      allowCopy: options?.allowCopy === false ? false : undefined,
       mediaUrl: item.url,
       mediaProvider: item.provider,
       timestamp,
@@ -3824,7 +4410,12 @@ export default function App() {
     targetCode: string,
     attachment: UploadedAttachment,
     caption?: string,
-    options?: { replyTo?: QuotedMessageRef; fontStyle?: MessageFontStyle }
+    options?: {
+      replyTo?: QuotedMessageRef;
+      fontStyle?: MessageFontStyle;
+      forwarded?: boolean;
+      allowCopy?: boolean;
+    }
   ) => {
     if (!profile) return;
     const isLocalUpload = attachment.url.startsWith('/api/uploads/');
@@ -3855,6 +4446,8 @@ export default function App() {
       text: label,
       fontStyle: options?.fontStyle,
       replyTo: options?.replyTo,
+      forwarded: options?.forwarded ? true : undefined,
+      allowCopy: options?.allowCopy === false ? false : undefined,
       mediaUrl: attachment.url,
       fileName: attachment.fileName,
       fileSize: attachment.fileSize,
@@ -3901,7 +4494,7 @@ export default function App() {
     targetCode: string,
     sharedCode: string,
     sharedName?: string,
-    options?: { replyTo?: QuotedMessageRef }
+    options?: { replyTo?: QuotedMessageRef; forwarded?: boolean; allowCopy?: boolean }
   ) => {
     if (!profile || !isValidFriendCode(sharedCode)) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
@@ -3922,6 +4515,8 @@ export default function App() {
       kind: 'contact',
       text: summaryText,
       replyTo: options?.replyTo,
+      forwarded: options?.forwarded ? true : undefined,
+      allowCopy: options?.allowCopy === false ? false : undefined,
       sharedCode,
       sharedName: cleanName,
       timestamp,
@@ -4455,6 +5050,388 @@ export default function App() {
     });
   }, []);
 
+  const handleEditMessage = useCallback(
+    (targetCode: string, messageId: string, newText: string) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      const cleanedText = newText.trim().slice(0, 4000);
+      if (!cleanedText) return;
+
+      const thread = threadsRef.current[targetCode];
+      const targetMsg = thread?.messages.find((m) => m.id === messageId);
+      if (!targetMsg || targetMsg.senderCode !== currentProfile.code) return;
+      if (
+        (targetMsg.kind && targetMsg.kind !== 'text') ||
+        targetMsg.callRecord ||
+        targetMsg.e2eeStatus === 'key_pending' ||
+        targetMsg.e2eeStatus === 'decrypt_failed'
+      ) {
+        return;
+      }
+      if (cleanedText === targetMsg.text) return;
+
+      const editedAt = Date.now();
+      const isGroup = Boolean(thread?.isGroup || isGroupCode(targetCode));
+      const updatedMsg: ChatMessage = {
+        ...targetMsg,
+        text: cleanedText,
+        editedAt,
+      };
+
+      setThreads((prev) => {
+        const existing = prev[targetCode];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [targetCode]: {
+            ...existing,
+            messages: existing.messages.map((m) =>
+              m.id === messageId ? { ...m, text: cleanedText, editedAt } : m
+            ),
+          },
+        };
+      });
+
+      const rollbackEdit = (noticeText: string) => {
+        setThreads((prev) => {
+          const existing = prev[targetCode];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [targetCode]: {
+              ...existing,
+              messages: existing.messages.map((m) => (m.id === messageId ? targetMsg : m)),
+            },
+          };
+        });
+        setScheduleNotice(noticeText);
+      };
+
+      void (async () => {
+        try {
+          const identity = await getOrInitE2EEIdentity(currentProfile.code);
+          if (isGroup) {
+            const groupThread = threadsRef.current[targetCode];
+            const roomKey = await syncGroupE2EEKeys({
+              id: targetCode,
+              members: groupThread?.members,
+              wrappedKeys: groupThread?.wrappedKeys,
+              allowCreateKey: true,
+            });
+            if (!roomKey) {
+              rollbackEdit(
+                'Group encryption key is unavailable right now — your edit was not saved.'
+              );
+              return;
+            }
+            const e2ee = await encryptGroupMessage({
+              identity,
+              groupId: targetCode,
+              roomKey,
+              keyVersion: targetMsg.e2ee?.keyVersion ?? 1,
+              messageId,
+              content: toDecryptedContent(updatedMsg),
+            });
+            setThreads((prev) => {
+              const existing = prev[targetCode];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [targetCode]: {
+                  ...existing,
+                  messages: existing.messages.map((m) =>
+                    m.id === messageId ? { ...m, e2ee, e2eeStatus: 'decrypted' as const } : m
+                  ),
+                },
+              };
+            });
+            transportRef.current?.send({
+              type: 'group_edit_message',
+              groupId: targetCode,
+              messageId,
+              fromCode: currentProfile.code,
+              text: '[Encrypted message]',
+              e2ee,
+              editedAt,
+            });
+            return;
+          }
+
+          const peerPub = await resolvePeerPublicKey(targetCode);
+          if (!peerPub) {
+            rollbackEdit(
+              `Waiting for ${targetCode}'s encryption key — your edit was not saved.`
+            );
+            return;
+          }
+          const e2ee = await encryptDirectMessage({
+            identity,
+            recipientCode: targetCode,
+            recipientPublicKey: peerPub,
+            messageId,
+            content: toDecryptedContent(updatedMsg),
+          });
+          setThreads((prev) => {
+            const existing = prev[targetCode];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              [targetCode]: {
+                ...existing,
+                messages: existing.messages.map((m) =>
+                  m.id === messageId ? { ...m, e2ee, e2eeStatus: 'decrypted' as const } : m
+                ),
+              },
+            };
+          });
+          transportRef.current?.send({
+            type: 'edit_message',
+            messageId,
+            fromCode: currentProfile.code,
+            toCode: targetCode,
+            text: '[Encrypted message]',
+            e2ee,
+            editedAt,
+          });
+        } catch {
+          rollbackEdit('Unable to end-to-end encrypt message edit — reverted to original.');
+        }
+      })();
+    },
+    [getOrInitE2EEIdentity, resolvePeerPublicKey, syncGroupE2EEKeys]
+  );
+
+  const handleRetryMessage = useCallback(
+    (targetCode: string, messageId: string) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile || !messageId) return;
+      const thread = threadsRef.current[targetCode];
+      const targetMsg = thread?.messages.find((m) => m.id === messageId);
+      if (!targetMsg || targetMsg.senderCode !== currentProfile.code) return;
+      if (
+        targetMsg.status !== 'offline' &&
+        targetMsg.e2eeStatus !== 'key_pending' &&
+        targetMsg.e2eeStatus !== 'decrypt_failed'
+      ) {
+        return;
+      }
+
+      const isGroup = Boolean(thread?.isGroup || isGroupCode(targetCode));
+      const retryMsg: ChatMessage = {
+        ...targetMsg,
+        status: 'sending',
+        ...(targetMsg.e2eeStatus === 'key_pending' || targetMsg.e2eeStatus === 'decrypt_failed'
+          ? { e2eeStatus: 'decrypted' as const }
+          : {}),
+      };
+
+      setScheduleNotice(null);
+      setThreads((prev) => {
+        const existing = prev[targetCode];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [targetCode]: {
+            ...existing,
+            messages: existing.messages.map((m) => (m.id === messageId ? retryMsg : m)),
+          },
+        };
+      });
+
+      if (isGroup) {
+        void persistGroupMessage(targetCode, retryMsg);
+      } else {
+        void sendEncryptedDirectMessage(targetCode, retryMsg);
+      }
+    },
+    [persistGroupMessage, sendEncryptedDirectMessage]
+  );
+
+  const handleDeleteMessageForMe = useCallback((targetCode: string, messageId: string) => {
+    const currentProfile = profileRef.current;
+    if (!currentProfile || !messageId) return;
+    deletedForMeRef.current.add(messageId);
+    persistStoredDeletedForMeIds(currentProfile.code, deletedForMeRef.current);
+
+    setThreads((prev) => {
+      const existing = prev[targetCode];
+      if (!existing) return prev;
+      const nextMessages = existing.messages.filter((m) => m.id !== messageId);
+      if (nextMessages.length === existing.messages.length) return prev;
+      return {
+        ...prev,
+        [targetCode]: {
+          ...existing,
+          messages: nextMessages,
+        },
+      };
+    });
+  }, []);
+
+  const handleDeleteMessageForEveryone = useCallback((targetCode: string, messageId: string) => {
+    const currentProfile = profileRef.current;
+    if (!currentProfile || !messageId) return;
+    const thread = threadsRef.current[targetCode];
+    const targetMsg = thread?.messages.find((m) => m.id === messageId);
+    if (!targetMsg || targetMsg.senderCode !== currentProfile.code) return;
+    const isGroup = Boolean(thread?.isGroup || isGroupCode(targetCode));
+
+    setThreads((prev) => {
+      const existing = prev[targetCode];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [targetCode]: {
+          ...existing,
+          messages: existing.messages.filter((m) => m.id !== messageId),
+        },
+      };
+    });
+
+    if (isGroup) {
+      transportRef.current?.send({
+        type: 'group_delete_message',
+        groupId: targetCode,
+        messageId,
+        fromCode: currentProfile.code,
+      });
+      return;
+    }
+
+    transportRef.current?.send({
+      type: 'delete_message',
+      messageId,
+      fromCode: currentProfile.code,
+      toCode: targetCode,
+    });
+  }, []);
+
+  const handleToggleMessageCopy = useCallback((targetCode: string, messageId: string) => {
+    const currentProfile = profileRef.current;
+    if (!currentProfile || !messageId) return;
+    const thread = threadsRef.current[targetCode];
+    const targetMsg = thread?.messages.find((m) => m.id === messageId);
+    if (!targetMsg || targetMsg.senderCode !== currentProfile.code) return;
+
+    const nextAllowCopy = targetMsg.allowCopy === false;
+    const isGroup = Boolean(thread?.isGroup || isGroupCode(targetCode));
+
+    setThreads((prev) => {
+      const existing = prev[targetCode];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [targetCode]: {
+          ...existing,
+          messages: existing.messages.map((m) =>
+            m.id === messageId ? { ...m, allowCopy: nextAllowCopy ? undefined : false } : m
+          ),
+        },
+      };
+    });
+
+    if (isGroup) {
+      transportRef.current?.send({
+        type: 'group_toggle_message_copy',
+        groupId: targetCode,
+        messageId,
+        fromCode: currentProfile.code,
+        allowCopy: nextAllowCopy,
+      });
+      return;
+    }
+
+    transportRef.current?.send({
+      type: 'toggle_message_copy',
+      messageId,
+      fromCode: currentProfile.code,
+      toCode: targetCode,
+      allowCopy: nextAllowCopy,
+    });
+  }, []);
+
+  const handleForwardMessage = (targetCodes: string[], sourceMsg: ChatMessage) => {
+    if (!profile || targetCodes.length === 0) return;
+    const uniqueTargets = Array.from(new Set(targetCodes)).filter((code) => {
+      const thread = threadsRef.current[code];
+      if (!thread || thread.connectionStatus !== 'accepted') return false;
+      if (!thread.isGroup && blockedCodesRef.current.includes(code)) return false;
+      return true;
+    });
+
+    for (const targetCode of uniqueTargets) {
+      if (sourceMsg.kind === 'voice' && sourceMsg.audioDataUrl) {
+        handleSendVoiceMessage(
+          targetCode,
+          sourceMsg.audioDataUrl,
+          sourceMsg.audioDurationSec ?? 1,
+          { forwarded: true }
+        );
+      } else if (
+        sourceMsg.kind === 'image' &&
+        sourceMsg.mediaUrl &&
+        sourceMsg.mediaProvider &&
+        !sourceMsg.fileEncryption
+      ) {
+        handleSendMediaMessage(
+          targetCode,
+          {
+            id: sourceMsg.id,
+            title: sourceMsg.text || 'Image',
+            previewUrl: sourceMsg.mediaUrl,
+            url: sourceMsg.mediaUrl,
+            provider: sourceMsg.mediaProvider,
+          },
+          { forwarded: true }
+        );
+      } else if (
+        (sourceMsg.kind === 'image' || sourceMsg.kind === 'video' || sourceMsg.kind === 'file') &&
+        sourceMsg.mediaUrl
+      ) {
+        handleSendAttachmentMessage(
+          targetCode,
+          {
+            kind: sourceMsg.kind,
+            url: sourceMsg.mediaUrl,
+            fileName: sourceMsg.fileName || sourceMsg.text || 'attachment',
+            fileSize: sourceMsg.fileSize ?? 0,
+            fileMime: sourceMsg.fileMime || 'application/octet-stream',
+            fileEncryption: sourceMsg.fileEncryption,
+          },
+          sourceMsg.text && sourceMsg.text !== sourceMsg.fileName ? sourceMsg.text : undefined,
+          { fontStyle: sourceMsg.fontStyle, forwarded: true }
+        );
+      } else if (sourceMsg.kind === 'contact' && sourceMsg.sharedCode) {
+        handleSendContactMessage(targetCode, sourceMsg.sharedCode, sourceMsg.sharedName, {
+          forwarded: true,
+        });
+      } else if (sourceMsg.kind === 'poll' && sourceMsg.poll) {
+        const pollSummary = `Poll: ${sourceMsg.poll.question}\n${sourceMsg.poll.options
+          .map((opt, idx) => `${idx + 1}. ${opt.text}`)
+          .join('\n')}`;
+        handleSendMessage(targetCode, pollSummary, { forwarded: true });
+      } else if (sourceMsg.kind === 'location' && sourceMsg.location) {
+        handleSendMessage(
+          targetCode,
+          `Shared location: ${sourceMsg.location.lat.toFixed(5)}, ${sourceMsg.location.lng.toFixed(5)}`,
+          { forwarded: true }
+        );
+      } else if (sourceMsg.callRecord) {
+        const dur = formatCallDurationClock(sourceMsg.callRecord.durationSec);
+        handleSendMessage(
+          targetCode,
+          `${sourceMsg.callRecord.callType === 'video' ? 'Video' : 'Voice'} call · ${dur}`,
+          { forwarded: true }
+        );
+      } else if (sourceMsg.text.trim()) {
+        handleSendMessage(targetCode, sourceMsg.text, {
+          fontStyle: sourceMsg.fontStyle,
+          forwarded: true,
+        });
+      }
+    }
+  };
+
   const handleTypingChange = (targetCode: string, isTyping: boolean) => {
     if (!profile) return;
     const isGroup = Boolean(threadsRef.current[targetCode]?.isGroup || isGroupCode(targetCode));
@@ -4641,7 +5618,7 @@ export default function App() {
               </div>
             </div>
           )}
-          <div className="flex-1">
+          <div className="flex min-h-0 flex-1 flex-col">
             <WelcomeScreen
               initialProfile={null}
               isDark={isDark}
@@ -4729,6 +5706,12 @@ export default function App() {
             onSendScheduledNow={handleSendScheduledNow}
             onToggleReaction={handleToggleReaction}
             onTogglePinMessage={handleTogglePinMessage}
+            onEditMessage={handleEditMessage}
+            onRetryMessage={handleRetryMessage}
+            onDeleteMessageForMe={handleDeleteMessageForMe}
+            onDeleteMessageForEveryone={handleDeleteMessageForEveryone}
+            onToggleMessageCopy={handleToggleMessageCopy}
+            onForwardMessage={handleForwardMessage}
             onTypingChange={handleTypingChange}
             onCreateGroup={handleCreateGroup}
             onAddGroupMembers={handleAddGroupMembers}
@@ -4750,6 +5733,9 @@ export default function App() {
               setAuthToken(token);
               persistStoredAuth(accountCodeRef.current, token);
             }}
+            blockedCodes={blockedCodes}
+            onBlockNumber={handleBlockNumber}
+            onUnblockNumber={handleUnblockNumber}
             quinnSettings={quinnSettings}
             onUpdateQuinnSetting={handleUpdateQuinnSetting}
             onOpenQuinnControls={() => {

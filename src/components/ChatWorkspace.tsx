@@ -13,8 +13,10 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Ban,
   BarChart3,
   Bold,
   Check,
@@ -29,13 +31,13 @@ import {
   Eye,
   EyeOff,
   FileUp,
+  Forward,
   Grid3X3,
   History,
   Image,
   ImagePlus,
   Italic,
   KeyRound,
-  Link2,
   ListFilter,
   Lock,
   LogOut,
@@ -61,6 +63,7 @@ import {
   Shrink,
   SlidersHorizontal,
   Smile,
+  SmilePlus,
   Sparkles,
   Sun,
   Trash2,
@@ -69,6 +72,7 @@ import {
   UserPlus,
   Users,
   Video,
+  Captions,
   WifiOff,
   X,
   Zap,
@@ -134,13 +138,15 @@ import type {
   UserProfile,
 } from '../types/chat';
 import { AccountPasswordModal } from './AccountPasswordModal';
+import { BackgroundDoodles } from './BackgroundDoodles';
 import { CallOverlay } from './CallOverlay';
 import { CreateGroupModal } from './CreateGroupModal';
 import { CreatePollModal } from './CreatePollModal';
 import { EmojiPicker } from './EmojiPicker';
 import { GifMemePicker } from './GifMemePicker';
 import { GroupInviteModal } from './GroupInviteModal';
-import { MessageBubble } from './MessageBubble';
+import { getQuotedSnippet, MessageBubble } from './MessageBubble';
+import { MoodBubble } from './MoodBubble';
 import { NumericKeypad } from './NumericKeypad';
 import { ProfileSettingsModal } from './ProfileSettingsModal';
 import {
@@ -159,6 +165,7 @@ import {
   AppSettingsModal,
   ChatSettingsPopover,
   persistAppPreference,
+  persistAppPreferences,
   persistPerChatOverrides,
   readInitialAppPreferences,
   readPerChatOverrides,
@@ -269,7 +276,7 @@ interface ChatWorkspaceProps {
   onToggleDark: () => void;
   onToggleCompactMode: () => void;
   onUpdateAutoMessage: (config: AutoMessageConfig) => void;
-  onUpdateProfile: (updates: { name: string; avatar?: string }) => Promise<void> | void;
+  onUpdateProfile: (updates: { name: string; avatar?: string; mood?: string }) => Promise<void> | void;
   onSelectChat: (code: string | null) => void;
   onStartChatWithCode: (targetCode: string, targetName?: string) => void;
   onRespondToConnection: (fromCode: string, accepted: boolean) => void;
@@ -326,6 +333,12 @@ interface ChatWorkspaceProps {
   onSendScheduledNow: (id: string) => void;
   onToggleReaction: (targetCode: string, messageId: string, emoji: string) => void;
   onTogglePinMessage: (targetCode: string, messageId: string) => void;
+  onEditMessage: (targetCode: string, messageId: string, newText: string) => void;
+  onRetryMessage?: (targetCode: string, messageId: string) => void;
+  onDeleteMessageForMe: (targetCode: string, messageId: string) => void;
+  onDeleteMessageForEveryone: (targetCode: string, messageId: string) => void;
+  onToggleMessageCopy: (targetCode: string, messageId: string) => void;
+  onForwardMessage: (targetCodes: string[], message: ChatMessage) => void;
   onTypingChange: (targetCode: string, isTyping: boolean) => void;
   onCreateGroup: (payload: {
     name: string;
@@ -363,6 +376,9 @@ interface ChatWorkspaceProps {
   onAccountAuthenticated: (account: AuthenticatedAccount, token: string) => void;
   onAccountUpdated: (account: AuthenticatedAccount, newToken?: string) => void;
   onTokenRefreshed: (token: string) => void;
+  blockedCodes: string[];
+  onBlockNumber: (code: string) => void;
+  onUnblockNumber: (code: string) => void;
   quinnSettings: QuinnAutomationSettings;
   onUpdateQuinnSetting: <K extends keyof QuinnAutomationSettings>(
     key: K,
@@ -438,6 +454,12 @@ export function ChatWorkspace({
   onSendScheduledNow,
   onToggleReaction,
   onTogglePinMessage,
+  onEditMessage,
+  onRetryMessage,
+  onDeleteMessageForMe,
+  onDeleteMessageForEveryone,
+  onToggleMessageCopy,
+  onForwardMessage,
   onTypingChange,
   onCreateGroup,
   onAddGroupMembers,
@@ -452,6 +474,9 @@ export function ChatWorkspace({
   onAccountAuthenticated,
   onAccountUpdated,
   onTokenRefreshed,
+  blockedCodes,
+  onBlockNumber,
+  onUnblockNumber,
   quinnSettings,
   onUpdateQuinnSetting,
   onOpenQuinnControls,
@@ -465,7 +490,6 @@ export function ChatWorkspace({
   const [replyingTo, setReplyingTo] = useState<QuotedMessageRef | null>(null);
   const [composerFontStyle, setComposerFontStyle] = useState<MessageFontStyle>('default');
   const [copiedMyCode, setCopiedMyCode] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [isPreparingRecording, setIsPreparingRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -529,7 +553,8 @@ export function ChatWorkspace({
   const [isSavingHistoryPolicy, setIsSavingHistoryPolicy] = useState(false);
   const [historyPolicyError, setHistoryPolicyError] = useState<string | null>(null);
   const [historyPolicySaved, setHistoryPolicySaved] = useState(false);
-  const [isAttachMenuOpen, setIsAttachMenuOpen] = useState(false);
+  const [isTopRibbonMenuOpen, setIsTopRibbonMenuOpen] = useState(false);
+  const [isComposerMenuOpen, setIsComposerMenuOpen] = useState(false);
   const [isGifPickerOpen, setIsGifPickerOpen] = useState(false);
   const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const [isQuickMessagesOpen, setIsQuickMessagesOpen] = useState(false);
@@ -590,7 +615,21 @@ export function ChatWorkspace({
   const [openLocationModalMsgId, setOpenLocationModalMsgId] = useState<string | null>(null);
   const [quinnGoLoadingMsgId, setQuinnGoLoadingMsgId] = useState<string | null>(null);
   const [quinnGoErrors, setQuinnGoErrors] = useState<Record<string, string>>({});
+  const [messageContextMenu, setMessageContextMenu] = useState<{
+    messageId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [contextMenuCoords, setContextMenuCoords] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [forwardingMessage, setForwardingMessage] = useState<ChatMessage | null>(null);
+  const [forwardTargetCodes, setForwardTargetCodes] = useState<string[]>([]);
+  const [forwardSearchQuery, setForwardSearchQuery] = useState('');
 
+  const messageContextMenuRef = useRef<HTMLDivElement | null>(null);
   const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
   const anyFileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
@@ -607,6 +646,8 @@ export function ChatWorkspace({
   const replyingToRef = useRef<QuotedMessageRef | null>(replyingTo);
   replyingToRef.current = replyingTo;
   const prevActiveChatRef = useRef<string | null>(activeChatCode);
+  const prevLastMsgIdRef = useRef<string | null>(null);
+  const prevIsTypingRef = useRef<boolean>(false);
   const activeChatCodeRef = useRef<string | null>(activeChatCode);
   activeChatCodeRef.current = activeChatCode;
   const onTypingChangeRef = useRef(onTypingChange);
@@ -642,7 +683,6 @@ export function ChatWorkspace({
   const cancelVoiceRecordingRef = useRef<() => void>(() => {});
   const mediaNoticeTimerRef = useRef<number | null>(null);
   const copiedMyCodeTimerRef = useRef<number | null>(null);
-  const copiedUrlTimerRef = useRef<number | null>(null);
   const copiedMediaTimerRef = useRef<number | null>(null);
   const autoSavedTimerRef = useRef<number | null>(null);
   const retryConnectTimerRef = useRef<number | null>(null);
@@ -706,10 +746,13 @@ export function ChatWorkspace({
     if (
       !openReactionMessageId &&
       !fullReactionTargetMessageId &&
+      !messageContextMenu &&
+      !forwardingMessage &&
       !isAutoPopoverOpen &&
+      !isTopRibbonMenuOpen &&
       !isChatSettingsOpen &&
       !isGroupMembersOpen &&
-      !isAttachMenuOpen &&
+      !isComposerMenuOpen &&
       !isGifPickerOpen &&
       !isEmojiPickerOpen &&
       !isQuickMessagesOpen &&
@@ -721,7 +764,10 @@ export function ChatWorkspace({
       return;
     }
     const handlePointerDown = (ev: PointerEvent) => {
-      const target = ev.target as HTMLElement | null;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (messageContextMenu && !target?.closest('[data-message-context-menu]')) {
+        setMessageContextMenu(null);
+      }
       if (openReactionMessageId && !target?.closest('[data-reaction-picker]')) {
         setOpenReactionMessageId(null);
       }
@@ -731,14 +777,17 @@ export function ChatWorkspace({
       if (isAutoPopoverOpen && !target?.closest('[data-auto-message-popover]')) {
         setIsAutoPopoverOpen(false);
       }
+      if (isTopRibbonMenuOpen && !target?.closest('[data-top-ribbon-menu]')) {
+        setIsTopRibbonMenuOpen(false);
+      }
       if (isChatSettingsOpen && !target?.closest('[data-chat-settings-popover]')) {
         setIsChatSettingsOpen(false);
       }
       if (isGroupMembersOpen && !target?.closest('[data-group-members-popover]')) {
         setIsGroupMembersOpen(false);
       }
-      if (isAttachMenuOpen && !target?.closest('[data-attach-menu]')) {
-        setIsAttachMenuOpen(false);
+      if (isComposerMenuOpen && !target?.closest('[data-composer-menu]')) {
+        setIsComposerMenuOpen(false);
       }
       if (isGifPickerOpen && !target?.closest('[data-gif-picker]')) {
         setIsGifPickerOpen(false);
@@ -761,12 +810,15 @@ export function ChatWorkspace({
     };
     const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        setMessageContextMenu(null);
+        setForwardingMessage(null);
         setOpenReactionMessageId(null);
         setFullReactionTargetMessageId(null);
         setIsAutoPopoverOpen(false);
+        setIsTopRibbonMenuOpen(false);
         setIsChatSettingsOpen(false);
         setIsGroupMembersOpen(false);
-        setIsAttachMenuOpen(false);
+        setIsComposerMenuOpen(false);
         setIsGifPickerOpen(false);
         setIsEmojiPickerOpen(false);
         setIsQuickMessagesOpen(false);
@@ -785,10 +837,13 @@ export function ChatWorkspace({
   }, [
     openReactionMessageId,
     fullReactionTargetMessageId,
+    messageContextMenu,
+    forwardingMessage,
     isAutoPopoverOpen,
+    isTopRibbonMenuOpen,
     isChatSettingsOpen,
     isGroupMembersOpen,
-    isAttachMenuOpen,
+    isComposerMenuOpen,
     isGifPickerOpen,
     isEmojiPickerOpen,
     isQuickMessagesOpen,
@@ -797,6 +852,61 @@ export function ChatWorkspace({
     isE2EEPopoverOpen,
     previewImage,
   ]);
+
+  useLayoutEffect(() => {
+    if (!messageContextMenu) {
+      setContextMenuCoords(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const menuEl = messageContextMenuRef.current;
+      const width = menuEl?.offsetWidth || 236;
+      const height = menuEl?.offsetHeight || 320;
+      const left = Math.round(
+        Math.max(12, Math.min(messageContextMenu.x, window.innerWidth - width - 12))
+      );
+      const fitsBelow = messageContextMenu.y + height <= window.innerHeight - 12;
+      const top = Math.round(
+        fitsBelow
+          ? messageContextMenu.y
+          : Math.max(12, messageContextMenu.y - height)
+      );
+      setContextMenuCoords({ top, left });
+    };
+
+    updatePosition();
+
+    const handleScrollOrResize = (ev: Event) => {
+      if (
+        ev.type === 'scroll' &&
+        messageContextMenuRef.current &&
+        ev.target instanceof Node &&
+        messageContextMenuRef.current.contains(ev.target)
+      ) {
+        return;
+      }
+      setMessageContextMenu(null);
+    };
+
+    window.addEventListener('resize', handleScrollOrResize);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    return () => {
+      window.removeEventListener('resize', handleScrollOrResize);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+    };
+  }, [messageContextMenu]);
+
+  useEffect(() => {
+    if (!messageContextMenu || !contextMenuCoords) return;
+    const raf = requestAnimationFrame(() => {
+      const firstItem = messageContextMenuRef.current?.querySelector<HTMLButtonElement>(
+        '[role="menuitem"]:not(:disabled)'
+      );
+      firstItem?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [messageContextMenu, contextMenuCoords]);
 
   const sortedThreads = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -1040,9 +1150,24 @@ export function ChatWorkspace({
     }
   }, [activeThread]);
 
+  const activeMessages = activeThread?.messages;
+  const activeMessageCount = activeMessages?.length ?? 0;
+  const lastActiveMessage =
+    activeMessageCount > 0 ? activeMessages![activeMessageCount - 1] : null;
+  const lastActiveMessageId = lastActiveMessage?.id ?? null;
+  const lastActiveSenderCode = lastActiveMessage?.senderCode ?? null;
+  const activeIsTyping = Boolean(activeThread?.isTyping);
+
   useEffect(() => {
     const isThreadSwitch = prevActiveChatRef.current !== activeChatCode;
+    const isNewLastMessage =
+      lastActiveMessageId !== null && lastActiveMessageId !== prevLastMsgIdRef.current;
+    const isTypingNewlyShown = activeIsTyping && !prevIsTypingRef.current;
+
     prevActiveChatRef.current = activeChatCode;
+    prevLastMsgIdRef.current = lastActiveMessageId;
+    prevIsTypingRef.current = activeIsTyping;
+
     if (isThreadSwitch) {
       setChatSearchQuery('');
       setChatSearchTypeFilter('all');
@@ -1054,11 +1179,12 @@ export function ChatWorkspace({
     ) {
       return;
     }
-    const lastMessage =
-      activeThread && activeThread.messages.length > 0
-        ? activeThread.messages[activeThread.messages.length - 1]
-        : null;
-    const sentByMe = lastMessage?.senderCode === profile.code;
+
+    if (!isThreadSwitch && !isNewLastMessage && !isTypingNewlyShown) {
+      return;
+    }
+
+    const sentByMe = isNewLastMessage && lastActiveSenderCode === profile.code;
     if (!isThreadSwitch && !isNearBottomRef.current && !sentByMe) {
       return;
     }
@@ -1067,9 +1193,10 @@ export function ChatWorkspace({
     });
   }, [
     activeChatCode,
-    activeThread,
-    activeThread?.messages.length,
-    activeThread?.isTyping,
+    activeMessageCount,
+    lastActiveMessageId,
+    lastActiveSenderCode,
+    activeIsTyping,
     isChatSearchOpen,
     chatSearchQuery,
     chatSearchTypeFilter,
@@ -1137,7 +1264,7 @@ export function ChatWorkspace({
     setMicError(null);
     setAttachmentError(null);
     setIsDragOverChat(false);
-    setIsAttachMenuOpen(false);
+    setIsComposerMenuOpen(false);
     setIsGifPickerOpen(false);
     setIsEmojiPickerOpen(false);
     setIsQuickMessagesOpen(false);
@@ -1148,6 +1275,11 @@ export function ChatWorkspace({
     setShareKeypadOpen(false);
     setOpenReactionMessageId(null);
     setFullReactionTargetMessageId(null);
+    setMessageContextMenu(null);
+    setEditingMessageId(null);
+    setForwardingMessage(null);
+    setForwardTargetCodes([]);
+    setForwardSearchQuery('');
     setIsRetryingConnect(false);
     setRetryFeedback(null);
     setIsChatSearchOpen(false);
@@ -1214,7 +1346,6 @@ export function ChatWorkspace({
       if (typingStopTimerRef.current !== null) window.clearTimeout(typingStopTimerRef.current);
       if (mediaNoticeTimerRef.current !== null) window.clearTimeout(mediaNoticeTimerRef.current);
       if (copiedMyCodeTimerRef.current !== null) window.clearTimeout(copiedMyCodeTimerRef.current);
-      if (copiedUrlTimerRef.current !== null) window.clearTimeout(copiedUrlTimerRef.current);
       if (copiedMediaTimerRef.current !== null) window.clearTimeout(copiedMediaTimerRef.current);
       if (autoSavedTimerRef.current !== null) window.clearTimeout(autoSavedTimerRef.current);
       if (retryConnectTimerRef.current !== null) window.clearTimeout(retryConnectTimerRef.current);
@@ -1240,17 +1371,8 @@ export function ChatWorkspace({
     copiedMyCodeTimerRef.current = window.setTimeout(() => setCopiedMyCode(false), 1800);
   };
 
-  const handleCopyPreviewUrl = async () => {
-    const copied = await copyTextToClipboard(window.location.href);
-    if (!copied) return;
-    setCopiedUrl(true);
-    if (copiedUrlTimerRef.current !== null) {
-      window.clearTimeout(copiedUrlTimerRef.current);
-    }
-    copiedUrlTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1800);
-  };
-
   const handleOpenNewChat = () => {
+    if (!isInternetConnected) return;
     setMobileShowChats(false);
     setIsMobileMenuOpen(false);
     setConnectError(null);
@@ -1260,8 +1382,19 @@ export function ChatWorkspace({
     });
   };
 
+  const handleOpenCreateGroup = () => {
+    if (!isInternetConnected) return;
+    setMobileShowChats(false);
+    setIsMobileMenuOpen(false);
+    setIsCreateGroupOpen(true);
+  };
+
   const handleConnectSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!isInternetConnected) {
+      setConnectError('No Wi-Fi / internet connection. Reconnect to start a new chat.');
+      return;
+    }
     const cleaned = normalizeFriendCode(friendCodeInput);
 
     if (!isValidFriendCode(cleaned)) {
@@ -1387,7 +1520,7 @@ export function ChatWorkspace({
 
   const handleOpenScheduleModal = (editItem: ScheduledMessageRecord | null = null) => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
-    setIsAttachMenuOpen(false);
+    setIsComposerMenuOpen(false);
     setIsEmojiPickerOpen(false);
     setIsGifPickerOpen(false);
     setIsQuickMessagesOpen(false);
@@ -1441,7 +1574,7 @@ export function ChatWorkspace({
     if (fileArray.length === 0) return;
 
     setAttachmentError(null);
-    setIsAttachMenuOpen(false);
+    setIsComposerMenuOpen(false);
     setIsUploadingAttachment(true);
     let replyForBatch = replyingToRef.current ?? undefined;
     let compressedNote: string | null = null;
@@ -1926,6 +2059,23 @@ export function ChatWorkspace({
     [onUpdateQuinnSetting]
   );
 
+  const handleUpdateAppPrefs = useCallback(
+    (updates: Partial<AppPreferences>) => {
+      setAppPrefs((prev) => ({ ...prev, ...updates }));
+      persistAppPreferences(updates);
+      if (updates.holdSpaceToRecord === false) {
+        setIsSpaceRecordConfirmOpen(false);
+      }
+      if (typeof updates.liveVoiceCaptions === 'boolean') {
+        onUpdateQuinnSetting('liveVoiceCaptions', updates.liveVoiceCaptions);
+      }
+      if (typeof updates.autoMinimizeOnSwitch === 'boolean') {
+        onUpdateQuinnSetting('autoMinimizeCalls', updates.autoMinimizeOnSwitch);
+      }
+    },
+    [onUpdateQuinnSetting]
+  );
+
   const handleUpdateChatSetting = useCallback(
     <K extends keyof ChatPreferencesOverride>(
       chatCode: string,
@@ -1998,9 +2148,19 @@ export function ChatWorkspace({
     });
   }, []);
 
+  const showTransientMediaNotice = useCallback((notice: string) => {
+    if (mediaNoticeTimerRef.current !== null) {
+      window.clearTimeout(mediaNoticeTimerRef.current);
+    }
+    setMediaNotice(notice);
+    mediaNoticeTimerRef.current = window.setTimeout(() => {
+      setMediaNotice(null);
+    }, 2800);
+  }, []);
+
   const handleQuoteMessage = useCallback((quote: QuotedMessageRef) => {
     setReplyingTo(quote);
-    setIsAttachMenuOpen(false);
+    setIsComposerMenuOpen(false);
     setIsEmojiPickerOpen(false);
     setIsGifPickerOpen(false);
     setIsQuickMessagesOpen(false);
@@ -2071,6 +2231,21 @@ export function ChatWorkspace({
     setIsSpaceRecordConfirmOpen(false);
   }, []);
 
+  const handleToggleVoiceTranscription = useCallback(() => {
+    const nextEnabled = !liveVoiceCaptions;
+    if (activeChatCode && perChatOverrides[activeChatCode]?.liveVoiceCaptions !== undefined) {
+      handleUpdateChatSetting(activeChatCode, 'liveVoiceCaptions', nextEnabled);
+    } else {
+      handleUpdateAppPref('liveVoiceCaptions', nextEnabled);
+    }
+  }, [
+    activeChatCode,
+    handleUpdateAppPref,
+    handleUpdateChatSetting,
+    liveVoiceCaptions,
+    perChatOverrides,
+  ]);
+
   const handleToggleVoiceVisualizerStyle = useCallback(() => {
     const nextStyle = voiceVisualizerStyle === 'wave' ? 'lines' : 'wave';
     if (activeChatCode && perChatOverrides[activeChatCode]?.voiceVisualizerStyle !== undefined) {
@@ -2113,7 +2288,7 @@ export function ChatWorkspace({
   };
 
   const connectionLabel = !isInternetConnected
-    ? 'No Internet'
+    ? 'No Wi-Fi'
     : connectionState === 'connected'
     ? 'Connected'
     : connectionState === 'connecting'
@@ -2131,7 +2306,15 @@ export function ChatWorkspace({
     : 'bg-red-600 dark:bg-red-500';
 
   const canMessageActiveThread = activeThread?.connectionStatus === 'accepted';
-  const activePresence = activeThread ? getThreadPresence(activeThread) : 'offline';
+  const isActiveBlocked = Boolean(
+    activeThread && !activeThread.isGroup && blockedCodes.includes(activeThread.code)
+  );
+  const canSendActiveThread = canMessageActiveThread && !isActiveBlocked;
+  const activePresence = activeThread
+    ? isActiveBlocked
+      ? 'offline'
+      : getThreadPresence(activeThread)
+    : 'offline';
   const isCallBlockingSpace = Boolean(callSession && callSession.status !== 'incoming');
 
   const registerMessageRef = useCallback((messageId: string, el: HTMLDivElement | null) => {
@@ -2323,8 +2506,9 @@ export function ChatWorkspace({
   const handleToggleChatLoc = useCallback(() => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
     if (isChatLocOn) {
+      const sameThread = chatLocThreadCode === activeThread.code;
       stopChatLocSharing();
-      return;
+      if (sameThread) return;
     }
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -2440,7 +2624,7 @@ export function ChatWorkspace({
     );
 
     chatLocWatchIdRef.current = watchId;
-  }, [activeThread, isChatLocOn, stopChatLocSharing]);
+  }, [activeThread, chatLocThreadCode, isChatLocOn, stopChatLocSharing]);
 
   const handleStopChatLocByMessage = useCallback(
     (messageId: string) => {
@@ -2690,7 +2874,8 @@ export function ChatWorkspace({
         isGroupInviteOpen ||
         isAppSettingsOpen ||
         isChatSettingsOpen ||
-        isAttachMenuOpen ||
+        isComposerMenuOpen ||
+        isTopRibbonMenuOpen ||
         isEmojiPickerOpen ||
         isGifPickerOpen ||
         isQuickMessagesOpen ||
@@ -2813,7 +2998,8 @@ export function ChatWorkspace({
     isGroupInviteOpen,
     isAppSettingsOpen,
     isChatSettingsOpen,
-    isAttachMenuOpen,
+    isComposerMenuOpen,
+    isTopRibbonMenuOpen,
     isEmojiPickerOpen,
     isGifPickerOpen,
     isQuickMessagesOpen,
@@ -2908,30 +3094,44 @@ export function ChatWorkspace({
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
       {/* Top Workspace Header */}
-      <header className="relative z-40 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900 sm:px-6 sm:py-3">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+      <header
+        className={`relative ${
+          isMobileMenuOpen ? 'z-50' : 'z-40'
+        } flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900 sm:px-6 sm:py-3`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
+          <span className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
             Chatter Lite
           </span>
           <span className="hidden h-4 w-px bg-slate-200 dark:bg-slate-700 sm:block" aria-hidden="true" />
-          <button
-            type="button"
-            onClick={() => setIsProfileModalOpen(true)}
-            title="Edit display name and profile picture"
-            aria-label="Edit display name and profile picture"
-            className="hidden sm:inline-flex min-w-0 items-center gap-2 rounded-xl border border-transparent px-1.5 py-1 transition-colors hover:border-slate-200 hover:bg-slate-50 dark:hover:border-slate-700 dark:hover:bg-slate-800"
-          >
-            <UserAvatar name={profile.name} avatar={profile.avatar} size="xs" />
-            <span className="max-w-[140px] truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
-              {profile.name}
-            </span>
-            <Pencil className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
-          </button>
+          <div className="inline-flex min-w-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setIsProfileModalOpen(true)}
+              title="Edit display name, profile picture, and mood"
+              aria-label="Edit display name, profile picture, and mood"
+              className="inline-flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2 rounded-xl border border-transparent px-1 py-1 sm:px-1.5 transition-colors hover:border-slate-200 hover:bg-slate-50 dark:hover:border-slate-700 dark:hover:bg-slate-800"
+            >
+              <UserAvatar name={profile.name} avatar={profile.avatar} size="xs" />
+              <span className="hidden max-w-[130px] truncate text-xs font-semibold text-slate-800 dark:text-slate-100 sm:inline">
+                {profile.name}
+              </span>
+              <Pencil className="hidden h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500 sm:inline" />
+            </button>
+            <MoodBubble
+              mood={profile.mood}
+              editable
+              isOpen={isProfileModalOpen}
+              size="xs"
+              className="min-w-0 max-w-[88px] sm:max-w-[148px]"
+              onClick={() => setIsProfileModalOpen(true)}
+            />
+          </div>
           <button
             type="button"
             onClick={handleCopyMyCode}
             title="Copy your 6-digit Friend Code"
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tracking-wider text-slate-900 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 sm:min-h-[34px] whitespace-nowrap shrink-0 tabular-nums"
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] sm:text-xs font-semibold tracking-wider text-slate-900 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 sm:min-h-[34px] sm:px-2.5 whitespace-nowrap shrink-0 tabular-nums"
           >
             <span>{profile.code}</span>
             {copiedMyCode ? (
@@ -2942,16 +3142,17 @@ export function ChatWorkspace({
           </button>
         </div>
 
-        {/* Streamlined Desktop Toolbar (zero crowding at any desktop/tablet width) */}
-        <div className="hidden md:flex items-center gap-2 shrink-0">
-          {/* Live Connection Status */}
+        {/* Streamlined Desktop Top-Ribbon Menu */}
+        <div className="hidden md:flex items-center gap-2.5 shrink-0">
+          {/* Live Connection / No Wi-Fi Indicator */}
           <div
-            className={`flex items-center gap-1.5 pr-1 text-xs whitespace-nowrap shrink-0 ${
+            data-testid="connection-status-indicator"
+            className={`flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0 ${
               !isInternetConnected
-                ? 'font-semibold text-red-600 dark:text-red-400'
-                : 'text-slate-600 dark:text-slate-300'
+                ? 'rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 font-semibold text-red-700 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300'
+                : 'pr-1 text-slate-600 dark:text-slate-300'
             }`}
-            title={!isInternetConnected ? 'No internet connection' : connectionDetail || connectionLabel}
+            title={!isInternetConnected ? 'No Wi-Fi / internet connection' : connectionDetail || connectionLabel}
           >
             {!isInternetConnected ? (
               <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -2963,42 +3164,151 @@ export function ChatWorkspace({
             </span>
           </div>
 
-          {/* Auto Message (Away) Popover Control */}
-          <div className="relative" data-auto-message-popover>
+          <div className="relative" data-top-ribbon-menu data-auto-message-popover>
             <button
               type="button"
               onClick={() => {
-                setIsAutoPopoverOpen((prev) => !prev);
-                setIsAppSettingsOpen(false);
+                setIsTopRibbonMenuOpen((prev) => !prev);
+                setIsAutoPopoverOpen(false);
                 setIsChatSettingsOpen(false);
               }}
-              aria-expanded={isAutoPopoverOpen}
-              aria-haspopup="dialog"
-              title="Configure Away status and Auto Message"
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                autoMessageConfig.enabled
-                  ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/80 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950'
+              aria-expanded={isTopRibbonMenuOpen}
+              aria-haspopup="menu"
+              aria-label="Open workspace options menu"
+              title="Options menu (Auto Message, Theme, Games, App Settings)"
+              className={`relative inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                isTopRibbonMenuOpen
+                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              {autoMessageConfig.enabled ? (
-                <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
-              ) : (
-                <Clock className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-              )}
-              <span>Auto Message</span>
+              {isTopRibbonMenuOpen ? <X className="h-3.5 w-3.5" /> : <Menu className="h-3.5 w-3.5" />}
+              <span>Menu</span>
               {autoMessageConfig.enabled && (
-                <span className="hidden text-[11px] font-semibold text-amber-700 dark:text-amber-400 lg:inline">
-                  · Away
-                </span>
+                <span
+                  aria-label="Away Auto Message enabled"
+                  className="h-2 w-2 rounded-full bg-amber-500 shrink-0"
+                />
               )}
             </button>
+
+            {isTopRibbonMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Workspace options"
+                className="animate-popover-enter absolute right-0 top-10 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+              >
+                <div className="mb-1 flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Auto Message (Away)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {autoMessageConfig.enabled ? 'Away auto-reply active' : 'Online to friends'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoMessageConfig.enabled}
+                    aria-label="Toggle Away status and Auto Message"
+                    onClick={handleToggleAwayMode}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      autoMessageConfig.enabled
+                        ? 'bg-amber-500'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                        autoMessageConfig.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsTopRibbonMenuOpen(false);
+                    setIsAutoPopoverOpen(true);
+                    setIsChatSettingsOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>Configure Auto Message...</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onToggleDark();
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <span className="flex items-center gap-2.5">
+                    {isDark ? (
+                      <Sun className="h-4 w-4 text-amber-500 shrink-0" />
+                    ) : (
+                      <Moon className="h-4 w-4 text-indigo-500 shrink-0" />
+                    )}
+                    <span>{isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsTopRibbonMenuOpen(false);
+                    setIsGameLibraryOpen(true);
+                    setIsAutoPopoverOpen(false);
+                    setIsChatSettingsOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Gamepad2 className="h-4 w-4 text-fuchsia-600 dark:text-fuchsia-400 shrink-0" />
+                    <span>Games</span>
+                  </span>
+                  {!isInternetConnected && (
+                    <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      Offline ready
+                    </span>
+                  )}
+                </button>
+
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsTopRibbonMenuOpen(false);
+                    setIsAppSettingsOpen(true);
+                    setIsAutoPopoverOpen(false);
+                    setIsChatSettingsOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Settings2 className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>App Settings</span>
+                  </span>
+                </button>
+              </div>
+            )}
 
             {isAutoPopoverOpen && (
               <div
                 role="dialog"
                 aria-label="Auto Message settings"
-                className="animate-popover-enter absolute right-0 top-10 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                className="animate-popover-enter absolute right-0 top-10 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -3204,66 +3514,28 @@ export function ChatWorkspace({
               </div>
             )}
           </div>
-
-          {/* Dark / Light Mode Toggle */}
-          <button
-            type="button"
-            onClick={onToggleDark}
-            aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-            title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shrink-0"
-          >
-            {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
-
-          {/* Game Library Trigger */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsGameLibraryOpen(true);
-              setIsAutoPopoverOpen(false);
-              setIsChatSettingsOpen(false);
-            }}
-            aria-haspopup="dialog"
-            aria-label="Open Game Library"
-            title="Play quick retro games"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-          >
-            <Gamepad2 className="h-3.5 w-3.5" />
-            <span>Games</span>
-          </button>
-
-          {/* Whole-App Settings Modal Trigger */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsAppSettingsOpen(true);
-              setIsAutoPopoverOpen(false);
-              setIsChatSettingsOpen(false);
-            }}
-            aria-haspopup="dialog"
-            aria-label="Open App Settings"
-            title="Whole-app settings and defaults"
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              isAppSettingsOpen
-                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-            }`}
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            <span>App Settings</span>
-          </button>
         </div>
 
-        {/* Phone Menu Trigger */}
-        <div className="flex items-center gap-2 md:hidden shrink-0" data-mobile-menu>
+        {/* Phone No Wi-Fi Badge + Menu Trigger */}
+        <div className="flex items-center gap-1.5 md:hidden shrink-0" data-mobile-menu>
+          {!isInternetConnected && (
+            <span
+              data-testid="mobile-no-wifi-indicator"
+              title="No Wi-Fi / internet connection"
+              className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300 whitespace-nowrap"
+            >
+              <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>No Wi-Fi</span>
+            </span>
+          )}
           <button
             type="button"
+            data-no-press-scale="true"
             onClick={() => setIsMobileMenuOpen((prev) => !prev)}
             aria-expanded={isMobileMenuOpen}
             aria-controls="mobile-workspace-menu"
             aria-label={isMobileMenuOpen ? 'Close phone menu' : 'Open phone menu'}
-            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
               isMobileMenuOpen
                 ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
@@ -3280,7 +3552,7 @@ export function ChatWorkspace({
             id="mobile-workspace-menu"
             data-mobile-menu
             aria-label="Phone navigation menu"
-            className="animate-drawer-enter absolute inset-x-0 top-full z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto border-b border-slate-200 bg-white px-4 py-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:hidden"
+            className="animate-drawer-enter absolute inset-x-0 top-full z-50 max-h-[calc(100dvh-4.25rem)] touch-pan-y overscroll-contain overflow-y-auto border-b border-slate-200 bg-white px-4 py-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:hidden"
           >
             <div className="space-y-4">
               {/* Session Identity & Avatar Edit */}
@@ -3288,12 +3560,30 @@ export function ChatWorkspace({
                 <div className="flex min-w-0 items-center gap-2.5">
                   <UserAvatar name={profile.name} avatar={profile.avatar} size="md" />
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {profile.name}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {profile.name}
+                      </p>
+                      <MoodBubble
+                        mood={profile.mood}
+                        editable
+                        isOpen={isProfileModalOpen}
+                        size="xs"
+                        onClick={() => {
+                          setIsMobileMenuOpen(false);
+                          setIsProfileModalOpen(true);
+                        }}
+                      />
+                    </div>
                     <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                      <span className={`h-2 w-2 rounded-full ${connectionDotClass}`} aria-hidden="true" />
-                      <span>{connectionLabel}</span>
+                      {!isInternetConnected ? (
+                        <WifiOff className="h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+                      ) : (
+                        <span className={`h-2 w-2 rounded-full ${connectionDotClass}`} aria-hidden="true" />
+                      )}
+                      <span className={!isInternetConnected ? 'font-semibold text-red-600 dark:text-red-400' : ''}>
+                        {connectionLabel}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
                         {profile.code}
@@ -3344,19 +3634,20 @@ export function ChatWorkspace({
                 </button>
                 <button
                   type="button"
+                  disabled={!isInternetConnected}
                   onClick={handleOpenNewChat}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-2.5 text-xs font-semibold text-white hover:bg-blue-700"
+                  title={!isInternetConnected ? 'Requires Wi-Fi / internet connection' : 'Add Contact'}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
                 >
                   <MessageSquarePlus className="h-4 w-4 shrink-0" />
-                  <span className="truncate">Friend</span>
+                  <span className="truncate">Add Contact</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsMobileMenuOpen(false);
-                    setIsCreateGroupOpen(true);
-                  }}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-950"
+                  disabled={!isInternetConnected}
+                  onClick={handleOpenCreateGroup}
+                  title={!isInternetConnected ? 'Requires Wi-Fi / internet connection' : 'Create Group'}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-950 dark:disabled:border-slate-800 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
                 >
                   <Users className="h-4 w-4 shrink-0" />
                   <span className="truncate">Group</span>
@@ -3590,7 +3881,11 @@ export function ChatWorkspace({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={onToggleDark}
+                    data-no-press-scale="true"
+                    onClick={() => {
+                      onToggleDark();
+                      setIsMobileMenuOpen(false);
+                    }}
                     className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -3598,6 +3893,7 @@ export function ChatWorkspace({
                   </button>
                   <button
                     type="button"
+                    data-no-press-scale="true"
                     onClick={() => {
                       onToggleFullscreen();
                       setIsMobileMenuOpen(false);
@@ -3710,6 +4006,8 @@ export function ChatWorkspace({
         compactMode={compactMode}
         isFullscreen={isFullscreen}
         appPrefs={appPrefs}
+        blockedCodes={blockedCodes}
+        threads={threads}
         onClose={() => setIsAppSettingsOpen(false)}
         onOpenProfileModal={() => setIsProfileModalOpen(true)}
         onOpenAccountModal={() => setIsAccountModalOpen(true)}
@@ -3723,6 +4021,9 @@ export function ChatWorkspace({
         onToggleCompactMode={onToggleCompactMode}
         onToggleFullscreen={onToggleFullscreen}
         onUpdateAppPref={handleUpdateAppPref}
+        onUpdateAppPrefs={handleUpdateAppPrefs}
+        onBlockNumber={onBlockNumber}
+        onUnblockNumber={onUnblockNumber}
         onLeaveSession={onLeaveSession}
       />
 
@@ -3817,14 +4118,14 @@ export function ChatWorkspace({
             <div className="flex min-w-0 items-center gap-2 font-medium">
               <WifiOff className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
               <span className="truncate sm:whitespace-normal">
-                You&apos;re not connected to the internet
+                No Wi-Fi — you&apos;re not connected to the internet
                 <span className="hidden sm:inline font-normal text-red-800/90 dark:text-red-200/90">
-                  {' '}— messages and calls will pause until your connection returns.
+                  {' '}— you can still play Games while New Chat and Group buttons are paused.
                 </span>
               </span>
             </div>
             <span className="shrink-0 text-[11px] font-semibold text-red-700 dark:text-red-300 whitespace-nowrap">
-              Offline
+              No Wi-Fi
             </span>
           </div>
         </div>
@@ -3914,26 +4215,28 @@ export function ChatWorkspace({
             !activeThread && mobileShowChats ? 'flex' : 'hidden md:flex'
           } w-full shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:w-80`}
         >
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3.5 dark:border-slate-800">
-            <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">Active Chats</h2>
-            <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center justify-end gap-2 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
+            <div className="grid w-full grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setMobileShowChats(false);
-                  setIsMobileMenuOpen(false);
-                  setIsCreateGroupOpen(true);
-                }}
-                title="Create a permanent group chat"
-                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[34px] whitespace-nowrap shrink-0"
+                disabled={!isInternetConnected}
+                onClick={handleOpenCreateGroup}
+                title={
+                  !isInternetConnected
+                    ? 'Requires Wi-Fi / internet connection'
+                    : 'Create a permanent group chat'
+                }
+                className="group inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:disabled:border-slate-800 dark:disabled:bg-slate-800/60 dark:disabled:text-slate-500 sm:min-h-[34px] whitespace-nowrap"
               >
-                <Users className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                <Users className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 group-disabled:text-slate-400 dark:group-disabled:text-slate-500" />
                 <span>Group</span>
               </button>
               <button
                 type="button"
+                disabled={!isInternetConnected}
                 onClick={handleOpenNewChat}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white sm:min-h-[34px] whitespace-nowrap shrink-0"
+                title={!isInternetConnected ? 'Requires Wi-Fi / internet connection' : 'Start a new chat'}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white dark:disabled:bg-slate-800 dark:disabled:text-slate-500 sm:min-h-[34px] whitespace-nowrap"
               >
                 <MessageSquarePlus className="h-3.5 w-3.5" />
                 New Chat
@@ -3994,18 +4297,22 @@ export function ChatWorkspace({
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
+                      disabled={!isInternetConnected}
                       onClick={handleOpenNewChat}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 sm:min-h-[40px] whitespace-nowrap"
+                      title={!isInternetConnected ? 'Requires Wi-Fi / internet connection' : 'Add Contact'}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 sm:min-h-[40px] whitespace-nowrap"
                     >
                       <MessageSquarePlus className="h-3.5 w-3.5" />
-                      Add Friend Code
+                      Add Contact
                     </button>
                     <button
                       type="button"
-                      onClick={() => setIsCreateGroupOpen(true)}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[40px] whitespace-nowrap"
+                      disabled={!isInternetConnected}
+                      onClick={handleOpenCreateGroup}
+                      title={!isInternetConnected ? 'Requires Wi-Fi / internet connection' : 'Create Group'}
+                      className="group inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:disabled:border-slate-800 dark:disabled:bg-slate-800/60 dark:disabled:text-slate-500 sm:min-h-[40px] whitespace-nowrap"
                     >
-                      <Users className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <Users className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 group-disabled:text-slate-400 dark:group-disabled:text-slate-500" />
                       Create Group
                     </button>
                   </div>
@@ -4017,6 +4324,7 @@ export function ChatWorkspace({
                   key={thread.code}
                   thread={thread}
                   isSelected={thread.code === activeChatCode}
+                  isBlocked={blockedCodes.includes(thread.code)}
                   scheduledCount={scheduledCountByCode[thread.code] ?? 0}
                   myCode={profile.code}
                   onSelect={handleSelectThread}
@@ -4033,10 +4341,17 @@ export function ChatWorkspace({
           onDrop={handleChatDrop}
           className={`${
             !activeThread && mobileShowChats ? 'hidden md:flex' : 'flex'
-          } relative min-w-0 flex-1 flex-col bg-slate-50 dark:bg-slate-950`}
+          } relative min-w-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950`}
         >
+          <BackgroundDoodles
+            enabled={appPrefs.doodlesEnabled}
+            density={appPrefs.doodleDensity}
+            motion={appPrefs.doodleMotion}
+            hue={appPrefs.doodleHue}
+            saturation={appPrefs.doodleSaturation}
+          />
           {!activeThread ? (
-            <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
+            <div className="relative z-10 flex flex-1 items-center justify-center overflow-y-auto p-6">
               <div className="animate-panel-enter w-full max-w-xl space-y-6">
                 {sortedThreads.length > 0 && (
                   <div className="flex items-center justify-between md:hidden">
@@ -4075,24 +4390,6 @@ export function ChatWorkspace({
                           <>
                             <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                             Copy Code
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCopyPreviewUrl}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[42px] whitespace-nowrap shrink-0"
-                        title="Copy page URL to open a second browser tab"
-                      >
-                        {copiedUrl ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                            URL Copied
-                          </>
-                        ) : (
-                          <>
-                            <Link2 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                            Copy Tab URL
                           </>
                         )}
                       </button>
@@ -4143,7 +4440,9 @@ export function ChatWorkspace({
                         </button>
                         <button
                           type="submit"
-                          className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
+                          disabled={!isInternetConnected}
+                          title={!isInternetConnected ? 'Requires Wi-Fi / internet connection' : 'Send connection request'}
+                          className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
                         >
                           Connect
                         </button>
@@ -4176,7 +4475,7 @@ export function ChatWorkspace({
             /* Active 1-on-1 Chat Interface */
             <>
               {/* Chat Header */}
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:gap-3 sm:px-6 sm:py-3.5">
+              <div className="relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:gap-3 sm:px-6 sm:py-3.5">
                 <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
                   <button
                     type="button"
@@ -4219,15 +4518,22 @@ export function ChatWorkspace({
                       <span className="hidden shrink-0 font-mono text-xs text-slate-400 dark:text-slate-500 sm:inline tabular-nums">
                         {activeThread.code}
                       </span>
+                      {!activeThread.isGroup && !isActiveBlocked && activeThread.mood && (
+                        <MoodBubble
+                          mood={activeThread.mood}
+                          size="xs"
+                          className="max-w-[115px] sm:max-w-[150px]"
+                        />
+                      )}
                     </div>
                     {activeThread.isGroup ? (
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            activeThread.isTyping ? 'bg-blue-500' : 'bg-blue-500/80'
-                          }`}
-                          aria-hidden="true"
-                        />
+                        {activeThread.isTyping && (
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500 animate-pulse"
+                            aria-hidden="true"
+                          />
+                        )}
                         <span
                           className={`truncate ${
                             activeThread.isTyping
@@ -4292,35 +4598,44 @@ export function ChatWorkspace({
                       </div>
                     ) : (
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            activePresence === 'online'
-                              ? 'bg-emerald-600 dark:bg-emerald-500'
-                              : activePresence === 'away'
-                              ? 'bg-amber-500'
-                              : 'bg-slate-400 dark:bg-slate-500'
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <span
-                          className={`truncate ${
-                            activeThread.isTyping
-                              ? 'font-medium text-blue-600 dark:text-blue-400'
-                              : activePresence === 'online'
-                              ? 'font-medium text-emerald-700 dark:text-emerald-400'
-                              : activePresence === 'away'
-                              ? 'font-medium text-amber-700 dark:text-amber-400'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          {activeThread.isTyping
-                            ? formatTypingStatusLabel(activeThread)
-                            : activePresence === 'online'
-                            ? 'Online'
-                            : activePresence === 'away'
-                            ? 'Away'
-                            : 'Offline'}
-                        </span>
+                        {isActiveBlocked ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-red-600 dark:text-red-400">
+                            <Ban className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>Blocked</span>
+                          </span>
+                        ) : (
+                          <>
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                activePresence === 'online'
+                                  ? 'bg-emerald-600 dark:bg-emerald-500'
+                                  : activePresence === 'away'
+                                  ? 'bg-amber-500'
+                                  : 'bg-slate-400 dark:bg-slate-500'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className={`truncate ${
+                                activeThread.isTyping
+                                  ? 'font-medium text-blue-600 dark:text-blue-400'
+                                  : activePresence === 'online'
+                                  ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                                  : activePresence === 'away'
+                                  ? 'font-medium text-amber-700 dark:text-amber-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {activeThread.isTyping
+                                ? formatTypingStatusLabel(activeThread)
+                                : activePresence === 'online'
+                                ? 'Online'
+                                : activePresence === 'away'
+                                ? 'Away'
+                                : 'Offline'}
+                            </span>
+                          </>
+                        )}
                         {canMessageActiveThread && (
                           <>
                             <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
@@ -4800,7 +5115,7 @@ export function ChatWorkspace({
                       <>
                         <button
                           type="button"
-                          disabled={!activeThread.online || Boolean(callSession)}
+                          disabled={!activeThread.online || Boolean(callSession) || isActiveBlocked}
                           onClick={() =>
                             onStartCall(
                               activeThread.code,
@@ -4812,7 +5127,9 @@ export function ChatWorkspace({
                           }
                           aria-label="Start voice call"
                           title={
-                            !activeThread.online
+                            isActiveBlocked
+                              ? 'Unblock this number to start a call'
+                              : !activeThread.online
                               ? 'Friend is offline'
                               : callSession
                               ? 'Call already active'
@@ -4825,7 +5142,7 @@ export function ChatWorkspace({
                         </button>
                         <button
                           type="button"
-                          disabled={!activeThread.online || Boolean(callSession)}
+                          disabled={!activeThread.online || Boolean(callSession) || isActiveBlocked}
                           onClick={() =>
                             onStartCall(
                               activeThread.code,
@@ -4837,7 +5154,9 @@ export function ChatWorkspace({
                           }
                           aria-label="Start video call"
                           title={
-                            !activeThread.online
+                            isActiveBlocked
+                              ? 'Unblock this number to start a video call'
+                              : !activeThread.online
                               ? 'Friend is offline'
                               : callSession
                               ? 'Call already active'
@@ -4944,6 +5263,15 @@ export function ChatWorkspace({
                         override={activeChatOverride}
                         resolved={effectiveChatSettings}
                         customCount={activeChatCustomCount}
+                        isBlocked={isActiveBlocked}
+                        onToggleBlock={
+                          !activeThread.isGroup
+                            ? () =>
+                                isActiveBlocked
+                                  ? onUnblockNumber(activeThread.code)
+                                  : onBlockNumber(activeThread.code)
+                            : undefined
+                        }
                         onClose={() => setIsChatSettingsOpen(false)}
                         onUpdateChatSetting={(key, value) =>
                           handleUpdateChatSetting(activeThread.code, key, value)
@@ -4961,12 +5289,33 @@ export function ChatWorkspace({
                 )}
               </div>
 
+              {isActiveBlocked && (
+                <div
+                  role="status"
+                  className="relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-red-200 bg-red-50/90 px-4 py-2 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/45 dark:text-red-200 sm:px-6"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Ban className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+                    <span className="truncate font-medium">
+                      You blocked {activeThread.name !== activeThread.code ? `${activeThread.name} (${activeThread.code})` : activeThread.code}. New messages and calls are muted.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onUnblockNumber(activeThread.code)}
+                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-red-300 bg-white px-3 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 dark:border-red-800 dark:bg-slate-900 dark:text-red-300 dark:hover:bg-red-950 whitespace-nowrap"
+                  >
+                    Unblock
+                  </button>
+                </div>
+              )}
+
               {/* In-Chat Keyword Search & Filter Bar */}
               {canMessageActiveThread && isChatSearchOpen && (
                 <div
                   role="search"
                   aria-label="Filter and search messages in this chat"
-                  className="animate-drawer-enter shrink-0 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
+                  className="animate-drawer-enter relative z-10 shrink-0 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900/95 sm:px-6"
                 >
                   <div className="mx-auto max-w-3xl space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -5308,7 +5657,7 @@ export function ChatWorkspace({
                   isNearBottomRef.current =
                     el.scrollHeight - el.scrollTop - el.clientHeight < 160;
                 }}
-                className={`relative flex-1 overflow-y-auto ${
+                className={`relative z-10 flex-1 overflow-y-auto ${
                   effectiveCompactMode ? 'px-3 py-3 sm:px-5 sm:py-3.5' : 'px-4 py-6 sm:px-6'
                 }`}
               >
@@ -5521,6 +5870,21 @@ export function ChatWorkspace({
                                   onStopChatLoc={handleStopChatLocByMessage}
                                   isRunningQuinnGo={quinnGoLoadingMsgId === msg.id}
                                   quinnGoError={quinnGoErrors[msg.id] ?? null}
+                                  isEditing={editingMessageId === msg.id}
+                                  onSaveEdit={(msgId, nextText) => {
+                                    onEditMessage(activeThread.code, msgId, nextText);
+                                    setEditingMessageId(null);
+                                  }}
+                                  onCancelEdit={() => setEditingMessageId(null)}
+                                  onRetryMessage={onRetryMessage}
+                                  onOpenContextMenu={(msgId, clientX, clientY) => {
+                                    setOpenReactionMessageId(null);
+                                    setMessageContextMenu({
+                                      messageId: msgId,
+                                      x: clientX,
+                                      y: clientY,
+                                    });
+                                  }}
                                   registerMessageRef={registerMessageRef}
                                 />
                               </div>
@@ -5834,7 +6198,7 @@ export function ChatWorkspace({
               )}
 
               {/* Streamlined Enter-to-Send Composer + Unified Attach Menu + Voice Recording */}
-              <div className="shrink-0 border-t border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6 sm:py-3.5">
+              <div className="relative z-20 shrink-0 border-t border-slate-200 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900 sm:px-6 sm:py-3.5">
                 <input
                   ref={mediaFileInputRef}
                   type="file"
@@ -6108,23 +6472,78 @@ export function ChatWorkspace({
                       />
                     )}
 
-                    {/* Unified + Attach Menu Popover */}
-                    {isAttachMenuOpen && canMessageActiveThread && (
+                    {/* Unified Composer Options Menu Popover */}
+                    {isComposerMenuOpen && canMessageActiveThread && (
                       <div
-                        data-attach-menu
+                        data-composer-menu
                         role="menu"
-                        aria-label="Send attachment or media"
-                        className="animate-popover-enter absolute bottom-full left-0 z-40 mb-3 w-60 max-w-full rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+                        aria-label="Composer tools and message options"
+                        className="animate-popover-enter absolute bottom-full left-0 z-40 mb-3 max-h-[65dvh] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
                       >
+                        {/* Formatting & Font Controls */}
+                        <div className="mb-1.5 flex items-center justify-between gap-1.5 rounded-xl border border-slate-100 bg-slate-50/80 p-1.5 dark:border-slate-800 dark:bg-slate-950/60">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => applyFormatWrap('**')}
+                              title="Bold (Ctrl/Cmd+B)"
+                              aria-label="Make selected text bold"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                            >
+                              <Bold className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyFormatWrap('*')}
+                              title="Italic (Ctrl/Cmd+I)"
+                              aria-label="Make selected text italic"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                            >
+                              <Italic className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+
+                          <label htmlFor="composer-font-select" className="sr-only">
+                            Message font style
+                          </label>
+                          <div className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                            <Type className="h-3 w-3 shrink-0 text-slate-500 dark:text-slate-400" />
+                            <select
+                              id="composer-font-select"
+                              value={composerFontStyle}
+                              onChange={(e) =>
+                                setComposerFontStyle(e.target.value as MessageFontStyle)
+                              }
+                              className="w-full min-w-0 bg-transparent text-[11px] font-medium text-slate-800 focus:outline-none dark:text-slate-100"
+                            >
+                              <option value="default" className="bg-white dark:bg-slate-900">
+                                Default Font
+                              </option>
+                              <option value="serif" className="bg-white dark:bg-slate-900">
+                                Editorial Serif
+                              </option>
+                              <option value="mono" className="bg-white dark:bg-slate-900">
+                                Monospace
+                              </option>
+                              <option value="rounded" className="bg-white dark:bg-slate-900">
+                                Rounded
+                              </option>
+                              <option value="handwritten" className="bg-white dark:bg-slate-900">
+                                Handwritten
+                              </option>
+                            </select>
+                          </div>
+                        </div>
+
                         <button
                           type="button"
                           role="menuitem"
                           data-no-press-scale="true"
                           onClick={() => {
-                            setIsAttachMenuOpen(false);
+                            setIsComposerMenuOpen(false);
                             mediaFileInputRef.current?.click();
                           }}
-                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <Image className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
                           <div className="min-w-0">
@@ -6140,10 +6559,10 @@ export function ChatWorkspace({
                           role="menuitem"
                           data-no-press-scale="true"
                           onClick={() => {
-                            setIsAttachMenuOpen(false);
+                            setIsComposerMenuOpen(false);
                             anyFileInputRef.current?.click();
                           }}
-                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <FileUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                           <div className="min-w-0">
@@ -6154,17 +6573,15 @@ export function ChatWorkspace({
                           </div>
                         </button>
 
-                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-
                         <button
                           type="button"
                           role="menuitem"
                           data-no-press-scale="true"
                           onClick={() => {
-                            setIsAttachMenuOpen(false);
+                            setIsComposerMenuOpen(false);
                             setIsGifPickerOpen(true);
                           }}
-                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <ImagePlus className="h-4 w-4 text-purple-600 dark:text-purple-400 shrink-0" />
                           <span className="font-semibold">GIF &amp; Memes</span>
@@ -6175,14 +6592,58 @@ export function ChatWorkspace({
                           role="menuitem"
                           data-no-press-scale="true"
                           onClick={() => {
-                            setIsAttachMenuOpen(false);
+                            setIsComposerMenuOpen(false);
+                            setIsEmojiPickerOpen(true);
+                          }}
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <Smile className="h-4 w-4 text-amber-500 shrink-0" />
+                          <span className="font-semibold">Emoji Library</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-no-press-scale="true"
+                          onClick={() => {
+                            setIsComposerMenuOpen(false);
+                            setIsQuickMessagesOpen(true);
+                          }}
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <Zap className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <span className="font-semibold">Quick Messages</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-no-press-scale="true"
+                          onClick={() => {
+                            setIsComposerMenuOpen(false);
                             setIsShareContactOpen(true);
                           }}
-                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <UserPlus className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
                           <span className="font-semibold">Share Friend Code</span>
                         </button>
+
+                        {!activeThread.isGroup && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-no-press-scale="true"
+                            onClick={() => {
+                              setIsComposerMenuOpen(false);
+                              handleOpenScheduleModal(null);
+                            }}
+                            className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <Clock className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                            <span className="font-semibold">Schedule Message</span>
+                          </button>
+                        )}
 
                         {activeThread?.isGroup && (
                           <button
@@ -6190,15 +6651,77 @@ export function ChatWorkspace({
                             role="menuitem"
                             data-no-press-scale="true"
                             onClick={() => {
-                              setIsAttachMenuOpen(false);
+                              setIsComposerMenuOpen(false);
                               setIsCreatePollOpen(true);
                             }}
-                            className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                            className="ui-press-subtle flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                           >
                             <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
                             <span className="font-semibold">Community Poll</span>
                           </button>
                         )}
+
+                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={isChatLocOn && chatLocThreadCode === activeThread?.code}
+                          onClick={() => {
+                            handleToggleChatLoc();
+                            setIsComposerMenuOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Navigation className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span className="font-semibold">ChatLoc</span>
+                          </span>
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                              isChatLocOn && chatLocThreadCode === activeThread?.code
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            }`}
+                          >
+                            {isChatLocOn && chatLocThreadCode === activeThread?.code ? 'On' : 'Off'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={liveVoiceCaptions}
+                          onClick={handleToggleVoiceTranscription}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Captions className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                            <span className="font-semibold">Voice Transcription</span>
+                          </span>
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                              liveVoiceCaptions
+                                ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            }`}
+                          >
+                            {liveVoiceCaptions ? 'On' : 'Off'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsComposerMenuOpen(false);
+                            onOpenQuinnControls();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                        >
+                          <Sparkles className="h-4 w-4 shrink-0" />
+                          <span className="font-semibold">Quinn Auto</span>
+                        </button>
                       </div>
                     )}
 
@@ -6373,245 +6896,83 @@ export function ChatWorkspace({
                       </div>
                     )}
 
-                    {/* Inline Formatting & Font Style Controls */}
-                    {canMessageActiveThread && (
-                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => applyFormatWrap('**')}
-                            title="Bold (Ctrl/Cmd+B)"
-                            aria-label="Make selected text bold"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                          >
-                            <Bold className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => applyFormatWrap('*')}
-                            title="Italic (Ctrl/Cmd+I)"
-                            aria-label="Make selected text italic"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                          >
-                            <Italic className="h-3.5 w-3.5" />
-                          </button>
-
-                          <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
-
-                          <label htmlFor="composer-font-select" className="sr-only">
-                            Message font style
-                          </label>
-                          <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                            <Type className="h-3 w-3 text-slate-500 dark:text-slate-400" />
-                            <select
-                              id="composer-font-select"
-                              value={composerFontStyle}
-                              onChange={(e) =>
-                                setComposerFontStyle(e.target.value as MessageFontStyle)
-                              }
-                              className="bg-transparent text-[11px] font-medium text-slate-800 focus:outline-none dark:text-slate-100"
-                            >
-                              <option value="default" className="bg-white dark:bg-slate-900">
-                                Default Font
-                              </option>
-                              <option value="serif" className="bg-white dark:bg-slate-900">
-                                Editorial Serif
-                              </option>
-                              <option value="mono" className="bg-white dark:bg-slate-900">
-                                Monospace
-                              </option>
-                              <option value="rounded" className="bg-white dark:bg-slate-900">
-                                Rounded
-                              </option>
-                              <option value="handwritten" className="bg-white dark:bg-slate-900">
-                                Handwritten
-                              </option>
-                            </select>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={handleToggleChatLoc}
-                            aria-pressed={isChatLocOn && chatLocThreadCode === activeThread?.code}
-                            title={
-                              isChatLocOn && chatLocThreadCode === activeThread?.code
-                                ? 'Stop sharing live ChatLoc coordinates'
-                                : 'Toggle ChatLoc live encrypted location sharing'
-                            }
-                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                              isChatLocOn && chatLocThreadCode === activeThread?.code
-                                ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:border-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300'
-                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                            }`}
-                          >
-                            <Navigation className="h-3 w-3 shrink-0" />
-                            <span>
-                              {isChatLocOn && chatLocThreadCode === activeThread?.code
-                                ? 'ChatLoc: On'
-                                : 'ChatLoc: Off'}
-                            </span>
-                          </button>
-
-                          <span className="hidden text-[11px] text-slate-400 dark:text-slate-500 sm:inline">
-                            **bold** · *italic*
-                          </span>
-                          <button
-                            type="button"
-                            onClick={onOpenQuinnControls}
-                            title="Manage Quinn AI & automation features"
-                            className="hidden items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50 sm:inline-flex"
-                          >
-                            <Sparkles className="h-3 w-3" />
-                            <span>Quinn Auto</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
                         submitCurrentMessage();
                       }}
-                      className="flex flex-col gap-2 sm:flex-row sm:items-end md:flex-col md:items-stretch lg:flex-row lg:items-end"
+                      className="flex items-end gap-1.5 sm:gap-2"
                     >
+                      <div className="shrink-0" data-composer-menu>
+                        <button
+                          type="button"
+                          disabled={!canSendActiveThread || isUploadingAttachment}
+                          onClick={() => {
+                            setIsComposerMenuOpen((prev) => !prev);
+                            setIsEmojiPickerOpen(false);
+                            setIsGifPickerOpen(false);
+                            setIsQuickMessagesOpen(false);
+                            setIsShareContactOpen(false);
+                          }}
+                          aria-label="Open message options menu"
+                          aria-expanded={isComposerMenuOpen}
+                          aria-haspopup="menu"
+                          title="Attachments, emoji, formatting, ChatLoc, transcription & tools"
+                          className={`relative inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 shrink-0 ${
+                            isComposerMenuOpen
+                              ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <Plus className="h-4 w-4" />
+                          {isChatLocOn && chatLocThreadCode === activeThread?.code && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500"
+                            />
+                          )}
+                        </button>
+                      </div>
+
                       <textarea
                         ref={draftInputRef}
                         rows={1}
                         value={draft}
-                        disabled={!canMessageActiveThread}
+                        disabled={!canSendActiveThread}
                         onChange={(e) => handleDraftChange(e.target.value)}
                         onBlur={handleComposerBlur}
                         onKeyDown={handleComposerKeyDown}
                         onPaste={handleComposerPaste}
                         placeholder={
-                          canMessageActiveThread
+                          isActiveBlocked
+                            ? 'Unblock this number to send messages...'
+                            : canMessageActiveThread
                             ? 'Type a message, paste an image, or drop a file...'
                             : 'Waiting for connection acceptance...'
                         }
-                        className={`msg-font-${composerFontStyle} w-full min-w-0 max-h-36 min-h-[44px] resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900 sm:flex-1 sm:px-4 md:flex-none lg:flex-1`}
+                        className={`msg-font-${composerFontStyle} w-full min-w-0 flex-1 max-h-36 min-h-[44px] resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900 sm:px-4`}
                       />
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end md:justify-between lg:justify-end shrink-0">
-                        <div className="flex items-center gap-1.5 sm:gap-2">
-                          <div className="shrink-0" data-attach-menu>
-                            <button
-                              type="button"
-                              disabled={!canMessageActiveThread || isUploadingAttachment}
-                              onClick={() => {
-                                setIsAttachMenuOpen((prev) => !prev);
-                                setIsEmojiPickerOpen(false);
-                                setIsGifPickerOpen(false);
-                                setIsQuickMessagesOpen(false);
-                                setIsShareContactOpen(false);
-                              }}
-                              aria-label="Send image, video, file, GIF, or contact"
-                              aria-expanded={isAttachMenuOpen}
-                              aria-haspopup="menu"
-                              title="Send photo, video, file, GIF, or Friend Code"
-                              className={`inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto lg:px-3 whitespace-nowrap ${
-                                isAttachMenuOpen
-                                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
-                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                              }`}
-                            >
-                              <Plus className="h-4 w-4" />
-                              <span className="hidden lg:inline">Attach</span>
-                            </button>
-                          </div>
+                      <button
+                        type="button"
+                        disabled={!canSendActiveThread}
+                        onClick={() => void startVoiceRecording()}
+                        aria-label="Record voice message"
+                        title="Record voice message"
+                        className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shrink-0"
+                      >
+                        <Mic className="h-4 w-4" />
+                      </button>
 
-                          <div className="shrink-0" data-emoji-picker>
-                            <button
-                              type="button"
-                              disabled={!canMessageActiveThread}
-                              onClick={() => {
-                                setIsEmojiPickerOpen((prev) => !prev);
-                                setIsAttachMenuOpen(false);
-                                setIsGifPickerOpen(false);
-                                setIsQuickMessagesOpen(false);
-                                setIsShareContactOpen(false);
-                              }}
-                              aria-label="Open Emoji library"
-                              aria-expanded={isEmojiPickerOpen}
-                              aria-haspopup="dialog"
-                              title="Insert an emoji"
-                              className={`inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto lg:px-3 whitespace-nowrap ${
-                                isEmojiPickerOpen
-                                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
-                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                              }`}
-                            >
-                              <Smile className="h-4 w-4" />
-                              <span className="hidden lg:inline">Emoji</span>
-                            </button>
-                          </div>
-
-                          <div className="shrink-0" data-quick-messages-panel>
-                            <button
-                              type="button"
-                              disabled={!canMessageActiveThread}
-                              onClick={() => {
-                                setIsQuickMessagesOpen((prev) => !prev);
-                                setIsAttachMenuOpen(false);
-                                setIsEmojiPickerOpen(false);
-                                setIsGifPickerOpen(false);
-                                setIsShareContactOpen(false);
-                              }}
-                              aria-label="Open Quick Messages wheel or buttons"
-                              aria-expanded={isQuickMessagesOpen}
-                              aria-haspopup="dialog"
-                              title="Quick messages (wheel or buttons)"
-                              className={`inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto lg:px-3 whitespace-nowrap ${
-                                isQuickMessagesOpen
-                                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
-                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                              }`}
-                            >
-                              <Zap className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                              <span className="hidden lg:inline">Quick</span>
-                            </button>
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={!canMessageActiveThread}
-                            onClick={() => void startVoiceRecording()}
-                            aria-label="Record voice message"
-                            title="Record voice message"
-                            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shrink-0"
-                          >
-                            <Mic className="h-4 w-4" />
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                          {!activeThread.isGroup && (
-                            <button
-                              type="button"
-                              disabled={!canMessageActiveThread}
-                              onClick={() => handleOpenScheduleModal(null)}
-                              aria-label="Schedule message"
-                              title="Schedule message for later"
-                              className="inline-flex h-[44px] w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 lg:w-auto lg:px-3 whitespace-nowrap shrink-0"
-                            >
-                              <Clock className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                              <span className="hidden lg:inline">Schedule</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="submit"
-                            disabled={!canMessageActiveThread || !draft.trim()}
-                            aria-label="Send message"
-                            className="inline-flex h-[44px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-3.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 sm:px-5 whitespace-nowrap shrink-0"
-                          >
-                            <Send className="h-4 w-4" />
-                            <span>Send</span>
-                          </button>
-                        </div>
-                      </div>
+                      <button
+                        type="submit"
+                        disabled={!canSendActiveThread || !draft.trim()}
+                        aria-label="Send message"
+                        className="inline-flex h-[44px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-3.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 sm:px-5 whitespace-nowrap shrink-0"
+                      >
+                        <Send className="h-4 w-4" />
+                        <span className="hidden sm:inline">Send</span>
+                      </button>
                     </form>
                   </div>
                 )}
@@ -6638,6 +6999,412 @@ export function ChatWorkspace({
                     setFullReactionTargetMessageId(null);
                   }}
                 />
+
+                {/* Right-Click Message Context Menu */}
+                {(() => {
+                  if (!messageContextMenu || !activeThread || typeof document === 'undefined') {
+                    return null;
+                  }
+                  const ctxMsg = activeThread.messages.find(
+                    (m) => m.id === messageContextMenu.messageId
+                  );
+                  if (!ctxMsg) return null;
+
+                  const isSender = ctxMsg.senderCode === profile.code;
+                  const isUnreadableE2EE =
+                    ctxMsg.e2eeStatus === 'key_pending' ||
+                    ctxMsg.e2eeStatus === 'decrypt_failed';
+                  const isEditableText =
+                    isSender &&
+                    (!ctxMsg.kind || ctxMsg.kind === 'text') &&
+                    !ctxMsg.callRecord &&
+                    !isUnreadableE2EE;
+                  const allowCopyEnabled = ctxMsg.allowCopy !== false;
+                  const canCopyThisMsg = !isUnreadableE2EE && (isSender || allowCopyEnabled);
+
+                  const getCopyPayload = (): string => {
+                    if (ctxMsg.kind === 'poll' && ctxMsg.poll) {
+                      return `${ctxMsg.poll.question}\n${ctxMsg.poll.options
+                        .map((o, idx) => `${idx + 1}. ${o.text}`)
+                        .join('\n')}`;
+                    }
+                    if (ctxMsg.kind === 'location' && ctxMsg.location) {
+                      return `${ctxMsg.location.lat.toFixed(5)}, ${ctxMsg.location.lng.toFixed(5)}`;
+                    }
+                    if (ctxMsg.kind === 'contact' && ctxMsg.sharedCode) {
+                      return ctxMsg.sharedName
+                        ? `${ctxMsg.sharedName} (${ctxMsg.sharedCode})`
+                        : ctxMsg.sharedCode;
+                    }
+                    if (
+                      (ctxMsg.kind === 'image' || ctxMsg.kind === 'video') &&
+                      ctxMsg.mediaUrl &&
+                      !ctxMsg.fileEncryption &&
+                      !ctxMsg.mediaUrl.startsWith('/api/uploads/')
+                    ) {
+                      return ctxMsg.mediaUrl;
+                    }
+                    return ctxMsg.text || getQuotedSnippet(ctxMsg);
+                  };
+
+                  return createPortal(
+                    <div
+                      ref={messageContextMenuRef}
+                      data-message-context-menu
+                      role="menu"
+                      aria-label="Message actions"
+                      style={
+                        contextMenuCoords
+                          ? {
+                              position: 'fixed',
+                              top: contextMenuCoords.top,
+                              left: contextMenuCoords.left,
+                            }
+                          : {
+                              position: 'fixed',
+                              top: -9999,
+                              left: -9999,
+                              visibility: 'hidden',
+                            }
+                      }
+                      className={`${
+                        contextMenuCoords ? 'animate-popover-enter' : ''
+                      } z-[80] w-60 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-slate-700 dark:bg-slate-900`}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          handleQuoteMessage({
+                            id: ctxMsg.id,
+                            senderCode: ctxMsg.senderCode,
+                            senderName: ctxMsg.senderName,
+                            kind: ctxMsg.kind ?? 'text',
+                            text: getQuotedSnippet(ctxMsg).slice(0, 260),
+                          });
+                          setMessageContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Reply className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                        <span>Reply</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isUnreadableE2EE}
+                        onClick={() => {
+                          setForwardingMessage(ctxMsg);
+                          setForwardTargetCodes([]);
+                          setForwardSearchQuery('');
+                          setMessageContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Forward className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                        <span>Forward</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const targetId = ctxMsg.id;
+                          setMessageContextMenu(null);
+                          setOpenReactionMessageId(targetId);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <SmilePlus className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                        <span>React</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onTogglePinMessage(activeThread.code, ctxMsg.id);
+                          setMessageContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        {ctxMsg.pinned ? (
+                          <PinOff className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                        ) : (
+                          <Pin className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                        )}
+                        <span>{ctxMsg.pinned ? 'Unpin' : 'Pin'}</span>
+                      </button>
+
+                      {isSender && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={!isEditableText}
+                          title={
+                            isEditableText
+                              ? 'Edit message'
+                              : 'Only decrypted text messages can be edited'
+                          }
+                          onClick={() => {
+                            if (!isEditableText) return;
+                            setEditingMessageId(ctxMsg.id);
+                            setMessageContextMenu(null);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <Pencil className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+
+                      <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={!canCopyThisMsg}
+                        onClick={async () => {
+                          if (!canCopyThisMsg) return;
+                          const copied = await copyTextToClipboard(getCopyPayload());
+                          setMessageContextMenu(null);
+                          if (copied) {
+                            showTransientMediaNotice('Copied message to clipboard.');
+                          }
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        {canCopyThisMsg ? (
+                          <Copy className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                        )}
+                        <span>
+                          {!isSender && !allowCopyEnabled
+                            ? 'Copy disabled by sender'
+                            : 'Copy'}
+                        </span>
+                      </button>
+
+                      {isSender && (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={allowCopyEnabled}
+                          onClick={() => onToggleMessageCopy(activeThread.code, ctxMsg.id)}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
+                            <span className="truncate">Allow copying</span>
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                              allowCopyEnabled
+                                ? 'bg-blue-600'
+                                : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                                allowCopyEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </span>
+                        </button>
+                      )}
+
+                      <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          if (isSender) {
+                            onDeleteMessageForEveryone(activeThread.code, ctxMsg.id);
+                          } else {
+                            onDeleteMessageForMe(activeThread.code, ctxMsg.id);
+                          }
+                          if (editingMessageId === ctxMsg.id) {
+                            setEditingMessageId(null);
+                          }
+                          setMessageContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>{isSender ? 'Delete for everyone' : 'Delete for me'}</span>
+                      </button>
+                    </div>,
+                    document.body
+                  );
+                })()}
+
+                {/* Forward Message Modal */}
+                {forwardingMessage && (
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Forward message"
+                    className="animate-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+                    onClick={() => setForwardingMessage(null)}
+                  >
+                    <div
+                      className="animate-panel-enter w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Forward className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Forward Message
+                          </h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setForwardingMessage(null)}
+                          aria-label="Close forward modal"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          From {forwardingMessage.senderCode === profile.code ? 'You' : forwardingMessage.senderName}
+                        </p>
+                        <p className="mt-0.5 line-clamp-2 break-words">
+                          {getQuotedSnippet(forwardingMessage)}
+                        </p>
+                      </div>
+
+                      <div className="relative mt-3">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          value={forwardSearchQuery}
+                          onChange={(e) => setForwardSearchQuery(e.target.value)}
+                          placeholder="Search contacts or groups..."
+                          aria-label="Search chats to forward to"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                      </div>
+
+                      <div className="mt-3 max-h-60 space-y-1 overflow-y-auto pr-0.5">
+                        {(() => {
+                          const q = forwardSearchQuery.trim().toLowerCase();
+                          const eligible = sortedThreads.filter((t) => {
+                            if (t.connectionStatus !== 'accepted') return false;
+                            if (!t.isGroup && blockedCodes.includes(t.code)) return false;
+                            if (!q) return true;
+                            return (
+                              t.name.toLowerCase().includes(q) ||
+                              t.code.toLowerCase().includes(q)
+                            );
+                          });
+                          if (eligible.length === 0) {
+                            return (
+                              <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                                No matching accepted chats or groups found.
+                              </p>
+                            );
+                          }
+                          return eligible.map((t) => {
+                            const selected = forwardTargetCodes.includes(t.code);
+                            return (
+                              <button
+                                key={t.code}
+                                type="button"
+                                onClick={() =>
+                                  setForwardTargetCodes((prev) =>
+                                    prev.includes(t.code)
+                                      ? prev.filter((c) => c !== t.code)
+                                      : [...prev, t.code]
+                                  )
+                                }
+                                className={`flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors ${
+                                  selected
+                                    ? 'border-blue-600 bg-blue-50/75 dark:border-blue-500 dark:bg-blue-950/50'
+                                    : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80'
+                                }`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  {t.isGroup ? (
+                                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300">
+                                      <Users className="h-4 w-4" />
+                                    </div>
+                                  ) : (
+                                    <UserAvatar
+                                      name={t.name !== t.code ? t.name : `Peer ${t.code}`}
+                                      avatar={t.avatar}
+                                      size="sm"
+                                      presence={getThreadPresence(t)}
+                                    />
+                                  )}
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                      {t.isGroup
+                                        ? t.name
+                                        : t.name !== t.code
+                                        ? t.name
+                                        : `Peer ${t.code}`}
+                                    </p>
+                                    <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                      {t.isGroup ? `${t.members?.length ?? 1} members` : t.code}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span
+                                  aria-hidden="true"
+                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                                    selected
+                                      ? 'border-blue-600 bg-blue-600 text-white'
+                                      : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-950'
+                                  }`}
+                                >
+                                  {selected && <Check className="h-3.5 w-3.5" />}
+                                </span>
+                              </button>
+                            );
+                          });
+                        })()}
+                      </div>
+
+                      <div className="mt-4 flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setForwardingMessage(null)}
+                          className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={forwardTargetCodes.length === 0 || !isInternetConnected}
+                          onClick={() => {
+                            if (forwardTargetCodes.length === 0) return;
+                            const count = forwardTargetCodes.length;
+                            onForwardMessage(forwardTargetCodes, forwardingMessage);
+                            setForwardingMessage(null);
+                            setForwardTargetCodes([]);
+                            showTransientMediaNotice(
+                              `Message forwarded to ${count} chat${count === 1 ? '' : 's'}.`
+                            );
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>
+                            Forward{forwardTargetCodes.length > 0 ? ` (${forwardTargetCodes.length})` : ''}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}

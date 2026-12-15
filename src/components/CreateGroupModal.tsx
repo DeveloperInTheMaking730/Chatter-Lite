@@ -347,7 +347,7 @@ export function CreateGroupModal({
                   htmlFor="group-friend-code-input"
                   className="text-xs font-semibold text-slate-700 dark:text-slate-200"
                 >
-                  Add Friend Code
+                  Add Contact
                 </label>
                 <button
                   type="button"

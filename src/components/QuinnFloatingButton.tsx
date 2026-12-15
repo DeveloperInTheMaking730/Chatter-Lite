@@ -220,7 +220,7 @@ export function QuinnFloatingButton({ onOpen }: QuinnFloatingButtonProps) {
       style={position ? { left: position.x, top: position.y } : undefined}
       title="Click to open Quinn or drag anywhere on screen"
       aria-label="Open Quinn AI Assistant (drag to move)"
-      className={`animate-chip-enter fixed z-40 flex touch-none select-none items-center gap-2 rounded-full border border-slate-200/85 bg-white/95 py-1.5 pr-3.5 pl-2 text-sm font-semibold text-slate-800 shadow-lg backdrop-blur-md hover:border-blue-400 hover:shadow-xl dark:border-slate-700/85 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:border-sky-500 will-change-transform ${
+      className={`animate-chip-enter fixed z-[25] flex touch-none select-none items-center gap-2 rounded-full border border-slate-200/85 bg-white/95 py-1.5 pr-3.5 pl-2 text-sm font-semibold text-slate-800 shadow-lg backdrop-blur-md hover:border-blue-400 hover:shadow-xl dark:border-slate-700/85 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:border-sky-500 will-change-transform ${
         position ? '' : 'right-5 bottom-20'
       } ${
         isDragging

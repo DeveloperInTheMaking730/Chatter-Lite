@@ -19,8 +19,21 @@ export interface ChatTransport {
 }
 
 const MAX_RECONNECT_DELAY_MS = 8000;
-const MAX_PENDING_QUEUE = 50;
+const MAX_PENDING_QUEUE = 100;
 const SESSION_REPLACED_CLOSE_CODE = 4001;
+const TRANSIENT_EVENT_TYPES = new Set<ClientInboundEvent['type']>([
+  'typing',
+  'group_typing',
+  'call_signal',
+  'call_invite',
+  'call_reaction',
+  'lookup',
+]);
+const SINGLETON_STATE_EVENT_TYPES = new Set<ClientInboundEvent['type']>([
+  'update_profile',
+  'sync_blocked',
+  'set_presence',
+]);
 
 /**
  * Real-time WebSocket transport with automatic reconnection and bounded outbound queue.
@@ -163,12 +176,27 @@ export class WebSocketTransport implements ChatTransport {
   send(event: ClientInboundEvent): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.rawSend(event);
-    } else if (!this.closedByClient && !this.replacedByNewSession) {
-      if (this.pendingQueue.length >= MAX_PENDING_QUEUE) {
-        this.pendingQueue.shift();
-      }
-      this.pendingQueue.push(event);
+      return;
     }
+    if (this.closedByClient || this.replacedByNewSession) {
+      return;
+    }
+    if (TRANSIENT_EVENT_TYPES.has(event.type)) {
+      return;
+    }
+    if (SINGLETON_STATE_EVENT_TYPES.has(event.type)) {
+      this.pendingQueue = this.pendingQueue.filter((queued) => queued.type !== event.type);
+    } else if (event.type === 'block_user' || event.type === 'unblock_user') {
+      this.pendingQueue = this.pendingQueue.filter(
+        (queued) =>
+          !((queued.type === 'block_user' || queued.type === 'unblock_user') &&
+            queued.targetCode === event.targetCode)
+      );
+    }
+    if (this.pendingQueue.length >= MAX_PENDING_QUEUE) {
+      this.pendingQueue.shift();
+    }
+    this.pendingQueue.push(event);
   }
 
   private rawSend(event: ClientInboundEvent): void {

@@ -39,6 +39,20 @@ function writeBestScore(gameId: string, score: number) {
   }
 }
 
+function getViewportOrientationState(): { isPhone: boolean; isPortrait: boolean } {
+  if (typeof window === 'undefined') {
+    return { isPhone: false, isPortrait: false };
+  }
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const isPortrait = height > width;
+  const isCoarsePointer =
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const isPhone =
+    (isCoarsePointer && Math.min(width, height) < 768) || (width <= 640 && isPortrait);
+  return { isPhone, isPortrait };
+}
+
 interface GameShellProps {
   game: GameDefinition;
   onExit: () => void;
@@ -58,6 +72,10 @@ export function GameShell({ game, onExit }: GameShellProps) {
   const [info, setInfo] = useState('');
   const [muted, setMuted] = useState(isGameSoundMuted());
   const [newBest, setNewBest] = useState(false);
+  const [viewport, setViewport] = useState(getViewportOrientationState);
+
+  const wantsLandscape = game.preferredOrientation === 'landscape';
+  const isLandscapeRotated = Boolean(wantsLandscape && viewport.isPhone && viewport.isPortrait);
 
   const setStatus = useCallback((next: Status) => {
     statusRef.current = next;
@@ -141,6 +159,49 @@ export function GameShell({ game, onExit }: GameShellProps) {
     return () => cancelAnimationFrame(raf);
   }, [game]);
 
+  // Track phone / portrait orientation so landscape games rotate smoothly on phones
+  useEffect(() => {
+    const syncViewport = () => setViewport(getViewportOrientationState());
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+    };
+  }, []);
+
+  // Request OS landscape lock on supported mobile browsers; CSS rotation handles fallback
+  useEffect(() => {
+    if (!wantsLandscape || !viewport.isPhone) return;
+    const orientationApi = (
+      screen as Screen & {
+        orientation?: ScreenOrientation & {
+          lock?: (orientation: string) => Promise<void>;
+          unlock?: () => void;
+        };
+      }
+    ).orientation;
+    let locked = false;
+    if (orientationApi && typeof orientationApi.lock === 'function') {
+      orientationApi
+        .lock('landscape')
+        .then(() => {
+          locked = true;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      if (locked && orientationApi && typeof orientationApi.unlock === 'function') {
+        try {
+          orientationApi.unlock();
+        } catch {
+          // Ignore unlock failure
+        }
+      }
+    };
+  }, [wantsLandscape, viewport.isPhone]);
+
   // Auto-pause when the tab or window loses focus so the game never runs unattended
   useEffect(() => {
     const onHidden = () => {
@@ -198,9 +259,16 @@ export function GameShell({ game, onExit }: GameShellProps) {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
+    const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+    if (isLandscapeRotated) {
+      return {
+        x: clamp01((ev.clientY - rect.top) / Math.max(1, rect.height)) * game.width,
+        y: clamp01((rect.right - ev.clientX) / Math.max(1, rect.width)) * game.height,
+      };
+    }
     return {
-      x: ((ev.clientX - rect.left) / Math.max(1, rect.width)) * game.width,
-      y: ((ev.clientY - rect.top) / Math.max(1, rect.height)) * game.height,
+      x: clamp01((ev.clientX - rect.left) / Math.max(1, rect.width)) * game.width,
+      y: clamp01((ev.clientY - rect.top) / Math.max(1, rect.height)) * game.height,
     };
   };
 
@@ -231,25 +299,52 @@ export function GameShell({ game, onExit }: GameShellProps) {
   const aspect = game.width / game.height;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-white/10 px-3 py-2.5 sm:px-4">
+    <div
+      data-landscape-rotated={isLandscapeRotated ? 'true' : 'false'}
+      style={
+        isLandscapeRotated
+          ? {
+              position: 'fixed',
+              top: '50%',
+              left: '50%',
+              width: '100dvh',
+              height: '100dvw',
+              transform: 'translate(-50%, -50%) rotate(90deg)',
+              transformOrigin: 'center center',
+              zIndex: 110,
+            }
+          : undefined
+      }
+      className="flex h-full min-h-0 flex-col bg-slate-950 text-white"
+    >
+      <div
+        className={`flex items-center gap-2 border-b border-white/10 ${
+          isLandscapeRotated ? 'flex-nowrap px-3 py-1.5' : 'flex-wrap px-3 py-2.5 sm:px-4'
+        }`}
+      >
         <button
           type="button"
           onClick={onExit}
           aria-label="Back to game library"
-          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white/10 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/20"
+          className={`inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/20 ${
+            isLandscapeRotated ? 'h-8' : 'h-9'
+          }`}
         >
           <ArrowLeft className="h-4 w-4" />
-          <span className="hidden sm:inline">Library</span>
+          <span className={isLandscapeRotated ? 'inline' : 'hidden sm:inline'}>Library</span>
         </button>
         <h2 className="min-w-0 truncate text-sm font-bold text-white sm:text-base">{game.title}</h2>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
           <div className="rounded-lg bg-black/40 px-2.5 py-1 text-right leading-tight">
             <p className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">Score</p>
             <p className="font-mono text-sm font-bold tabular-nums text-amber-300">{score}</p>
           </div>
-          <div className="hidden rounded-lg bg-black/40 px-2.5 py-1 text-right leading-tight sm:block">
+          <div
+            className={`${
+              isLandscapeRotated ? 'block' : 'hidden sm:block'
+            } rounded-lg bg-black/40 px-2.5 py-1 text-right leading-tight`}
+          >
             <p className="flex items-center justify-end gap-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400">
               <Trophy className="h-2.5 w-2.5" />
               Best
@@ -257,7 +352,11 @@ export function GameShell({ game, onExit }: GameShellProps) {
             <p className="font-mono text-sm font-bold tabular-nums text-emerald-300">{best}</p>
           </div>
           {info && (
-            <div className="hidden rounded-lg bg-black/40 px-2.5 py-1 text-xs font-semibold text-sky-300 md:block">
+            <div
+              className={`${
+                isLandscapeRotated ? 'block' : 'hidden md:block'
+              } rounded-lg bg-black/40 px-2.5 py-1 text-xs font-semibold text-sky-300`}
+            >
               {info}
             </div>
           )}
@@ -266,7 +365,9 @@ export function GameShell({ game, onExit }: GameShellProps) {
               type="button"
               onClick={status === 'playing' ? pause : resume}
               aria-label={status === 'playing' ? 'Pause game' : 'Resume game'}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+              className={`inline-flex items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20 ${
+                isLandscapeRotated ? 'h-8 w-8' : 'h-9 w-9'
+              }`}
             >
               {status === 'playing' ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
             </button>
@@ -276,7 +377,9 @@ export function GameShell({ game, onExit }: GameShellProps) {
             onClick={start}
             aria-label="Restart game"
             title="Restart"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+            className={`inline-flex items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20 ${
+              isLandscapeRotated ? 'h-8 w-8' : 'h-9 w-9'
+            }`}
           >
             <RotateCcw className="h-4 w-4" />
           </button>
@@ -285,14 +388,20 @@ export function GameShell({ game, onExit }: GameShellProps) {
             onClick={toggleMute}
             aria-label={muted ? 'Unmute game sounds' : 'Mute game sounds'}
             aria-pressed={muted}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20"
+            className={`inline-flex items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20 ${
+              isLandscapeRotated ? 'h-8 w-8' : 'h-9 w-9'
+            }`}
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-3 sm:p-5">
+      <div
+        className={`flex min-h-0 flex-1 flex-col items-center justify-center ${
+          isLandscapeRotated ? 'gap-1.5 p-2' : 'gap-3 p-3 sm:p-5'
+        }`}
+      >
         <div
           ref={wrapRef}
           tabIndex={0}
@@ -300,7 +409,9 @@ export function GameShell({ game, onExit }: GameShellProps) {
           aria-label={`${game.title} game area`}
           style={{
             aspectRatio: `${game.width} / ${game.height}`,
-            width: `min(100%, calc((100dvh - 17rem) * ${aspect}))`,
+            width: isLandscapeRotated
+              ? `min(calc(100% - 1rem), calc((100dvw - 6.25rem) * ${aspect}))`
+              : `min(100%, calc((100dvh - 17rem) * ${aspect}))`,
             minWidth: '240px',
           }}
           className="relative overflow-hidden rounded-xl border-4 border-slate-700 bg-black shadow-[0_0_0_2px_#0b1020,0_20px_50px_rgba(0,0,0,0.6)] outline-none focus-visible:border-blue-500"
@@ -327,31 +438,47 @@ export function GameShell({ game, onExit }: GameShellProps) {
           />
 
           {status !== 'playing' && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-950/70 p-4 text-center backdrop-blur-[2px]">
+            <div
+              className={`absolute inset-0 flex flex-col items-center justify-center bg-slate-950/75 text-center backdrop-blur-[2px] ${
+                isLandscapeRotated ? 'gap-1.5 p-3' : 'gap-3 p-4'
+              }`}
+            >
               {status === 'ready' && (
                 <>
-                  <game.Icon className="h-10 w-10 text-amber-300" />
-                  <p className="text-lg font-bold text-white sm:text-2xl">{game.title}</p>
-                  <p className="max-w-xs text-xs text-slate-300 sm:text-sm">{game.tagline}</p>
+                  <game.Icon className={isLandscapeRotated ? 'h-7 w-7 text-amber-300' : 'h-10 w-10 text-amber-300'} />
+                  <p className={isLandscapeRotated ? 'text-base font-bold text-white' : 'text-lg font-bold text-white sm:text-2xl'}>
+                    {game.title}
+                  </p>
+                  <p className={`max-w-xs text-slate-300 ${isLandscapeRotated ? 'line-clamp-2 text-[11px]' : 'text-xs sm:text-sm'}`}>
+                    {game.tagline}
+                  </p>
                   <button
                     type="button"
                     onClick={start}
-                    className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-bold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400"
+                    className={`inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-bold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400 ${
+                      isLandscapeRotated ? 'h-10' : 'h-11'
+                    }`}
                   >
                     <Play className="h-4 w-4" />
                     Start game
                   </button>
-                  <p className="text-[11px] text-slate-400">or press Space / Enter</p>
+                  {!isLandscapeRotated && (
+                    <p className="text-[11px] text-slate-400">or press Space / Enter</p>
+                  )}
                 </>
               )}
               {status === 'paused' && (
                 <>
-                  <Pause className="h-9 w-9 text-sky-300" />
-                  <p className="text-xl font-bold text-white">Paused</p>
+                  <Pause className={isLandscapeRotated ? 'h-7 w-7 text-sky-300' : 'h-9 w-9 text-sky-300'} />
+                  <p className={isLandscapeRotated ? 'text-base font-bold text-white' : 'text-xl font-bold text-white'}>
+                    Paused
+                  </p>
                   <button
                     type="button"
                     onClick={resume}
-                    className="inline-flex h-11 items-center gap-2 rounded-xl bg-sky-500 px-6 text-sm font-bold text-slate-950 transition-colors hover:bg-sky-400"
+                    className={`inline-flex items-center gap-2 rounded-xl bg-sky-500 px-6 text-sm font-bold text-slate-950 transition-colors hover:bg-sky-400 ${
+                      isLandscapeRotated ? 'h-10' : 'h-11'
+                    }`}
                   >
                     <Play className="h-4 w-4" />
                     Resume
@@ -367,8 +494,12 @@ export function GameShell({ game, onExit }: GameShellProps) {
               )}
               {status === 'over' && (
                 <>
-                  <p className="text-2xl font-extrabold tracking-wide text-rose-400">GAME OVER</p>
-                  <p className="font-mono text-3xl font-bold tabular-nums text-amber-300">{score}</p>
+                  <p className={isLandscapeRotated ? 'text-lg font-extrabold tracking-wide text-rose-400' : 'text-2xl font-extrabold tracking-wide text-rose-400'}>
+                    GAME OVER
+                  </p>
+                  <p className={`font-mono font-bold tabular-nums text-amber-300 ${isLandscapeRotated ? 'text-2xl' : 'text-3xl'}`}>
+                    {score}
+                  </p>
                   {newBest ? (
                     <p className="flex items-center gap-1.5 text-sm font-bold text-emerald-300">
                       <Trophy className="h-4 w-4" />
@@ -380,12 +511,16 @@ export function GameShell({ game, onExit }: GameShellProps) {
                   <button
                     type="button"
                     onClick={start}
-                    className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-bold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400"
+                    className={`inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-bold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400 ${
+                      isLandscapeRotated ? 'h-10' : 'h-11'
+                    }`}
                   >
                     <RotateCcw className="h-4 w-4" />
                     Play again
                   </button>
-                  <p className="text-[11px] text-slate-400">or press Space / Enter</p>
+                  {!isLandscapeRotated && (
+                    <p className="text-[11px] text-slate-400">or press Space / Enter</p>
+                  )}
                 </>
               )}
             </div>

@@ -39,4 +39,6 @@ export interface GameDefinition {
   factory: GameFactory;
   /** Seconds of simulated play used to render the library thumbnail. */
   previewSeconds?: number;
+  /** Preferred orientation when launched on portrait mobile screens. */
+  preferredOrientation?: 'landscape' | 'any';
 }

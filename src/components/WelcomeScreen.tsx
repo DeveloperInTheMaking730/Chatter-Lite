@@ -158,7 +158,7 @@ export function WelcomeScreen({
   useEffect(() => {
     if (!isMobileMenuOpen) return;
     const handlePointerDown = (ev: PointerEvent) => {
-      const target = ev.target as HTMLElement | null;
+      const target = ev.target instanceof Element ? ev.target : null;
       if (!target?.closest('[data-welcome-mobile-menu]')) {
         setIsMobileMenuOpen(false);
       }
@@ -353,7 +353,7 @@ export function WelcomeScreen({
         hue={doodlePrefs.hue}
         saturation={doodlePrefs.saturation}
       />
-      <header className="relative z-10 mx-auto flex w-full max-w-5xl items-center justify-between gap-4 sm:gap-8">
+      <header className="relative z-40 mx-auto flex w-full max-w-5xl items-center justify-between gap-4 sm:gap-8">
         <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
           Chatter Lite
         </span>
@@ -375,6 +375,7 @@ export function WelcomeScreen({
         <div className="relative sm:hidden shrink-0" data-welcome-mobile-menu>
           <button
             type="button"
+            data-no-press-scale="true"
             onClick={() => setIsMobileMenuOpen((prev) => !prev)}
             aria-expanded={isMobileMenuOpen}
             aria-haspopup="menu"

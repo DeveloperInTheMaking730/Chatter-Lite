@@ -126,6 +126,69 @@ async function decodeAudioEnvelope(audioDataUrl: string): Promise<number[] | nul
   }
 }
 
+async function convertAudioDataUrlToWav(audioDataUrl: string): Promise<string | null> {
+  const AudioCtxCtor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtxCtor) return null;
+
+  let ctx: AudioContext | null = null;
+  try {
+    const response = await fetch(audioDataUrl);
+    const arrayBuffer = await response.arrayBuffer();
+    ctx = new AudioCtxCtor();
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    const targetRate = 16000;
+    const targetLength = Math.max(1, Math.round(decoded.duration * targetRate));
+    const offline = new OfflineAudioContext(1, targetLength, targetRate);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination);
+    source.start(0);
+    const rendered = await offline.startRendering();
+    const pcm = rendered.getChannelData(0);
+
+    const wavBuffer = new ArrayBuffer(44 + pcm.length * 2);
+    const view = new DataView(wavBuffer);
+    const writeStr = (offset: number, str: string) => {
+      for (let i = 0; i < str.length; i++) {
+        view.setUint8(offset + i, str.charCodeAt(i));
+      }
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + pcm.length * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, pcm.length * 2, true);
+    for (let i = 0; i < pcm.length; i++) {
+      const sample = Math.max(-1, Math.min(1, pcm[i]));
+      view.setInt16(44 + i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    }
+
+    const bytes = new Uint8Array(wavBuffer);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return `data:audio/wav;base64,${btoa(binary)}`;
+  } catch {
+    return null;
+  } finally {
+    if (ctx && ctx.state !== 'closed') {
+      ctx.close().catch(() => {});
+    }
+  }
+}
+
 export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
   audioDataUrl,
   durationSec = 0,
@@ -149,13 +212,25 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
     () => transcriptCache.get(audioDataUrl) ?? null
   );
   const [isTranscriptOpen, setIsTranscriptOpen] = useState<boolean>(
-    () => transcriptCache.has(audioDataUrl)
+    () => liveCaptionsEnabled && transcriptCache.has(audioDataUrl)
   );
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcriptError, setTranscriptError] = useState<string | null>(null);
 
   useEffect(() => {
     setTotalDuration(durationSec);
+  }, [durationSec]);
+
+  useEffect(() => {
+    if (!liveCaptionsEnabled) {
+      transcribeAbortRef.current?.abort();
+      transcribeAbortRef.current = null;
+      setIsTranscribing(false);
+      setIsTranscriptOpen(false);
+    }
+  }, [liveCaptionsEnabled]);
+
+  useEffect(() => {
     setCurrentTime(0);
     setIsPlaying(false);
     setHasError(false);
@@ -173,7 +248,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
 
     const cachedText = transcriptCache.get(audioDataUrl) ?? null;
     setTranscript(cachedText);
-    setIsTranscriptOpen(cachedText !== null);
+    setIsTranscriptOpen(liveCaptionsEnabled && cachedText !== null);
 
     let cancelled = false;
     const cachedWave = waveformCache.get(audioDataUrl);
@@ -191,7 +266,8 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
     return () => {
       cancelled = true;
     };
-  }, [audioDataUrl, durationSec]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audioDataUrl]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -245,52 +321,101 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
     return audio;
   };
 
-  const requestTranscript = useCallback(async () => {
-    const cached = transcriptCache.get(audioDataUrl);
-    if (cached !== undefined) {
-      setTranscript(cached);
-      setTranscriptError(null);
+  const requestTranscript = useCallback(
+    async (forceRetry = false) => {
+      if (!forceRetry) {
+        const cached = transcriptCache.get(audioDataUrl);
+        if (cached !== undefined) {
+          setTranscript(cached);
+          setTranscriptError(null);
+          setIsTranscriptOpen(true);
+          return;
+        }
+      }
+      if (isTranscribing) return;
+
+      transcribeAbortRef.current?.abort();
+      const controller = new AbortController();
+      transcribeAbortRef.current = controller;
+      let didTimeout = false;
+      const timeoutId = window.setTimeout(() => {
+        didTimeout = true;
+        controller.abort();
+      }, 25000);
+
       setIsTranscriptOpen(true);
-      return;
-    }
-    if (isTranscribing) return;
+      setIsTranscribing(true);
+      setTranscriptError(null);
 
-    transcribeAbortRef.current?.abort();
-    const controller = new AbortController();
-    transcribeAbortRef.current = controller;
-
-    setIsTranscriptOpen(true);
-    setIsTranscribing(true);
-    setTranscriptError(null);
-
-    try {
-      const response = await fetch('/api/voice/transcribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ audioDataUrl }),
-        signal: controller.signal,
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        transcript?: string;
-        error?: string;
+      const postTranscribe = async (payloadUrl: string) => {
+        const response = await fetch('/api/voice/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ audioDataUrl: payloadUrl }),
+          signal: controller.signal,
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          transcript?: string;
+          error?: string;
+        };
+        return { ok: response.ok, status: response.status, data };
       };
-      if (!response.ok) {
-        throw new Error(data.error || 'Could not transcribe voice message.');
+
+      try {
+        let result = await postTranscribe(audioDataUrl);
+        if (
+          !result.ok &&
+          result.status !== 401 &&
+          result.status !== 403 &&
+          result.status !== 429 &&
+          !audioDataUrl.startsWith('data:audio/wav')
+        ) {
+          const wavUrl = await convertAudioDataUrlToWav(audioDataUrl);
+          if (wavUrl && !controller.signal.aborted) {
+            result = await postTranscribe(wavUrl);
+          }
+        }
+        if (!result.ok) {
+          throw new Error(result.data.error || 'Could not transcribe voice message.');
+        }
+        const cleanTranscript = (result.data.transcript ?? '').trim();
+        if (cleanTranscript) {
+          setBoundedCache(transcriptCache, audioDataUrl, cleanTranscript);
+        }
+        setTranscript(cleanTranscript);
+      } catch (err) {
+        if (controller.signal.aborted) {
+          if (didTimeout) {
+            setTranscriptError('Transcription timed out. Please try again.');
+          }
+          return;
+        }
+        const message =
+          err instanceof Error ? err.message : 'Unable to transcribe audio right now.';
+        setTranscriptError(message);
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (!controller.signal.aborted || didTimeout) {
+          setIsTranscribing(false);
+        }
       }
-      const cleanTranscript = (data.transcript ?? '').trim();
-      setBoundedCache(transcriptCache, audioDataUrl, cleanTranscript);
-      setTranscript(cleanTranscript);
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      const message =
-        err instanceof Error ? err.message : 'Unable to transcribe audio right now.';
-      setTranscriptError(message);
-    } finally {
-      if (!controller.signal.aborted) {
-        setIsTranscribing(false);
+    },
+    [audioDataUrl, isTranscribing]
+  );
+
+  const prevLiveCaptionsRef = useRef(liveCaptionsEnabled);
+  useEffect(() => {
+    const toggledOn = !prevLiveCaptionsRef.current && liveCaptionsEnabled;
+    prevLiveCaptionsRef.current = liveCaptionsEnabled;
+    if (!liveCaptionsEnabled) return;
+    if (isPlaying && (toggledOn || transcript === null)) {
+      if (transcript !== null) {
+        setIsTranscriptOpen(true);
+      } else if (!isTranscribing && !transcriptError) {
+        void requestTranscript();
       }
     }
-  }, [audioDataUrl, isTranscribing]);
+  }, [liveCaptionsEnabled, isPlaying, transcript, isTranscribing, transcriptError, requestTranscript]);
 
   const togglePlay = async () => {
     setHasError(false);
@@ -453,7 +578,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
               </span>
               <button
                 type="button"
-                onClick={() => void requestTranscript()}
+                onClick={() => void requestTranscript(true)}
                 className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-semibold ${
                   isMine
                     ? 'bg-white/20 text-white hover:bg-white/30'
@@ -465,7 +590,21 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
               </button>
             </div>
           ) : transcript === '' ? (
-            <p className="text-[11px] italic opacity-80">No speech detected in this recording.</p>
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <p className="italic opacity-80">No speech detected in this recording.</p>
+              <button
+                type="button"
+                onClick={() => void requestTranscript(true)}
+                className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-semibold ${
+                  isMine
+                    ? 'bg-white/20 text-white hover:bg-white/30'
+                    : 'bg-slate-200 text-slate-800 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100'
+                }`}
+              >
+                <RotateCcw className="h-3 w-3" />
+                Retry
+              </button>
+            </div>
           ) : (
             <p className="whitespace-pre-wrap break-words">
               {isPlaying && transcriptWords.length > 0
