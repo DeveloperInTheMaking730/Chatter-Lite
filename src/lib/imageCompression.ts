@@ -16,6 +16,39 @@ const RASTER_IMAGE_MIME_SET = new Set([
   'image/bmp',
 ]);
 
+const IMAGE_EXTENSION_MIME_MAP: Array<[string, string]> = [
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.jfif', 'image/jpeg'],
+  ['.png', 'image/png'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+  ['.avif', 'image/avif'],
+  ['.bmp', 'image/bmp'],
+  ['.svg', 'image/svg+xml'],
+  ['.ico', 'image/x-icon'],
+  ['.tif', 'image/tiff'],
+  ['.tiff', 'image/tiff'],
+];
+
+export function inferImageMimeType(file: Pick<File, 'name' | 'type'>): string | null {
+  const rawType = file.type.trim().toLowerCase();
+  if (rawType.startsWith('image/')) {
+    return rawType;
+  }
+  const lowerName = file.name.trim().toLowerCase();
+  for (const [ext, mime] of IMAGE_EXTENSION_MIME_MAP) {
+    if (lowerName.endsWith(ext)) {
+      return mime;
+    }
+  }
+  return null;
+}
+
+export function isImageAttachmentFile(file: Pick<File, 'name' | 'type'>): boolean {
+  return inferImageMimeType(file) !== null;
+}
+
 function isCompressibleStaticImage(file: File): boolean {
   const mime = file.type.toLowerCase();
   if (mime === 'image/gif' || mime === 'image/svg+xml') {
@@ -28,6 +61,7 @@ function isCompressibleStaticImage(file: File): boolean {
   return (
     lowerName.endsWith('.jpg') ||
     lowerName.endsWith('.jpeg') ||
+    lowerName.endsWith('.jfif') ||
     lowerName.endsWith('.png') ||
     lowerName.endsWith('.webp') ||
     lowerName.endsWith('.avif') ||
@@ -286,3 +320,85 @@ export async function compressImageForChat(
     }
   }
 }
+
+export interface TransportCompressionResult {
+  bytes: Uint8Array;
+  compression: 'gzip' | 'none';
+  originalSize: number;
+  compressedSize: number;
+}
+
+function bytesToOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+/**
+ * Losslessly compresses image bytes for transport (using Web CompressionStream gzip)
+ * so the payload travels compressed over the wire and is decompressed cleanly back to
+ * original bytes on the recipient/viewer side.
+ */
+export async function compressBytesForTransport(
+  plainBytes: Uint8Array
+): Promise<TransportCompressionResult> {
+  const originalSize = plainBytes.byteLength;
+  if (
+    originalSize <= 0 ||
+    typeof CompressionStream !== 'function' ||
+    typeof DecompressionStream !== 'function'
+  ) {
+    return {
+      bytes: plainBytes,
+      compression: 'none',
+      originalSize,
+      compressedSize: originalSize,
+    };
+  }
+
+  try {
+    const stream = new Blob([bytesToOwnedArrayBuffer(plainBytes)])
+      .stream()
+      .pipeThrough(new CompressionStream('gzip'));
+    const compressedBuf = await new Response(stream).arrayBuffer();
+    const compressedBytes = new Uint8Array(compressedBuf);
+    if (compressedBytes.byteLength > 0) {
+      return {
+        bytes: compressedBytes,
+        compression: 'gzip',
+        originalSize,
+        compressedSize: compressedBytes.byteLength,
+      };
+    }
+  } catch {
+    // Fall back to uncompressed bytes if browser stream compression fails
+  }
+
+  return {
+    bytes: plainBytes,
+    compression: 'none',
+    originalSize,
+    compressedSize: originalSize,
+  };
+}
+
+/**
+ * Decompresses transport-compressed image bytes back to their exact original bytes.
+ */
+export async function decompressBytesFromTransport(
+  bytes: Uint8Array,
+  compression?: 'gzip' | 'none'
+): Promise<Uint8Array> {
+  if (compression !== 'gzip' || bytes.byteLength <= 0) {
+    return bytes;
+  }
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error('This browser does not support gzip decompression for image attachments.');
+  }
+  const stream = new Blob([bytesToOwnedArrayBuffer(bytes)])
+    .stream()
+    .pipeThrough(new DecompressionStream('gzip'));
+  const plainBuf = await new Response(stream).arrayBuffer();
+  return new Uint8Array(plainBuf);
+}
+

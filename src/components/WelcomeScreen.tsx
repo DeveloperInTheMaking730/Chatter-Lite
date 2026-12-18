@@ -214,31 +214,27 @@ export function WelcomeScreen({
     }
 
     if (!wantsPassword) {
-      const shouldModerateAvatar = Boolean(
-        quinnSettings.moderateAvatars && avatar && !avatar.startsWith('preset:')
-      );
-      if (quinnSettings.moderateUsernames || shouldModerateAvatar) {
-        setIsSubmitting(true);
-        setError(null);
-        try {
-          const mod = await moderateContentWithQuinn({
-            name: quinnSettings.moderateUsernames ? trimmedName : undefined,
-            avatar: shouldModerateAvatar ? avatar : undefined,
-          });
-          if (!mod.allowed) {
-            setError(mod.reason || 'Name or avatar blocked by Quinn safety moderation.');
-            return;
-          }
-        } catch (err: unknown) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : 'Quinn safety check could not be completed.'
-          );
+      const shouldModerateAvatar = Boolean(avatar && !avatar.startsWith('preset:'));
+      setIsSubmitting(true);
+      setError(null);
+      try {
+        const mod = await moderateContentWithQuinn({
+          name: trimmedName,
+          avatar: shouldModerateAvatar ? avatar : undefined,
+        });
+        if (!mod.allowed) {
+          setError(mod.reason || 'Name or avatar blocked by Quinn safety moderation.');
           return;
-        } finally {
-          setIsSubmitting(false);
         }
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Quinn safety check could not be completed.'
+        );
+        return;
+      } finally {
+        setIsSubmitting(false);
       }
       setError(null);
       onEnter({
@@ -266,6 +262,9 @@ export function WelcomeScreen({
     setIsSubmitting(true);
     setError(null);
 
+    const setupController = new AbortController();
+    const setupTimeoutId = window.setTimeout(() => setupController.abort(), 12_000);
+
     try {
       const res = await fetch('/api/auth/setup', {
         method: 'POST',
@@ -276,6 +275,7 @@ export function WelcomeScreen({
           avatar,
           password: createPassword,
         }),
+        signal: setupController.signal,
       });
       const data = (await res.json().catch(() => ({}))) as {
         account?: AuthenticatedAccount;
@@ -288,8 +288,13 @@ export function WelcomeScreen({
 
       setCreatedAuth({ account: data.account, token: data.token });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to set up account password.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('Account setup timed out. Please try again.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to set up account password.');
+      }
     } finally {
+      window.clearTimeout(setupTimeoutId);
       setIsSubmitting(false);
     }
   };
@@ -310,6 +315,9 @@ export function WelcomeScreen({
     setIsSubmitting(true);
     setError(null);
 
+    const loginController = new AbortController();
+    const loginTimeoutId = window.setTimeout(() => loginController.abort(), 12_000);
+
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
@@ -318,6 +326,7 @@ export function WelcomeScreen({
           identifier: cleaned,
           password: loginPassword,
         }),
+        signal: loginController.signal,
       });
       const data = (await res.json().catch(() => ({}))) as {
         account?: AuthenticatedAccount;
@@ -338,8 +347,13 @@ export function WelcomeScreen({
         { account: data.account, token: data.token }
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Invalid credentials or password.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('Sign-in timed out. Please try again.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Invalid credentials or password.');
+      }
     } finally {
+      window.clearTimeout(loginTimeoutId);
       setIsSubmitting(false);
     }
   };
@@ -654,7 +668,7 @@ export function WelcomeScreen({
                       <div className="animate-panel-enter rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/60">
                         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                            Pick a preset or upload 4K/8K photo
+                            Pick a preset or upload photo (shrunk to 192 px)
                           </span>
                           <div className="flex flex-wrap items-center gap-2">
                             <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[32px] sm:px-2.5 whitespace-nowrap">
@@ -670,14 +684,12 @@ export function WelcomeScreen({
                                   setError(null);
                                   void (async () => {
                                     const url = await processProfileImageFile(file);
-                                    if (quinnSettings.moderateAvatars) {
-                                      const mod = await moderateContentWithQuinn({ avatar: url });
-                                      if (!mod.allowed) {
-                                        throw new Error(
-                                          mod.reason ||
-                                            'That photo was blocked by Quinn safety moderation.'
-                                        );
-                                      }
+                                    const mod = await moderateContentWithQuinn({ avatar: url });
+                                    if (!mod.allowed) {
+                                      throw new Error(
+                                        mod.reason ||
+                                          'That photo was blocked by Quinn safety moderation.'
+                                      );
                                     }
                                     setAvatar(url);
                                   })()

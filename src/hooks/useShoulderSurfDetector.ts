@@ -233,7 +233,7 @@ export function useShoulderSurfDetector({
   }, []);
 
   useEffect(() => {
-    if (!enabled || !chatCode) {
+    if (!enabled) {
       setStatus('off');
       setExtraViewerCount(0);
       setDetectionMethod(null);
@@ -466,13 +466,13 @@ export function useShoulderSurfDetector({
         const name = err instanceof DOMException ? err.name : '';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
           setStatus('denied');
-          setErrorMessage('Camera permission denied. Allow webcam access to enable shoulder-surfing alerts.');
+          setErrorMessage('Camera permission denied. Allow webcam access to use Guard Mode.');
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
           setStatus('unsupported');
-          setErrorMessage('No webcam was found on this device.');
+          setErrorMessage('No webcam was found on this device for Guard Mode.');
         } else {
           setStatus('denied');
-          setErrorMessage('Could not access the webcam for shoulder-surfing detection.');
+          setErrorMessage('Could not access the webcam for Guard Mode.');
         }
       });
 
@@ -480,7 +480,7 @@ export function useShoulderSurfDetector({
       cancelled = true;
       stopResources();
     };
-  }, [enabled, suspended, chatCode, isTabVisible]);
+  }, [enabled, suspended, isTabVisible]);
 
   const isAlertActive = status === 'alert' && Date.now() >= dismissedUntil;
 

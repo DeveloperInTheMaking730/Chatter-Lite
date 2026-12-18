@@ -24,12 +24,14 @@ interface CreateGroupModalProps {
   isOpen: boolean;
   profile: UserProfile;
   existingContacts: ChatThread[];
+  categoryOptions?: Array<{ id: string; name: string }>;
   onClose: () => void;
   onCreateGroup: (payload: {
     name: string;
     memberCodes: string[];
     memberNames: Record<string, string>;
     historyPolicy?: GroupHistoryPolicy;
+    categoryId?: string;
   }) => Promise<void>;
   onJoinGroupByInvite?: (token: string) => Promise<void>;
 }
@@ -38,12 +40,14 @@ export function CreateGroupModal({
   isOpen,
   profile,
   existingContacts,
+  categoryOptions,
   onClose,
   onCreateGroup,
   onJoinGroupByInvite,
 }: CreateGroupModalProps) {
   const [mode, setMode] = useState<'create' | 'join'>('create');
   const [groupName, setGroupName] = useState('');
+  const [groupCategoryId, setGroupCategoryId] = useState('');
   const [friendCodeInput, setFriendCodeInput] = useState('');
   const [inviteLinkInput, setInviteLinkInput] = useState('');
   const [isKeypadOpen, setIsKeypadOpen] = useState(false);
@@ -59,6 +63,7 @@ export function CreateGroupModal({
     if (!isOpen) return;
     setMode('create');
     setGroupName('');
+    setGroupCategoryId('');
     setFriendCodeInput('');
     setInviteLinkInput('');
     setIsKeypadOpen(false);
@@ -197,6 +202,7 @@ export function CreateGroupModal({
         memberCodes: extraMembers.map((m) => m.code),
         memberNames,
         historyPolicy,
+        categoryId: groupCategoryId || undefined,
       });
       onClose();
     } catch (err: unknown) {
@@ -340,6 +346,31 @@ export function CreateGroupModal({
                 className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
               />
             </div>
+
+            {categoryOptions && categoryOptions.length > 0 && (
+              <div>
+                <label
+                  htmlFor="group-category-select"
+                  className="text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  Category (optional)
+                </label>
+                <select
+                  id="group-category-select"
+                  disabled={isSubmitting}
+                  value={groupCategoryId}
+                  onChange={(e) => setGroupCategoryId(e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="">Uncategorized</option>
+                  {categoryOptions.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <div className="flex items-center justify-between gap-2">

@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { QuinnAutomationSettings } from '../types/chat';
+import { renderTextWithAnimatedEmojis } from '../lib/emojiAnim';
 import { QuinnLoader } from './QuinnLoader';
 
 export interface QuinnMessage {
@@ -671,7 +672,9 @@ export function QuinnAssistant({
                         Quinn
                       </div>
                     )}
-                    <p className="whitespace-pre-wrap">{formatCleanMath(msg.text)}</p>
+                    <p className="whitespace-pre-wrap">
+                      {renderTextWithAnimatedEmojis(formatCleanMath(msg.text), 'chat', `quinn-${msg.id}`)}
+                    </p>
                   </div>
                 </div>
               ))}

@@ -36,6 +36,231 @@ export function haversineDistanceMeters(a: LatLngPoint, b: LatLngPoint): number 
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+export interface ChatLocMovementFilterState {
+  anchorLat: number;
+  anchorLng: number;
+  anchorAccuracyMeters?: number;
+  candidateLat: number | null;
+  candidateLng: number | null;
+  candidateAt: number;
+}
+
+export interface ChatLocSampleEvaluation {
+  acceptedMove: boolean;
+  refineInitialFix: boolean;
+  shouldIgnoreCoarseSpike: boolean;
+  effectiveLat: number;
+  effectiveLng: number;
+  effectiveAccuracyMeters?: number;
+  effectiveSpeedMps: number | null;
+  nextState: ChatLocMovementFilterState;
+}
+
+/**
+ * Filters out browser GPS/Wi-Fi stationary jitter so standing or sitting still
+ * does not trigger phantom location movement or noisy zig-zag trails.
+ */
+export function evaluateChatLocSample(params: {
+  state: ChatLocMovementFilterState;
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+  speedMps: number | null;
+  now: number;
+  trailLength: number;
+}): ChatLocSampleEvaluation {
+  const { state, lat, lng, accuracyMeters, speedMps, now, trailLength } = params;
+  const distanceMeters = haversineDistanceMeters(
+    { lat: state.anchorLat, lng: state.anchorLng },
+    { lat, lng }
+  );
+
+  // Reject sudden coarse Wi-Fi/cell tower fallback spikes when we already hold a sharper fix
+  if (
+    state.anchorAccuracyMeters != null &&
+    state.anchorAccuracyMeters <= 40 &&
+    accuracyMeters != null &&
+    accuracyMeters > Math.max(85, state.anchorAccuracyMeters * 2.5) &&
+    distanceMeters <= accuracyMeters * 1.5
+  ) {
+    return {
+      acceptedMove: false,
+      refineInitialFix: false,
+      shouldIgnoreCoarseSpike: true,
+      effectiveLat: state.anchorLat,
+      effectiveLng: state.anchorLng,
+      effectiveAccuracyMeters: state.anchorAccuracyMeters,
+      effectiveSpeedMps: 0,
+      nextState: {
+        ...state,
+        candidateLat: null,
+        candidateLng: null,
+        candidateAt: 0,
+      },
+    };
+  }
+
+  // If our initial fix was coarse and a much sharper fix arrives nearby, snap cleanly without drawing a trail leg
+  if (
+    trailLength <= 1 &&
+    state.anchorAccuracyMeters != null &&
+    accuracyMeters != null &&
+    state.anchorAccuracyMeters > 35 &&
+    accuracyMeters <= 20 &&
+    accuracyMeters < state.anchorAccuracyMeters * 0.5 &&
+    distanceMeters <= state.anchorAccuracyMeters * 1.5
+  ) {
+    return {
+      acceptedMove: false,
+      refineInitialFix: true,
+      shouldIgnoreCoarseSpike: false,
+      effectiveLat: lat,
+      effectiveLng: lng,
+      effectiveAccuracyMeters: accuracyMeters,
+      effectiveSpeedMps: 0,
+      nextState: {
+        anchorLat: lat,
+        anchorLng: lng,
+        anchorAccuracyMeters: accuracyMeters,
+        candidateLat: null,
+        candidateLng: null,
+        candidateAt: 0,
+      },
+    };
+  }
+
+  const effectiveAcc = accuracyMeters ?? state.anchorAccuracyMeters ?? 25;
+  const minMoveMeters = Math.max(12, Math.min(45, effectiveAcc * 0.65));
+
+  // Browser explicitly reports zero/near-zero velocity within accuracy band -> stationary
+  if (
+    speedMps !== null &&
+    speedMps < 0.6 &&
+    distanceMeters < Math.max(22, effectiveAcc * 0.9)
+  ) {
+    return {
+      acceptedMove: false,
+      refineInitialFix: false,
+      shouldIgnoreCoarseSpike: false,
+      effectiveLat: state.anchorLat,
+      effectiveLng: state.anchorLng,
+      effectiveAccuracyMeters: state.anchorAccuracyMeters ?? accuracyMeters,
+      effectiveSpeedMps: 0,
+      nextState: {
+        ...state,
+        anchorAccuracyMeters:
+          accuracyMeters != null &&
+          (state.anchorAccuracyMeters == null || accuracyMeters <= state.anchorAccuracyMeters)
+            ? accuracyMeters
+            : state.anchorAccuracyMeters,
+        candidateLat: null,
+        candidateLng: null,
+        candidateAt: 0,
+      },
+    };
+  }
+
+  // Inside stationary jitter radius
+  if (distanceMeters < minMoveMeters) {
+    return {
+      acceptedMove: false,
+      refineInitialFix: false,
+      shouldIgnoreCoarseSpike: false,
+      effectiveLat: state.anchorLat,
+      effectiveLng: state.anchorLng,
+      effectiveAccuracyMeters:
+        accuracyMeters != null &&
+        (state.anchorAccuracyMeters == null || accuracyMeters <= state.anchorAccuracyMeters)
+          ? accuracyMeters
+          : state.anchorAccuracyMeters,
+      effectiveSpeedMps: 0,
+      nextState: {
+        ...state,
+        anchorAccuracyMeters:
+          accuracyMeters != null &&
+          (state.anchorAccuracyMeters == null || accuracyMeters <= state.anchorAccuracyMeters)
+            ? accuracyMeters
+            : state.anchorAccuracyMeters,
+        candidateLat: null,
+        candidateLng: null,
+        candidateAt: 0,
+      },
+    };
+  }
+
+  // Clear, decisive movement beyond noise band or supported by active speed
+  const isDecisiveMove =
+    distanceMeters >= minMoveMeters * 1.65 ||
+    (speedMps !== null && speedMps >= 1.2 && distanceMeters >= minMoveMeters);
+
+  if (isDecisiveMove) {
+    return {
+      acceptedMove: true,
+      refineInitialFix: false,
+      shouldIgnoreCoarseSpike: false,
+      effectiveLat: lat,
+      effectiveLng: lng,
+      effectiveAccuracyMeters: accuracyMeters,
+      effectiveSpeedMps: speedMps,
+      nextState: {
+        anchorLat: lat,
+        anchorLng: lng,
+        anchorAccuracyMeters: accuracyMeters,
+        candidateLat: null,
+        candidateLng: null,
+        candidateAt: 0,
+      },
+    };
+  }
+
+  // Borderline displacement: require 2 consistent readings outside the radius within 20s
+  if (
+    state.candidateLat != null &&
+    state.candidateLng != null &&
+    now - state.candidateAt <= 20_000
+  ) {
+    const candidateSeparation = haversineDistanceMeters(
+      { lat: state.candidateLat, lng: state.candidateLng },
+      { lat, lng }
+    );
+    if (candidateSeparation <= Math.max(20, effectiveAcc)) {
+      return {
+        acceptedMove: true,
+        refineInitialFix: false,
+        shouldIgnoreCoarseSpike: false,
+        effectiveLat: lat,
+        effectiveLng: lng,
+        effectiveAccuracyMeters: accuracyMeters,
+        effectiveSpeedMps: speedMps,
+        nextState: {
+          anchorLat: lat,
+          anchorLng: lng,
+          anchorAccuracyMeters: accuracyMeters,
+          candidateLat: null,
+          candidateLng: null,
+          candidateAt: 0,
+        },
+      };
+    }
+  }
+
+  return {
+    acceptedMove: false,
+    refineInitialFix: false,
+    shouldIgnoreCoarseSpike: false,
+    effectiveLat: state.anchorLat,
+    effectiveLng: state.anchorLng,
+    effectiveAccuracyMeters: state.anchorAccuracyMeters ?? accuracyMeters,
+    effectiveSpeedMps: 0,
+    nextState: {
+      ...state,
+      candidateLat: lat,
+      candidateLng: lng,
+      candidateAt: now,
+    },
+  };
+}
+
 export function formatDurationMinutes(seconds?: number | null): string {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
     return '—';

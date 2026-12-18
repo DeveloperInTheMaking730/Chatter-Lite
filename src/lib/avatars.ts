@@ -138,6 +138,7 @@ const PRESET_MAP = new Map<string, PresetAvatarDefinition>(
 const CUSTOM_AVATAR_DATA_URL_REGEX =
   /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 
+export const MAX_AVATAR_DIMENSION = 192;
 export const MAX_AVATAR_DATA_URL_CHARS = 52_000;
 export const MAX_AVATAR_INPUT_BYTES = 80 * 1024 * 1024;
 
@@ -298,7 +299,11 @@ export async function processProfileImageFile(file: File): Promise<string> {
       throw new Error('Invalid image dimensions.');
     }
 
-    const sizes = [192, 160, 128, 96];
+    const cropSize = Math.min(srcWidth, srcHeight);
+    const primarySize = Math.min(cropSize, MAX_AVATAR_DIMENSION);
+    const sizes = Array.from(
+      new Set([primarySize, 160, 128, 96].filter((dim) => dim <= primarySize))
+    );
     const isPng = file.type === 'image/png' || lowerName.endsWith('.png');
 
     for (const targetSize of sizes) {
@@ -311,7 +316,7 @@ export async function processProfileImageFile(file: File): Promise<string> {
           }
         }
 
-        for (const quality of [0.88, 0.78, 0.68, 0.56]) {
+        for (const quality of [0.88, 0.78, 0.68, 0.56, 0.44]) {
           const jpegUrl = canvas.toDataURL('image/jpeg', quality);
           if (jpegUrl.length <= MAX_AVATAR_DATA_URL_CHARS && isCustomAvatarDataUrl(jpegUrl)) {
             return jpegUrl;
@@ -328,5 +333,31 @@ export async function processProfileImageFile(file: File): Promise<string> {
     if (bitmap) {
       bitmap.close();
     }
+  }
+}
+
+/**
+ * Ensures any legacy or pasted custom avatar data URL is shrunk to <= 192x192 px.
+ */
+export async function shrinkAvatarDataUrlTo192(avatar?: string): Promise<string | undefined> {
+  if (!avatar || avatar.startsWith('preset:')) return avatar;
+  if (!isCustomAvatarDataUrl(avatar)) return undefined;
+
+  try {
+    const res = await fetch(avatar);
+    const blob = await res.blob();
+    const img = await loadHtmlImageFromBlob(blob);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return undefined;
+    if (w <= MAX_AVATAR_DIMENSION && h <= MAX_AVATAR_DIMENSION && w === h) {
+      return avatar;
+    }
+    const mime = blob.type === 'image/png' ? 'image/png' : 'image/jpeg';
+    const ext = mime === 'image/png' ? '.png' : '.jpg';
+    const file = new File([blob], `avatar${ext}`, { type: mime });
+    return await processProfileImageFile(file);
+  } catch {
+    return avatar;
   }
 }

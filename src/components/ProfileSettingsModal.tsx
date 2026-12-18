@@ -67,13 +67,11 @@ export function ProfileSettingsModal({
     setError(null);
     try {
       const processedDataUrl = await processProfileImageFile(file);
-      if (quinnSettings.moderateAvatars) {
-        const check = await moderateContentWithQuinn({ avatar: processedDataUrl });
-        if (!check.allowed) {
-          throw new Error(
-            check.reason || 'That image was blocked by Quinn safety moderation.'
-          );
-        }
+      const check = await moderateContentWithQuinn({ avatar: processedDataUrl });
+      if (!check.allowed) {
+        throw new Error(
+          check.reason || 'That image was blocked by Quinn safety moderation.'
+        );
       }
       setSelectedAvatar(processedDataUrl);
     } catch (err: unknown) {
@@ -92,14 +90,9 @@ export function ProfileSettingsModal({
       return;
     }
 
-    const nameChanged = cleanedName !== profile.name;
-    const avatarChanged = selectedAvatar !== profile.avatar;
-    const shouldCheckName = Boolean(quinnSettings.moderateUsernames && nameChanged);
+    const shouldCheckName = Boolean(cleanedName);
     const shouldCheckAvatar = Boolean(
-      quinnSettings.moderateAvatars &&
-        avatarChanged &&
-        selectedAvatar &&
-        !selectedAvatar.startsWith('preset:')
+      selectedAvatar && !selectedAvatar.startsWith('preset:')
     );
 
     setIsSaving(true);
@@ -185,7 +178,7 @@ export function ProfileSettingsModal({
                 size="lg"
                 className="ring-1 ring-slate-200 dark:ring-slate-700"
               />
-              {previewMood && <MoodBubble mood={previewMood} size="xs" />}
+              {previewMood && <MoodBubble mood={previewMood} size="xs" autoHide={false} />}
             </div>
             <div className="min-w-0 flex-1 space-y-2">
               <div>
@@ -193,7 +186,7 @@ export function ProfileSettingsModal({
                   Custom Photo (.jpg / .png / .webp)
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  4K/8K photos up to 80 MB are auto-compressed
+                  4K/8K photos up to 80 MB are shrunk to 192×192 px
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -344,12 +337,10 @@ export function ProfileSettingsModal({
             </p>
           </div>
 
-          {(quinnSettings.moderateUsernames || quinnSettings.moderateAvatars) && (
-            <p className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>Protected by Quinn safety moderation for 18+ and offensive content.</span>
-            </p>
-          )}
+          <p className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>Protected by Quinn safety moderation for 18+ and offensive content.</span>
+          </p>
 
           {error && (
             <div

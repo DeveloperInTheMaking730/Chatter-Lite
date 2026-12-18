@@ -73,12 +73,79 @@
   position: relative;
 }
 
-@keyframes msg-enter {
-  from {
+@keyframes msg-row-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  45% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes msg-meta-enter {
+  0% {
     opacity: 0;
     transform: translate3d(0, 6px, 0);
   }
-  to {
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes msg-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.975);
+  }
+  45% {
+    opacity: 0.88;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes msg-enter-mine {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 12px, 0) scale(0.965);
+  }
+  45% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes msg-enter-peer {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18px, 12px, 0) scale(0.965);
+  }
+  45% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes thread-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
     opacity: 1;
     transform: translate3d(0, 0, 0);
   }
@@ -202,8 +269,30 @@
   }
 }
 
+.animate-msg-row-enter {
+  animation: msg-row-enter 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-msg-meta-enter {
+  animation: msg-meta-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) 40ms both;
+}
+
 .animate-msg-enter {
-  animation: msg-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: msg-enter 330ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-msg-enter-mine {
+  transform-origin: bottom right;
+  animation: msg-enter-mine 350ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-msg-enter-peer {
+  transform-origin: bottom left;
+  animation: msg-enter-peer 350ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-thread-enter {
+  animation: thread-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-backdrop-enter {
@@ -236,6 +325,45 @@
 
 .animate-toast-enter {
   animation: toast-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes mood-bubble-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(-8px, 3px, 0) scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(1px, -1px, 0) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-mood-bubble-in {
+  transform-origin: left center;
+  animation: mood-bubble-in 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mood-bubble-exit {
+  opacity: 0 !important;
+  transform: translate3d(-6px, -2px, 0) scale(0.88) !important;
+  max-width: 0 !important;
+  margin-left: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  border-color: transparent !important;
+  pointer-events: none !important;
+  transition:
+    opacity 420ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform 440ms cubic-bezier(0.4, 0, 0.2, 1),
+    max-width 460ms cubic-bezier(0.4, 0, 0.2, 1),
+    margin-left 460ms cubic-bezier(0.4, 0, 0.2, 1),
+    padding-left 460ms cubic-bezier(0.4, 0, 0.2, 1),
+    padding-right 460ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 320ms ease !important;
 }
 
 @media (hover: hover) {
@@ -458,6 +586,210 @@ html.dark .bg-doodles-surface {
 
 .animate-doodle-drift-d {
   animation: doodle-drift-d 46s ease-in-out infinite;
+}
+
+@keyframes emoji-pop-scale {
+  0% {
+    opacity: 0;
+    scale: 0.55;
+  }
+  60% {
+    opacity: 1;
+    scale: 1.18;
+  }
+  100% {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes emoji-heartbeat {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  18% {
+    transform: translate3d(0, -1px, 0) scale(1.18);
+  }
+  34% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -0.5px, 0) scale(1.12);
+  }
+  68% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes emoji-spark {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(-3deg) scale(1);
+  }
+  35% {
+    transform: translate3d(0, -2.5px, 0) rotate(5deg) scale(1.13);
+  }
+  70% {
+    transform: translate3d(0, -1px, 0) rotate(-3deg) scale(1.04);
+  }
+}
+
+@keyframes emoji-bounce {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  28% {
+    transform: translate3d(0, -3px, 0) rotate(-4deg) scale(1.08);
+  }
+  56% {
+    transform: translate3d(0, 0.5px, 0) rotate(3deg) scale(0.97);
+  }
+  78% {
+    transform: translate3d(0, -1.5px, 0) rotate(-2deg) scale(1.03);
+  }
+}
+
+@keyframes emoji-wave {
+  0%,
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+  20% {
+    transform: rotate(13deg) scale(1.06);
+  }
+  40% {
+    transform: rotate(-10deg) scale(1.06);
+  }
+  60% {
+    transform: rotate(8deg) scale(1.03);
+  }
+  80% {
+    transform: rotate(-4deg) scale(1.01);
+  }
+}
+
+@keyframes emoji-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -2.5px, 0) rotate(-3deg) scale(1.04);
+  }
+}
+
+@keyframes emoji-idle {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -1.5px, 0) scale(1.06);
+  }
+}
+
+.emoji-glyph {
+  display: inline-block;
+  vertical-align: baseline;
+  transform-origin: center center;
+  will-change: transform;
+  transition: scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.emoji-kind-wave.emoji-glyph {
+  transform-origin: 70% 80%;
+}
+
+.emoji-kind-heartbeat.emoji-glyph {
+  animation: emoji-heartbeat 1.85s ease-in-out infinite;
+}
+
+.emoji-kind-spark.emoji-glyph {
+  animation: emoji-spark 1.55s ease-in-out infinite;
+}
+
+.emoji-kind-bounce.emoji-glyph {
+  animation: emoji-bounce 1.7s ease-in-out infinite;
+}
+
+.emoji-kind-wave.emoji-glyph {
+  animation: emoji-wave 1.85s ease-in-out infinite;
+}
+
+.emoji-kind-float.emoji-glyph {
+  animation: emoji-float 2.4s ease-in-out infinite;
+}
+
+.emoji-kind-idle.emoji-glyph {
+  animation: emoji-idle 2.2s ease-in-out infinite;
+}
+
+.emoji-anim-reaction.emoji-kind-heartbeat,
+.emoji-anim-jumbo.emoji-kind-heartbeat,
+.emoji-anim-call.emoji-kind-heartbeat {
+  animation:
+    emoji-pop-scale 340ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    emoji-heartbeat 1.7s ease-in-out infinite;
+}
+
+.emoji-anim-reaction.emoji-kind-spark,
+.emoji-anim-jumbo.emoji-kind-spark,
+.emoji-anim-call.emoji-kind-spark {
+  animation:
+    emoji-pop-scale 340ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    emoji-spark 1.45s ease-in-out infinite;
+}
+
+.emoji-anim-reaction.emoji-kind-bounce,
+.emoji-anim-jumbo.emoji-kind-bounce,
+.emoji-anim-call.emoji-kind-bounce {
+  animation:
+    emoji-pop-scale 340ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    emoji-bounce 1.55s ease-in-out infinite;
+}
+
+.emoji-anim-reaction.emoji-kind-wave,
+.emoji-anim-jumbo.emoji-kind-wave,
+.emoji-anim-call.emoji-kind-wave {
+  animation:
+    emoji-pop-scale 340ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    emoji-wave 1.75s ease-in-out infinite;
+}
+
+.emoji-anim-reaction.emoji-kind-float,
+.emoji-anim-jumbo.emoji-kind-float,
+.emoji-anim-call.emoji-kind-float {
+  animation:
+    emoji-pop-scale 340ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    emoji-float 2.2s ease-in-out infinite;
+}
+
+.emoji-anim-reaction.emoji-kind-idle,
+.emoji-anim-jumbo.emoji-kind-idle,
+.emoji-anim-call.emoji-kind-idle {
+  animation:
+    emoji-pop-scale 340ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    emoji-idle 2s ease-in-out infinite;
+}
+
+.emoji-anim-picker.emoji-glyph {
+  animation-duration: 2.3s;
+}
+
+@media (hover: hover) {
+  .emoji-glyph:hover,
+  button:hover .emoji-glyph,
+  button:focus-visible .emoji-glyph {
+    scale: 1.2;
+  }
+
+  button:hover .emoji-anim-picker.emoji-glyph,
+  button:focus-visible .emoji-anim-picker.emoji-glyph {
+    scale: 1.26;
+    animation-duration: 1.05s;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

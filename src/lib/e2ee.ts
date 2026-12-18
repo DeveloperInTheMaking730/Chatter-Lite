@@ -11,6 +11,10 @@ import type {
   QuotedMessageRef,
   WrappedGroupKeyEntry,
 } from '../types/chat';
+import {
+  compressBytesForTransport,
+  decompressBytesFromTransport,
+} from './imageCompression';
 
 export interface E2EEIdentity {
   friendCode: string;
@@ -582,6 +586,13 @@ function validateDecryptedPayload(raw: unknown): DecryptedMessageContent {
         mime: fe.mime,
         name: fe.name,
         kind: fe.kind,
+        ...(fe.compression === 'gzip' ? { compression: 'gzip' as const } : {}),
+        ...(typeof fe.originalSize === 'number' && Number.isFinite(fe.originalSize)
+          ? { originalSize: Math.round(fe.originalSize) }
+          : {}),
+        ...(typeof fe.compressedSize === 'number' && Number.isFinite(fe.compressedSize)
+          ? { compressedSize: Math.round(fe.compressedSize) }
+          : {}),
       };
     }
   }
@@ -973,7 +984,8 @@ export async function decryptChatMessageIfNeeded(params: {
 
 export async function encryptFileForUpload(
   file: File,
-  kind: 'image' | 'video' | 'file'
+  kind: 'image' | 'video' | 'file',
+  mimeOverride?: string
 ): Promise<{
   encryptedBlob: Blob;
   meta: EncryptedFileMeta;
@@ -982,11 +994,30 @@ export async function encryptFileForUpload(
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await importRawAesGcmKey(rawKey);
-  const plainBuf = await file.arrayBuffer();
+  const rawPlainBytes = new Uint8Array(await file.arrayBuffer());
+
+  let payloadBytes: Uint8Array = rawPlainBytes;
+  let compressionMeta: Pick<
+    EncryptedFileMeta,
+    'compression' | 'originalSize' | 'compressedSize'
+  > = {};
+
+  if (kind === 'image') {
+    const transportPacked = await compressBytesForTransport(rawPlainBytes);
+    payloadBytes = transportPacked.bytes;
+    if (transportPacked.compression === 'gzip') {
+      compressionMeta = {
+        compression: 'gzip',
+        originalSize: transportPacked.originalSize,
+        compressedSize: transportPacked.compressedSize,
+      };
+    }
+  }
+
   const cipherBuf = await subtle.encrypt(
     { name: 'AES-GCM', iv: toArrayBuffer(iv) },
     key,
-    plainBuf
+    toArrayBuffer(payloadBytes)
   );
 
   return {
@@ -994,9 +1025,10 @@ export async function encryptFileForUpload(
     meta: {
       keyB64: bytesToBase64(rawKey),
       ivB64: bytesToBase64(iv),
-      mime: file.type || 'application/octet-stream',
+      mime: mimeOverride || file.type || 'application/octet-stream',
       name: file.name || 'attachment',
       kind,
+      ...compressionMeta,
     },
   };
 }
@@ -1005,7 +1037,7 @@ export function decryptUploadedFileToBlobUrl(
   url: string,
   meta: EncryptedFileMeta
 ): Promise<string> {
-  const cacheKey = `${url}|${meta.ivB64}|${meta.keyB64.slice(0, 16)}`;
+  const cacheKey = `${url}|${meta.ivB64}|${meta.keyB64.slice(0, 16)}|${meta.compression ?? 'none'}`;
   const cached = decryptedBlobUrlCache.get(cacheKey);
   if (cached) return cached;
 
@@ -1024,7 +1056,12 @@ export function decryptUploadedFileToBlobUrl(
       key,
       cipherBuf
     );
-    const decryptedBlob = new Blob([plainBuf], {
+    const decryptedBytes = new Uint8Array(plainBuf);
+    const restoredBytes =
+      meta.compression === 'gzip'
+        ? await decompressBytesFromTransport(decryptedBytes, 'gzip')
+        : decryptedBytes;
+    const decryptedBlob = new Blob([toArrayBuffer(restoredBytes)], {
       type: meta.mime || 'application/octet-stream',
     });
     return URL.createObjectURL(decryptedBlob);

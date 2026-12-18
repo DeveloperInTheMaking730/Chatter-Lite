@@ -20,9 +20,10 @@ export const SNAKE_SIZE = { width: SNAKE_GRID * CELL, height: SNAKE_GRID * CELL 
 const W = SNAKE_SIZE.width;
 const H = SNAKE_SIZE.height;
 
-const START_STEP = 0.32;
-const MIN_STEP = 0.13;
-const STEP_DECREASE = 0.009;
+const START_STEP = 0.31;
+const MIN_STEP = 0.085;
+const APPLE_STEP_DECREASE = 0.0075;
+const TIME_STEP_DECREASE = 0.0014;
 const APPLES_ON_BOARD = 2;
 const MAX_BLOCKS = 9;
 const BLOCK_WARNING_SECONDS = 1.6;
@@ -67,11 +68,12 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
     { x: mid - 1, y: mid },
     { x: mid - 2, y: mid },
   ];
+  let prevSnake: Cell[] = snake.map((s) => ({ ...s }));
   let dir: Cell = DIRS.right;
   const queue: Cell[] = [];
   let growth = 0;
-  let stepTimer = 0;
   let stepTime = START_STEP;
+  let stepTimer = START_STEP * 0.99;
   let applesEaten = 0;
   let score = 0;
   let elapsed = 0;
@@ -80,6 +82,8 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
   let dead = false;
   let bannerTime = 0;
   let bannerText = '';
+  let lastInfoSec = -1;
+  let swallowingApple: Cell | null = null;
   let swipeStart: Cell | null = null;
 
   const apples: Cell[] = [];
@@ -163,9 +167,26 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
     if (queue.length < 2) queue.push(next);
   };
 
+  const currentStepTime = () =>
+    Math.max(MIN_STEP, START_STEP - applesEaten * APPLE_STEP_DECREASE - elapsed * TIME_STEP_DECREASE);
+
+  const speedMultiplier = () => START_STEP / stepTime;
+
+  const syncInfo = () => {
+    const blocksCount = blocks.length + pendingBlocks.length;
+    const speedLabel = `${speedMultiplier().toFixed(1)}x`;
+    api.setInfo(
+      blocksCount > 0
+        ? `Level ${level()} · ${speedLabel} · ${blocksCount} blocks`
+        : `Level ${level()} · ${speedLabel}`
+    );
+  };
+
   const die = () => {
     dead = true;
     deathTimer = 0.9;
+    prevSnake = snake.map((s) => ({ ...s }));
+    swallowingApple = null;
     api.sfx('hit');
     for (const seg of snake) {
       burst(particles, seg.x * CELL + CELL / 2, HUD_H + seg.y * CELL + CELL / 2, ['#5ad469', '#2d9b43', '#c6ffd0'], 4, {
@@ -178,6 +199,7 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
   };
 
   const step = () => {
+    swallowingApple = null;
     if (queue.length) dir = queue.shift() as Cell;
     const head = snake[0];
     const next = { x: wrap(head.x + dir.x), y: wrap(head.y + dir.y) };
@@ -189,12 +211,14 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
       return;
     }
 
+    prevSnake = snake.map((s) => ({ ...s }));
     snake.unshift(next);
     if (growth > 0) growth--;
     else snake.pop();
 
     const appleIndex = apples.findIndex((a) => same(a, next));
     if (appleIndex >= 0) {
+      swallowingApple = { ...apples[appleIndex] };
       apples.splice(appleIndex, 1);
       applesEaten++;
       growth++;
@@ -202,7 +226,7 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
       score += points;
       api.setScore(score);
       api.sfx('eat');
-      stepTime = Math.max(MIN_STEP, START_STEP - applesEaten * STEP_DECREASE);
+      stepTime = currentStepTime();
       burst(particles, next.x * CELL + CELL / 2, HUD_H + next.y * CELL + CELL / 2, ['#ff4d4d', '#ffd1d1', '#7bd45a'], 8, {
         speed: 55,
         life: 0.5,
@@ -221,8 +245,8 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
         bannerText = `LEVEL ${level()}`;
         bannerTime = 1.3;
         api.sfx('levelup');
-        api.setInfo(`Level ${level()} · ${blocks.length + pendingBlocks.length} blocks`);
       }
+      syncInfo();
 
       while (apples.length < APPLES_ON_BOARD) {
         if (!spawnApple()) break;
@@ -238,7 +262,7 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
     }
   };
 
-  api.setInfo('Level 1');
+  syncInfo();
   for (let i = 0; i < APPLES_ON_BOARD; i++) spawnApple();
 
   return {
@@ -276,11 +300,18 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
       }
 
       elapsed += dt;
+      stepTime = currentStepTime();
+      const infoSec = Math.floor(elapsed);
+      if (infoSec !== lastInfoSec) {
+        lastInfoSec = infoSec;
+        syncInfo();
+      }
+
       blockClock += dt;
       if (blockClock >= BLOCK_EVERY_SECONDS) {
         blockClock = 0;
         queueBlock();
-        api.setInfo(`Level ${level()} · ${blocks.length + pendingBlocks.length} blocks`);
+        syncInfo();
       }
 
       for (let i = pendingBlocks.length - 1; i >= 0; i--) {
@@ -358,8 +389,9 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
         rect(ctx, '#5a6275', px + CELL / 2 + 3, py + CELL / 2, 1, CELL / 2 - 2);
       }
 
-      // Apples
-      for (const a of apples) {
+      // Apples (including the apple currently being swallowed by the gliding head)
+      const moveProgress = dead ? 1 : Math.min(1, Math.max(0, stepTimer / Math.max(0.001, stepTime)));
+      const drawAppleAt = (a: Cell) => {
         const px = a.x * CELL;
         const py = HUD_H + a.y * CELL;
         rect(ctx, '#7a1010', px + 4, py + 5, 12, 12);
@@ -370,29 +402,83 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
         rect(ctx, '#5b3a1a', px + 9, py + 2, 2, 4);
         rect(ctx, '#4caf50', px + 11, py + 2, 4, 2);
         rect(ctx, '#2e7d32', px + 12, py + 3, 3, 1);
+      };
+      for (const a of apples) drawAppleAt(a);
+      if (swallowingApple && moveProgress < 0.72) {
+        drawAppleAt(swallowingApple);
       }
 
-      // Snake
+      // Snake (60fps sub-cell interpolation with seamless corner elbows and edge wrapping)
       const blink = dead && Math.floor(deathTimer * 10) % 2 === 0;
       if (!blink) {
-        for (let i = snake.length - 1; i >= 0; i--) {
-          const seg = snake[i];
-          const px = seg.x * CELL;
-          const py = HUD_H + seg.y * CELL;
-          const t = snake.length > 1 ? i / (snake.length - 1) : 0;
-          const inset = i === 0 ? 1 : 2 + Math.floor(t * 2);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, HUD_H, W, H - HUD_H);
+        ctx.clip();
+
+        const wrapAxisDelta = (from: number, to: number) => {
+          let delta = to - from;
+          if (delta > 1) delta -= SNAKE_GRID;
+          if (delta < -1) delta += SNAKE_GRID;
+          return delta;
+        };
+
+        const wrapFloat = (v: number) => ((v % SNAKE_GRID) + SNAKE_GRID) % SNAKE_GRID;
+
+        const drawSegmentAt = (gx: number, gy: number, idx: number) => {
+          const t = snake.length > 1 ? idx / (snake.length - 1) : 0;
+          const inset = idx === 0 ? 1 : 2 + Math.floor(t * 2);
           const outline = '#0f3d1b';
-          const base = i % 2 === 0 ? '#5ad469' : '#4ac45a';
-          rect(ctx, outline, px + inset - 1, py + inset - 1, CELL - inset * 2 + 2, CELL - inset * 2 + 2);
-          rect(ctx, base, px + inset, py + inset, CELL - inset * 2, CELL - inset * 2);
-          rect(ctx, '#9af5a6', px + inset, py + inset, CELL - inset * 2, 2);
-          rect(ctx, '#2d9b43', px + inset, py + CELL - inset - 2, CELL - inset * 2, 2);
+          const base = idx % 2 === 0 ? '#5ad469' : '#4ac45a';
+          const xOffsets = gx > SNAKE_GRID - 1 ? [0, -SNAKE_GRID] : gx < 0 ? [0, SNAKE_GRID] : [0];
+          const yOffsets = gy > SNAKE_GRID - 1 ? [0, -SNAKE_GRID] : gy < 0 ? [0, SNAKE_GRID] : [0];
+
+          for (const ox of xOffsets) {
+            for (const oy of yOffsets) {
+              const px = (gx + ox) * CELL;
+              const py = HUD_H + (gy + oy) * CELL;
+              rect(ctx, outline, px + inset - 1, py + inset - 1, CELL - inset * 2 + 2, CELL - inset * 2 + 2);
+              rect(ctx, base, px + inset, py + inset, CELL - inset * 2, CELL - inset * 2);
+              rect(ctx, '#9af5a6', px + inset, py + inset, CELL - inset * 2, 2);
+              rect(ctx, '#2d9b43', px + inset, py + CELL - inset - 2, CELL - inset * 2, 2);
+            }
+          }
+        };
+
+        for (let i = snake.length - 1; i >= 0; i--) {
+          const curr = snake[i];
+          const prev = prevSnake[Math.min(i, prevSnake.length - 1)] ?? curr;
+
+          // Fill corner pivot tile cleanly during 90-degree turns so body stays continuous
+          if (i >= 1) {
+            const ahead = snake[i - 1];
+            const dxTurn = Math.abs(wrapAxisDelta(prev.x, ahead.x));
+            const dyTurn = Math.abs(wrapAxisDelta(prev.y, ahead.y));
+            if (dxTurn > 0 && dyTurn > 0) {
+              drawSegmentAt(curr.x, curr.y, i);
+            }
+          }
+
+          let gx = wrapFloat(prev.x + wrapAxisDelta(prev.x, curr.x) * moveProgress);
+          let gy = wrapFloat(prev.y + wrapAxisDelta(prev.y, curr.y) * moveProgress);
+          if (dead && i === 0) {
+            gx = wrapFloat(gx + dir.x * 0.22);
+            gy = wrapFloat(gy + dir.y * 0.22);
+          }
+          drawSegmentAt(gx, gy, i);
         }
 
-        // Head details
-        const head = snake[0];
-        const hx = head.x * CELL;
-        const hy = HUD_H + head.y * CELL;
+        // Head details (interpolated in lockstep with head segment)
+        const currHead = snake[0];
+        const prevHead = prevSnake[0] ?? currHead;
+        let headGx = wrapFloat(prevHead.x + wrapAxisDelta(prevHead.x, currHead.x) * moveProgress);
+        let headGy = wrapFloat(prevHead.y + wrapAxisDelta(prevHead.y, currHead.y) * moveProgress);
+        if (dead) {
+          headGx = wrapFloat(headGx + dir.x * 0.22);
+          headGy = wrapFloat(headGy + dir.y * 0.22);
+        }
+        const headXOffsets = headGx > SNAKE_GRID - 1 ? [0, -SNAKE_GRID] : [0];
+        const headYOffsets = headGy > SNAKE_GRID - 1 ? [0, -SNAKE_GRID] : [0];
         const fx = dir.x;
         const fy = dir.y;
         const eyeOffsets =
@@ -405,17 +491,26 @@ export const createSnake: GameFactory = (api: GameApi): GameInstance => {
                 [5, fy > 0 ? 12 : 4],
                 [12, fy > 0 ? 12 : 4],
               ];
-        for (const [ex, ey] of eyeOffsets) {
-          rect(ctx, '#ffffff', hx + ex, hy + ey, 3, 3);
-          rect(ctx, '#101010', hx + ex + (fx > 0 ? 1 : 0), hy + ey + (fy > 0 ? 1 : 0), 2, 2);
+
+        for (const ox of headXOffsets) {
+          for (const oy of headYOffsets) {
+            const hx = (headGx + ox) * CELL;
+            const hy = HUD_H + (headGy + oy) * CELL;
+            for (const [ex, ey] of eyeOffsets) {
+              rect(ctx, '#ffffff', hx + ex, hy + ey, 3, 3);
+              rect(ctx, '#101010', hx + ex + (fx > 0 ? 1 : 0), hy + ey + (fy > 0 ? 1 : 0), 2, 2);
+            }
+            // Tongue flicker
+            if (Math.floor(elapsed * 4) % 2 === 0 && !dead) {
+              const tx = hx + CELL / 2 + fx * (CELL / 2);
+              const ty = hy + CELL / 2 + fy * (CELL / 2);
+              if (fx !== 0) rect(ctx, '#ff3355', tx + (fx > 0 ? 0 : -3), ty - 1, 3, 2);
+              else rect(ctx, '#ff3355', tx - 1, ty + (fy > 0 ? 0 : -3), 2, 3);
+            }
+          }
         }
-        // Tongue flicker
-        if (Math.floor(elapsed * 4) % 2 === 0 && !dead) {
-          const tx = hx + CELL / 2 + fx * (CELL / 2);
-          const ty = hy + CELL / 2 + fy * (CELL / 2);
-          if (fx !== 0) rect(ctx, '#ff3355', tx + (fx > 0 ? 0 : -3), ty - 1, 3, 2);
-          else rect(ctx, '#ff3355', tx - 1, ty + (fy > 0 ? 0 : -3), 2, 3);
-        }
+
+        ctx.restore();
       }
 
       drawParticles(ctx, particles);

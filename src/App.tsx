@@ -11,7 +11,8 @@ import {
   useCallManager,
   type RecordedCallSummary,
 } from './hooks/useCallManager';
-import { sanitizeAvatarValue } from './lib/avatars';
+import { sanitizeAvatarValue, shrinkAvatarDataUrlTo192 } from './lib/avatars';
+import { clearChatCategoryAssignmentsStorage } from './lib/chatCategories';
 import {
   createMessageId,
   getDefaultWebSocketUrl,
@@ -23,6 +24,7 @@ import { isValidGroupInviteToken } from './lib/groupInvite';
 import { sanitizeMood } from './lib/mood';
 import {
   loadQuinnAutomationSettings,
+  moderateContentWithQuinn,
   saveQuinnAutomationSettings,
   sanitizeQuinnAutomationSettings,
 } from './lib/quinnControls';
@@ -79,13 +81,36 @@ const SESSION_THREADS_PREFIX = 'chatterlite_threads_v1:';
 const SESSION_ACTIVE_CHAT_PREFIX = 'chatterlite_active_chat_v1:';
 const SESSION_SCHEDULED_PREFIX = 'chatterlite_scheduled_v1:';
 const SESSION_BLOCKED_PREFIX = 'chatterlite_blocked_v1:';
+const LOCAL_ACTIVE_PROFILE_KEY = 'chatterlite_active_profile_v1';
+const LOCAL_ACTIVE_AUTH_KEY = 'chatterlite_active_auth_v1';
+const LOCAL_ACTIVE_AUTO_KEY = 'chatterlite_active_auto_v1';
+const LOCAL_THREADS_PREFIX = 'chatterlite_local_threads_v1:';
+const LOCAL_BLOCKED_PREFIX = 'chatterlite_local_blocked_v1:';
+const INVITE_BROADCAST_CHANNEL = 'chatterlite_invite_sync_v1';
 const LOCAL_DELETED_FOR_ME_PREFIX = 'chatterlite_deleted_for_me_v1:';
+const LOCAL_WIPED_GROUPS_PREFIX = 'chatterlite_wiped_groups_v1:';
 const THEME_STORAGE_KEY = 'chatterlite_theme_v1';
 const COMPACT_MODE_STORAGE_KEY = 'chatterlite_compact_mode_v1';
 const MAX_MESSAGES_PER_THREAD = 150;
 const DEFAULT_AUTO_MESSAGE_TEXT =
   "I'm currently away and will reply as soon as I'm back.";
 const GROUP_ID_REGEX = /^GC-[A-Z0-9]{6,16}$/;
+
+function extractInitialGroupInviteToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const url = new URL(window.location.href);
+    const rawToken = url.searchParams.get('groupInvite')?.trim() ?? '';
+    if (isValidGroupInviteToken(rawToken)) {
+      url.searchParams.delete('groupInvite');
+      window.history.replaceState({}, document.title, url.toString());
+      return rawToken;
+    }
+  } catch {
+    // Ignore malformed browser URL
+  }
+  return null;
+}
 
 function sanitizeBlockedCodesList(raw: unknown, selfCode?: string | null): string[] {
   if (!Array.isArray(raw)) return [];
@@ -101,10 +126,12 @@ function sanitizeBlockedCodesList(raw: unknown, selfCode?: string | null): strin
   return Array.from(seen);
 }
 
-function readStoredBlockedCodes(profileCode: string | null): string[] {
+function readStoredBlockedCodes(profileCode: string | null, allowLocalFallback = false): string[] {
   if (!profileCode || !isValidFriendCode(profileCode)) return [];
   try {
-    const raw = sessionStorage.getItem(`${SESSION_BLOCKED_PREFIX}${profileCode}`);
+    const raw =
+      sessionStorage.getItem(`${SESSION_BLOCKED_PREFIX}${profileCode}`) ??
+      (allowLocalFallback ? localStorage.getItem(`${LOCAL_BLOCKED_PREFIX}${profileCode}`) : null);
     if (!raw) return [];
     return sanitizeBlockedCodesList(JSON.parse(raw), profileCode);
   } catch {
@@ -115,7 +142,9 @@ function readStoredBlockedCodes(profileCode: string | null): string[] {
 function persistStoredBlockedCodes(profileCode: string, codes: string[]): void {
   if (!profileCode || !isValidFriendCode(profileCode)) return;
   try {
-    sessionStorage.setItem(`${SESSION_BLOCKED_PREFIX}${profileCode}`, JSON.stringify(codes));
+    const serialized = JSON.stringify(codes);
+    sessionStorage.setItem(`${SESSION_BLOCKED_PREFIX}${profileCode}`, serialized);
+    localStorage.setItem(`${LOCAL_BLOCKED_PREFIX}${profileCode}`, serialized);
   } catch {
     // Ignore storage errors
   }
@@ -139,6 +168,41 @@ function persistStoredDeletedForMeIds(profileCode: string, ids: Set<string>): vo
   try {
     const arr = Array.from(ids).slice(-2000);
     localStorage.setItem(`${LOCAL_DELETED_FOR_ME_PREFIX}${profileCode}`, JSON.stringify(arr));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readStoredWipedGroupCutoffs(profileCode: string | null): Record<string, number> {
+  if (!profileCode || !isValidFriendCode(profileCode)) return {};
+  try {
+    const raw = localStorage.getItem(`${LOCAL_WIPED_GROUPS_PREFIX}${profileCode}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [groupId, ts] of Object.entries(parsed)) {
+      if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+        out[groupId] = ts;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistStoredWipedGroupCutoffs(
+  profileCode: string,
+  cutoffs: Record<string, number>
+): void {
+  if (!profileCode || !isValidFriendCode(profileCode)) return;
+  try {
+    if (Object.keys(cutoffs).length === 0) {
+      localStorage.removeItem(`${LOCAL_WIPED_GROUPS_PREFIX}${profileCode}`);
+    } else {
+      localStorage.setItem(`${LOCAL_WIPED_GROUPS_PREFIX}${profileCode}`, JSON.stringify(cutoffs));
+    }
   } catch {
     // Ignore storage errors
   }
@@ -253,18 +317,24 @@ function toDecryptedContent(msg: ChatMessage): DecryptedMessageContent {
   };
 }
 
-function readStoredProfile(): UserProfile | null {
+function readStoredProfile(allowLocalFallback = false): UserProfile | null {
   try {
-    const raw = sessionStorage.getItem(SESSION_PROFILE_KEY);
+    const raw =
+      sessionStorage.getItem(SESSION_PROFILE_KEY) ??
+      (allowLocalFallback ? localStorage.getItem(LOCAL_ACTIVE_PROFILE_KEY) : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as UserProfile;
     if (parsed?.name && parsed?.code && isValidFriendCode(parsed.code)) {
-      return {
+      const normalized: UserProfile = {
         name: String(parsed.name).trim().slice(0, 40),
         code: parsed.code,
         avatar: sanitizeAvatarValue(parsed.avatar),
         mood: sanitizeMood(parsed.mood),
       };
+      if (allowLocalFallback && !sessionStorage.getItem(SESSION_PROFILE_KEY)) {
+        sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(normalized));
+      }
+      return normalized;
     }
     return null;
   } catch {
@@ -272,12 +342,30 @@ function readStoredProfile(): UserProfile | null {
   }
 }
 
+function persistStoredProfile(profile: UserProfile | null): void {
+  try {
+    if (profile) {
+      const serialized = JSON.stringify(profile);
+      sessionStorage.setItem(SESSION_PROFILE_KEY, serialized);
+      localStorage.setItem(LOCAL_ACTIVE_PROFILE_KEY, serialized);
+    } else {
+      sessionStorage.removeItem(SESSION_PROFILE_KEY);
+      localStorage.removeItem(LOCAL_ACTIVE_PROFILE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function readStoredAuth(
-  hasProfile: boolean
+  hasProfile: boolean,
+  allowLocalFallback = false
 ): { accountCode: string | null; authToken: string | null } {
   if (!hasProfile) return { accountCode: null, authToken: null };
   try {
-    const raw = sessionStorage.getItem(SESSION_AUTH_KEY);
+    const raw =
+      sessionStorage.getItem(SESSION_AUTH_KEY) ??
+      (allowLocalFallback ? localStorage.getItem(LOCAL_ACTIVE_AUTH_KEY) : null);
     if (!raw) return { accountCode: null, authToken: null };
     const parsed = JSON.parse(raw) as { accountCode?: unknown; authToken?: unknown };
     const accountCode =
@@ -289,6 +377,9 @@ function readStoredAuth(
         ? parsed.authToken.trim()
         : null;
     if (!accountCode || !authToken) return { accountCode: null, authToken: null };
+    if (allowLocalFallback && !sessionStorage.getItem(SESSION_AUTH_KEY)) {
+      sessionStorage.setItem(SESSION_AUTH_KEY, JSON.stringify({ accountCode, authToken }));
+    }
     return { accountCode, authToken };
   } catch {
     return { accountCode: null, authToken: null };
@@ -298,19 +389,27 @@ function readStoredAuth(
 function persistStoredAuth(accountCode: string | null, authToken: string | null): void {
   try {
     if (accountCode && authToken) {
-      sessionStorage.setItem(SESSION_AUTH_KEY, JSON.stringify({ accountCode, authToken }));
+      const serialized = JSON.stringify({ accountCode, authToken });
+      sessionStorage.setItem(SESSION_AUTH_KEY, serialized);
+      localStorage.setItem(LOCAL_ACTIVE_AUTH_KEY, serialized);
     } else {
       sessionStorage.removeItem(SESSION_AUTH_KEY);
+      localStorage.removeItem(LOCAL_ACTIVE_AUTH_KEY);
     }
   } catch {
     // Ignore storage errors
   }
 }
 
-function readStoredThreads(profileCode: string | null): Record<string, ChatThread> {
+function readStoredThreads(
+  profileCode: string | null,
+  allowLocalFallback = false
+): Record<string, ChatThread> {
   if (!profileCode || !isValidFriendCode(profileCode)) return {};
   try {
-    const raw = sessionStorage.getItem(`${SESSION_THREADS_PREFIX}${profileCode}`);
+    const raw =
+      sessionStorage.getItem(`${SESSION_THREADS_PREFIX}${profileCode}`) ??
+      (allowLocalFallback ? localStorage.getItem(`${LOCAL_THREADS_PREFIX}${profileCode}`) : null);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, ChatThread>;
     if (!parsed || typeof parsed !== 'object') return {};
@@ -344,9 +443,12 @@ function persistStoredThreads(profileCode: string, threads: Record<string, ChatT
       directThreads[code] = thread;
     }
   }
-  const key = `${SESSION_THREADS_PREFIX}${profileCode}`;
+  const sessionKey = `${SESSION_THREADS_PREFIX}${profileCode}`;
+  const localKey = `${LOCAL_THREADS_PREFIX}${profileCode}`;
   try {
-    sessionStorage.setItem(key, JSON.stringify(directThreads));
+    const serialized = JSON.stringify(directThreads);
+    sessionStorage.setItem(sessionKey, serialized);
+    localStorage.setItem(localKey, serialized);
   } catch {
     // Strip large audio data URLs on quota overflow so text/contacts still persist
     try {
@@ -359,7 +461,9 @@ function persistStoredThreads(profileCode: string, threads: Record<string, ChatT
           ),
         };
       }
-      sessionStorage.setItem(key, JSON.stringify(compact));
+      const compactSerialized = JSON.stringify(compact);
+      sessionStorage.setItem(sessionKey, compactSerialized);
+      localStorage.setItem(localKey, compactSerialized);
     } catch {
       // Ignore storage errors
     }
@@ -493,13 +597,16 @@ function applyReaction(
 
 export default function App() {
   const [initialBootData] = useState(() => {
-    const storedProfile = readStoredProfile();
-    const storedAuth = readStoredAuth(Boolean(storedProfile));
-    const storedThreads = readStoredThreads(storedProfile?.code ?? null);
+    const initialInviteToken = extractInitialGroupInviteToken();
+    const allowLocalRestore = Boolean(initialInviteToken);
+    const storedProfile = readStoredProfile(allowLocalRestore);
+    const storedAuth = readStoredAuth(Boolean(storedProfile), allowLocalRestore);
+    const storedThreads = readStoredThreads(storedProfile?.code ?? null, allowLocalRestore);
     const storedActiveChat = readStoredActiveChat(storedProfile?.code ?? null, storedThreads);
     const storedScheduled = readStoredScheduled(storedProfile?.code ?? null);
-    const storedBlocked = readStoredBlockedCodes(storedProfile?.code ?? null);
+    const storedBlocked = readStoredBlockedCodes(storedProfile?.code ?? null, allowLocalRestore);
     return {
+      initialInviteToken,
       storedProfile,
       storedAuth,
       storedThreads,
@@ -549,21 +656,9 @@ export default function App() {
   const [isInternetConnected, setIsInternetConnected] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
-  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    try {
-      const url = new URL(window.location.href);
-      const rawToken = url.searchParams.get('groupInvite')?.trim() ?? '';
-      if (isValidGroupInviteToken(rawToken)) {
-        url.searchParams.delete('groupInvite');
-        window.history.replaceState({}, document.title, url.toString());
-        return rawToken;
-      }
-    } catch {
-      // Ignore malformed browser URL
-    }
-    return null;
-  });
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(
+    () => initialBootData.initialInviteToken
+  );
   const [pendingInvitePreview, setPendingInvitePreview] =
     useState<GroupInvitePreview | null>(null);
   const [pendingInviteError, setPendingInviteError] = useState<string | null>(null);
@@ -592,6 +687,9 @@ export default function App() {
   );
   const deletedForMeRef = useRef<Set<string>>(
     readStoredDeletedForMeIds(initialBootData.storedProfile?.code ?? null)
+  );
+  const wipedGroupCutoffsRef = useRef<Record<string, number>>(
+    readStoredWipedGroupCutoffs(initialBootData.storedProfile?.code ?? null)
   );
   const sendEncryptedDirectMessageRef = useRef<
     ((targetCode: string, message: ChatMessage) => Promise<void>) | null
@@ -767,6 +865,7 @@ export default function App() {
   useEffect(() => {
     profileRef.current = profile;
     deletedForMeRef.current = readStoredDeletedForMeIds(profile?.code ?? null);
+    wipedGroupCutoffsRef.current = readStoredWipedGroupCutoffs(profile?.code ?? null);
   }, [profile]);
 
   useEffect(() => {
@@ -899,11 +998,7 @@ export default function App() {
             };
             profileRef.current = nextProfile;
             setProfile(nextProfile);
-            try {
-              sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
-            } catch {
-              // Ignore storage errors
-            }
+            persistStoredProfile(nextProfile);
             transportRef.current?.updateProfile(nextProfile);
           }
           if (Array.isArray(account.blockedCodes)) {
@@ -1260,6 +1355,10 @@ export default function App() {
     async (group: GroupRoomRecord) => {
       const currentProfile = profileRef.current;
       if (!currentProfile) return;
+      const wipedCutoff = wipedGroupCutoffsRef.current[group.id] ?? 0;
+      if (wipedCutoff > 0 && group.lastActivity <= wipedCutoff) {
+        return;
+      }
       const identity = await getOrInitE2EEIdentity(currentProfile.code).catch(() => null);
 
       setThreads((prev) => ({
@@ -2633,7 +2732,11 @@ export default function App() {
     }
 
     if (event.type === 'groups_sync') {
-      const incomingGroups = Array.isArray(event.groups) ? event.groups : [];
+      const rawGroups = Array.isArray(event.groups) ? event.groups : [];
+      const incomingGroups = rawGroups.filter((group) => {
+        const cutoff = wipedGroupCutoffsRef.current[group.id] ?? 0;
+        return cutoff === 0 || group.lastActivity > cutoff;
+      });
       const activeCode = activeChatCodeRef.current;
       if (
         activeCode &&
@@ -3277,10 +3380,55 @@ export default function App() {
       setPendingInviteError(null);
       void hydrateGroupWithDecryption(data.group);
       setActiveChatCode(data.group.id);
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          const ch = new BroadcastChannel(INVITE_BROADCAST_CHANNEL);
+          ch.postMessage({
+            type: 'group_joined',
+            friendCode: targetProfile.code,
+            group: data.group,
+          });
+          ch.close();
+        } catch {
+          // Ignore BroadcastChannel errors
+        }
+      }
       return data.group;
     },
     [hydrateGroupWithDecryption]
   );
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel(INVITE_BROADCAST_CHANNEL);
+      channel.onmessage = (ev: MessageEvent) => {
+        const msg = ev.data as {
+          type?: string;
+          friendCode?: string;
+          group?: GroupRoomRecord;
+        } | null;
+        if (
+          msg?.type === 'group_joined' &&
+          msg.friendCode &&
+          msg.group &&
+          profileRef.current?.code === msg.friendCode
+        ) {
+          void hydrateGroupWithDecryption(msg.group);
+        }
+      };
+    } catch {
+      return;
+    }
+    return () => {
+      try {
+        channel?.close();
+      } catch {
+        // Ignore close errors
+      }
+    };
+  }, [hydrateGroupWithDecryption]);
 
   useEffect(() => {
     if (!pendingInviteToken) {
@@ -3393,10 +3541,20 @@ export default function App() {
       setAuthToken(null);
       persistStoredAuth(null, null);
     }
-    try {
-      sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(normalizedProfile));
-    } catch {
-      // Ignore storage errors
+    persistStoredProfile(normalizedProfile);
+    if (normalizedProfile.avatar && !normalizedProfile.avatar.startsWith('preset:')) {
+      const targetCode = normalizedProfile.code;
+      const originalAvatar = normalizedProfile.avatar;
+      void shrinkAvatarDataUrlTo192(originalAvatar).then((shrunkAvatar) => {
+        if (!shrunkAvatar || shrunkAvatar === originalAvatar) return;
+        const current = profileRef.current;
+        if (!current || current.code !== targetCode || current.avatar !== originalAvatar) return;
+        const updatedProfile: UserProfile = { ...current, avatar: shrunkAvatar };
+        profileRef.current = updatedProfile;
+        setProfile(updatedProfile);
+        persistStoredProfile(updatedProfile);
+        transportRef.current?.updateProfile(updatedProfile);
+      });
     }
 
     if (pendingInviteToken && !pendingInviteError) {
@@ -3436,6 +3594,7 @@ export default function App() {
     setAccountCode(null);
     setAuthToken(null);
     persistStoredAuth(null, null);
+    persistStoredProfile(null);
     setProfile(null);
     setThreads({});
     setScheduledMessages([]);
@@ -3445,18 +3604,77 @@ export default function App() {
     setBlockedCodes([]);
     setActiveChatCode(null);
     try {
-      sessionStorage.removeItem(SESSION_PROFILE_KEY);
       if (leavingCode) {
         sessionStorage.removeItem(`${SESSION_THREADS_PREFIX}${leavingCode}`);
         sessionStorage.removeItem(`${SESSION_ACTIVE_CHAT_PREFIX}${leavingCode}`);
         sessionStorage.removeItem(`${SESSION_SCHEDULED_PREFIX}${leavingCode}`);
         sessionStorage.removeItem(`${SESSION_BLOCKED_PREFIX}${leavingCode}`);
+        localStorage.removeItem(`${LOCAL_THREADS_PREFIX}${leavingCode}`);
+        localStorage.removeItem(`${LOCAL_BLOCKED_PREFIX}${leavingCode}`);
       }
       sessionStorage.setItem(SESSION_AUTO_MESSAGE_KEY, JSON.stringify(resetAuto));
+      localStorage.removeItem(LOCAL_ACTIVE_AUTO_KEY);
     } catch {
       // Ignore storage errors
     }
   };
+
+  const handleWipeAllChats = useCallback(() => {
+    const currentCode = profileRef.current?.code;
+    const now = Date.now();
+    endCall(true);
+    clearAllTypingTimers();
+    clearDecryptedBlobUrlCache();
+    autoRepliedPeersRef.current.clear();
+    sentReadReceiptIdsRef.current.clear();
+
+    const currentScheduled = scheduledMessagesRef.current;
+    for (const item of currentScheduled) {
+      transportRef.current?.send({
+        type: 'cancel_scheduled_message',
+        id: item.id,
+      });
+    }
+
+    const currentThreads = threadsRef.current;
+    const nextWipedCutoffs: Record<string, number> = { ...wipedGroupCutoffsRef.current };
+    for (const thread of Object.values(currentThreads)) {
+      for (const msg of thread.messages) {
+        deletedForMeRef.current.add(msg.id);
+      }
+      if (thread.isGroup) {
+        nextWipedCutoffs[thread.code] = Math.max(now, thread.lastActivity);
+      }
+    }
+    wipedGroupCutoffsRef.current = nextWipedCutoffs;
+
+    threadsRef.current = {};
+    activeChatCodeRef.current = null;
+    scheduledMessagesRef.current = [];
+    incomingRequestsRef.current = [];
+
+    setThreads({});
+    setActiveChatCode(null);
+    setScheduledMessages([]);
+    setScheduleNotice(null);
+    setIncomingRequests([]);
+
+    try {
+      if (currentCode) {
+        sessionStorage.removeItem(`${SESSION_THREADS_PREFIX}${currentCode}`);
+        sessionStorage.removeItem(`${SESSION_ACTIVE_CHAT_PREFIX}${currentCode}`);
+        sessionStorage.removeItem(`${SESSION_SCHEDULED_PREFIX}${currentCode}`);
+        localStorage.removeItem(`${LOCAL_THREADS_PREFIX}${currentCode}`);
+        persistStoredDeletedForMeIds(currentCode, deletedForMeRef.current);
+        persistStoredWipedGroupCutoffs(currentCode, nextWipedCutoffs);
+        clearChatCategoryAssignmentsStorage(currentCode);
+      }
+      localStorage.removeItem('chatterlite_per_chat_settings_v1');
+      localStorage.removeItem('chatterlite_quick_messages_by_chat_v1');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [clearAllTypingTimers, endCall]);
 
   const handleUpdateProfile = useCallback(
     async (updates: { name: string; avatar?: string; mood?: string }) => {
@@ -3465,6 +3683,15 @@ export default function App() {
       const cleanedName = updates.name.trim().slice(0, 40) || current.name;
       const cleanedAvatar = sanitizeAvatarValue(updates.avatar);
       const cleanedMood = 'mood' in updates ? sanitizeMood(updates.mood) : current.mood;
+
+      const checkAvatar = Boolean(cleanedAvatar && !cleanedAvatar.startsWith('preset:'));
+      const mod = await moderateContentWithQuinn({
+        name: cleanedName,
+        avatar: checkAvatar ? cleanedAvatar : undefined,
+      });
+      if (!mod.allowed) {
+        throw new Error(mod.reason || 'Profile blocked by Quinn safety moderation.');
+      }
 
       if (authTokenRef.current) {
         const res = await fetch('/api/auth/account', {
@@ -3493,12 +3720,7 @@ export default function App() {
       };
       profileRef.current = nextProfile;
       setProfile(nextProfile);
-
-      try {
-        sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
-      } catch {
-        // Ignore storage errors
-      }
+      persistStoredProfile(nextProfile);
 
       transportRef.current?.updateProfile(nextProfile);
     },
@@ -3646,11 +3868,7 @@ export default function App() {
         setProfile(nextProfile);
         setScheduledMessages(readStoredScheduled(nextCode));
         void getOrInitE2EEIdentity(nextCode).catch(() => {});
-        try {
-          sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
-        } catch {
-          // Ignore storage errors
-        }
+        persistStoredProfile(nextProfile);
       } else if (
         nextName !== current.name ||
         nextAvatar !== current.avatar ||
@@ -3658,11 +3876,7 @@ export default function App() {
       ) {
         profileRef.current = nextProfile;
         setProfile(nextProfile);
-        try {
-          sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify(nextProfile));
-        } catch {
-          // Ignore storage errors
-        }
+        persistStoredProfile(nextProfile);
         transportRef.current?.updateProfile(nextProfile);
       }
     },
@@ -4035,6 +4249,7 @@ export default function App() {
       }
       await hydrateGroupWithDecryption(data.group);
       setActiveChatCode(data.group.id);
+      return data.group.id;
     },
     [
       buildGroupHeaders,
@@ -5720,7 +5935,9 @@ export default function App() {
             onCreateGroupInvite={handleCreateGroupInvite}
             onRevokeGroupInvite={handleRevokeGroupInvite}
             onJoinGroupByInvite={handleJoinGroupByInvite}
+            onOpenGroupInvite={(token) => setPendingInviteToken(token)}
             onLeaveSession={handleLeaveSession}
+            onWipeAllChats={handleWipeAllChats}
             accountCode={accountCode}
             authToken={authToken}
             onAccountAuthenticated={(account, token) => {
@@ -5750,6 +5967,7 @@ export default function App() {
             isAlreadyMember={Boolean(
               pendingInvitePreview && threads[pendingInvitePreview.groupId]
             )}
+            currentProfile={profile}
             onDismiss={() => {
               setPendingInviteToken(null);
               setPendingInvitePreview(null);

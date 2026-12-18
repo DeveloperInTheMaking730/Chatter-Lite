@@ -7,6 +7,7 @@ interface JoinGroupInviteModalProps {
   invite: GroupInvitePreview | null;
   error: string | null;
   isAlreadyMember: boolean;
+  currentProfile?: { name: string; code: string } | null;
   onDismiss: () => void;
   onJoin: (token: string) => Promise<void>;
   onOpenExisting?: (groupId: string) => void;
@@ -16,6 +17,7 @@ export function JoinGroupInviteModal({
   invite,
   error: initialError,
   isAlreadyMember,
+  currentProfile,
   onDismiss,
   onJoin,
   onOpenExisting,
@@ -114,10 +116,20 @@ export function JoinGroupInviteModal({
                 {invite.memberCount} member{invite.memberCount === 1 ? '' : 's'}
                 {isAlreadyMember ? ' · You are already a member' : ''}
               </p>
-              <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700">
-                <History className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                <span>History: {formatHistoryPolicyLabel(invite.historyPolicy)}</span>
-              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <p className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700">
+                  <History className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                  <span>History: {formatHistoryPolicyLabel(invite.historyPolicy)}</span>
+                </p>
+                {currentProfile && (
+                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50/90 px-2.5 py-1 text-[11px] font-medium text-blue-700 ring-1 ring-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:ring-blue-800/70">
+                    <span>
+                      Joining as <span className="font-semibold">{currentProfile.name}</span>{' '}
+                      <span className="font-mono tabular-nums">({currentProfile.code})</span>
+                    </span>
+                  </p>
+                )}
+              </div>
             </div>
           ) : null}
 

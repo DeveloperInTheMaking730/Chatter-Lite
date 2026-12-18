@@ -1,4 +1,5 @@
 import type { QuinnAutomationSettings } from '../types/chat';
+import { hasExplicitLocalUsernameViolation } from './moderation';
 
 export const QUINN_SETTINGS_STORAGE_KEY = 'chatter_lite_quinn_controls_v1';
 
@@ -69,6 +70,8 @@ export interface QuinnModerationResponse {
   skipped?: boolean;
 }
 
+const MODERATION_REQUEST_TIMEOUT_MS = 10_000;
+
 export async function moderateContentWithQuinn(params: {
   name?: string;
   avatar?: string;
@@ -80,25 +83,53 @@ export async function moderateContentWithQuinn(params: {
   if (typeof params.avatar === 'string' && params.avatar.trim()) {
     payload.avatar = params.avatar.trim();
   }
+  if (payload.name) {
+    const localReason = hasExplicitLocalUsernameViolation(payload.name);
+    if (localReason) {
+      return {
+        allowed: false,
+        category: '18+/offensive',
+        reason: localReason,
+      };
+    }
+  }
   if (!payload.name && !payload.avatar) {
     return { allowed: true };
   }
 
-  const res = await fetch('/api/quinn/moderate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  const controller = new AbortController();
+  const timeoutId =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), MODERATION_REQUEST_TIMEOUT_MS)
+      : undefined;
 
-  const data = (await res.json().catch(() => ({}))) as QuinnModerationResponse & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Quinn safety check could not be completed.');
+  try {
+    const res = await fetch('/api/quinn/moderate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    const data = (await res.json().catch(() => ({}))) as QuinnModerationResponse & { error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || 'Quinn safety check could not be completed.');
+    }
+
+    return {
+      allowed: data.allowed !== false,
+      reason: data.reason,
+      category: data.category,
+      skipped: data.skipped,
+    };
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Safety check timed out. Please try signing in again.');
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(timeoutId);
+    }
   }
-
-  return {
-    allowed: data.allowed !== false,
-    reason: data.reason,
-    category: data.category,
-    skipped: data.skipped,
-  };
 }

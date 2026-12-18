@@ -46,6 +46,7 @@ import { ScreenAreaPicker } from './ScreenAreaPicker';
 import { EmojiPicker } from './EmojiPicker';
 import { UserAvatar } from './UserAvatar';
 import { unlockCallAudioPlayback } from '../lib/callAudio';
+import { AnimatedEmoji } from '../lib/emojiAnim';
 
 const CALL_REACTIONS = ['👍', '❤️', '😂', '👏', '🎉', '🔥', '😮', '🙌'];
 const VIDEO_AUTO_MINIMIZE_STORAGE_KEY = 'chatterlite_video_auto_minimize_v1';
@@ -2378,7 +2379,11 @@ export function CallOverlay({
                   }`}
                 >
                   <div className="animate-call-reaction-fade flex flex-col items-center gap-1 will-change-[transform,opacity]">
-                    <span className="text-4xl leading-none select-none">{reaction.emoji}</span>
+                    <AnimatedEmoji
+                      emoji={reaction.emoji}
+                      variant="call"
+                      className="text-4xl leading-none select-none"
+                    />
                     <span className="rounded-lg bg-slate-950/85 px-2 py-0.5 text-[11px] font-medium text-white shadow-md">
                       {reaction.senderName}
                     </span>
@@ -2876,15 +2881,15 @@ export function CallOverlay({
                       aria-label="Choose a call reaction"
                       className="animate-popover-enter flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-900/95 p-2 shadow-2xl backdrop-blur-xl sm:flex-nowrap"
                     >
-                    {CALL_REACTIONS.map((emoji) => (
+                    {CALL_REACTIONS.map((emoji, idx) => (
                       <button
                         key={emoji}
                         type="button"
                         role="menuitem"
                         onClick={() => onSendReaction(emoji)}
-                        className="flex h-10 w-10 items-center justify-center rounded-xl text-lg transition-transform hover:scale-115 hover:bg-white/15 sm:h-9 sm:w-9"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl text-lg transition-colors hover:bg-white/15 sm:h-9 sm:w-9"
                       >
-                        {emoji}
+                        <AnimatedEmoji emoji={emoji} variant="picker" delayMs={idx * 75} />
                       </button>
                     ))}
                     <button

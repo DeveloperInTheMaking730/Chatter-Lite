@@ -30,6 +30,9 @@ export interface EncryptedFileMeta {
   mime: string;
   name: string;
   kind: 'image' | 'video' | 'file';
+  compression?: 'gzip';
+  originalSize?: number;
+  compressedSize?: number;
 }
 
 export interface E2EEEnvelope {

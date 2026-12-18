@@ -16,6 +16,7 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
+import { AnimatedEmoji } from '../lib/emojiAnim';
 import { BUILTIN_EMOJI_CATALOG, EMOJI_GROUP_LABELS } from '../lib/emojiData';
 import type { EmojiCategoryId, EmojiItem } from '../types/chat';
 
@@ -477,7 +478,7 @@ export function EmojiPicker({
         ) : (
           <div key={effectiveCategory} className="animate-panel-enter space-y-2.5">
             <div className="grid grid-cols-7 gap-1 sm:grid-cols-8">
-              {visibleEmojis.map((emoji) => (
+              {visibleEmojis.map((emoji, idx) => (
                 <button
                   key={`${emoji.slug}-${emoji.character}`}
                   type="button"
@@ -486,13 +487,17 @@ export function EmojiPicker({
                   onFocus={() => setHoveredEmoji(emoji)}
                   title={emoji.name}
                   aria-label={emoji.name}
-                  className={`flex h-10 w-full items-center justify-center rounded-lg text-xl leading-none transition-transform hover:scale-110 sm:h-9 ${
+                  className={`flex h-10 w-full items-center justify-center rounded-lg text-xl leading-none transition-colors sm:h-9 ${
                     isDarkSurface
                       ? 'hover:bg-white/15 focus:bg-white/15'
                       : 'hover:bg-slate-100 focus:bg-slate-100 dark:hover:bg-slate-800 dark:focus:bg-slate-800'
                   }`}
                 >
-                  {emoji.character}
+                  <AnimatedEmoji
+                    emoji={emoji.character}
+                    variant="picker"
+                    delayMs={(idx % 16) * 75}
+                  />
                 </button>
               ))}
             </div>
@@ -528,7 +533,11 @@ export function EmojiPicker({
       >
         {activePreview ? (
           <div className="flex min-w-0 items-center gap-2">
-            <span className="text-lg leading-none shrink-0">{activePreview.character}</span>
+            <AnimatedEmoji
+              emoji={activePreview.character}
+              variant="reaction"
+              className="text-lg leading-none shrink-0"
+            />
             <span
               className={`truncate capitalize ${
                 isDarkSurface ? 'text-slate-300' : 'text-slate-600 dark:text-slate-300'

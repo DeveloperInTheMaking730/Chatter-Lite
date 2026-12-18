@@ -108,6 +108,8 @@ export const createStarCatcher: GameFactory = (api: GameApi): GameInstance => {
 
   let bowlX = W / 2;
   let targetX = W / 2;
+  let bowlVx = 0;
+  let pointerControl = false;
   let leftHeld = false;
   let rightHeld = false;
 
@@ -127,6 +129,11 @@ export const createStarCatcher: GameFactory = (api: GameApi): GameInstance => {
   const difficulty = () => caught * 0.1 + elapsed / 35;
   const level = () => Math.floor(difficulty()) + 1;
   const bowlWidth = () => Math.max(20, 30 - Math.floor(difficulty()));
+  /** Small forward inertia appears on harder levels (Lv 3+) and ramps up slowly. */
+  const inertiaStrength = () => {
+    const d = difficulty();
+    return d >= 2 ? clamp(0.14 + (d - 2) * 0.085, 0, 1) : 0;
+  };
 
   api.setInfo('Level 1');
 
@@ -166,14 +173,22 @@ export const createStarCatcher: GameFactory = (api: GameApi): GameInstance => {
 
   return {
     pointerMove(x) {
+      pointerControl = true;
       targetX = x;
     },
     pointerDown(x) {
+      pointerControl = true;
       targetX = x;
     },
     keyDown(code) {
-      if (code === 'ArrowLeft' || code === 'KeyA') leftHeld = true;
-      if (code === 'ArrowRight' || code === 'KeyD') rightHeld = true;
+      if (code === 'ArrowLeft' || code === 'KeyA') {
+        pointerControl = false;
+        leftHeld = true;
+      }
+      if (code === 'ArrowRight' || code === 'KeyD') {
+        pointerControl = false;
+        rightHeld = true;
+      }
     },
     keyUp(code) {
       if (code === 'ArrowLeft' || code === 'KeyA') leftHeld = false;
@@ -189,6 +204,7 @@ export const createStarCatcher: GameFactory = (api: GameApi): GameInstance => {
 
       const d = difficulty();
       const currentLevel = level();
+      const inertia = inertiaStrength();
       if (currentLevel !== lastLevel) {
         if (lastLevel !== 0) {
           bannerText = `LEVEL ${currentLevel}`;
@@ -196,16 +212,56 @@ export const createStarCatcher: GameFactory = (api: GameApi): GameInstance => {
           api.sfx('levelup');
         }
         lastLevel = currentLevel;
-        api.setInfo(`Level ${currentLevel}`);
+        api.setInfo(inertia > 0 ? `Level ${currentLevel} · Drift` : `Level ${currentLevel}`);
       }
 
-      // Bowl movement: keys nudge the target, then the bowl glides toward it.
-      const keyDir = (rightHeld ? 1 : 0) - (leftHeld ? 1 : 0);
-      if (keyDir !== 0) targetX += keyDir * BOWL_KEY_SPEED * dt;
+      // Bowl movement: crisp on early levels; subtle forward inertia drift appears and grows slowly on harder levels.
       const halfBowl = bowlWidth() / 2;
-      targetX = clamp(targetX, halfBowl, W - halfBowl);
-      const follow = 1 - Math.pow(0.0005, dt);
-      bowlX += (targetX - bowlX) * follow;
+      const keyDir = (rightHeld ? 1 : 0) - (leftHeld ? 1 : 0);
+
+      if (inertia <= 0) {
+        const prevX = bowlX;
+        if (keyDir !== 0) targetX += keyDir * BOWL_KEY_SPEED * dt;
+        targetX = clamp(targetX, halfBowl, W - halfBowl);
+        const follow = 1 - Math.pow(0.0005, dt);
+        bowlX += (targetX - bowlX) * follow;
+        bowlVx = dt > 0 ? (bowlX - prevX) / dt : 0;
+      } else if (!pointerControl) {
+        if (keyDir !== 0) {
+          const desiredVx = keyDir * BOWL_KEY_SPEED;
+          const accelBlend = 1 - Math.exp(-16 * dt);
+          bowlVx += (desiredVx - bowlVx) * accelBlend;
+        } else {
+          // Lower friction as inertia increases so releasing a key carries slightly farther forward
+          const friction = 34 - inertia * 25.5;
+          bowlVx *= Math.exp(-friction * dt);
+          if (Math.abs(bowlVx) < 2) bowlVx = 0;
+        }
+        bowlX += bowlVx * dt;
+        if (bowlX <= halfBowl) {
+          bowlX = halfBowl;
+          if (bowlVx < 0) bowlVx = 0;
+        } else if (bowlX >= W - halfBowl) {
+          bowlX = W - halfBowl;
+          if (bowlVx > 0) bowlVx = 0;
+        }
+        targetX = bowlX;
+      } else {
+        targetX = clamp(targetX, halfBowl, W - halfBowl);
+        // Underdamped spring on harder levels creates subtle forward momentum past quick pointer stops
+        const stiffness = 195 - inertia * 85;
+        const damping = 2 * Math.sqrt(stiffness) * (1 - inertia * 0.42);
+        const accel = (targetX - bowlX) * stiffness - bowlVx * damping;
+        bowlVx += accel * dt;
+        bowlX += bowlVx * dt;
+        if (bowlX <= halfBowl) {
+          bowlX = halfBowl;
+          if (bowlVx < 0) bowlVx = 0;
+        } else if (bowlX >= W - halfBowl) {
+          bowlX = W - halfBowl;
+          if (bowlVx > 0) bowlVx = 0;
+        }
+      }
 
       // Spawning
       starTimer -= dt;

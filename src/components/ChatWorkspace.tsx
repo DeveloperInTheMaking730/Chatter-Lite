@@ -31,6 +31,7 @@ import {
   Eye,
   EyeOff,
   FileUp,
+  FolderKanban,
   Forward,
   Grid3X3,
   History,
@@ -38,6 +39,7 @@ import {
   ImagePlus,
   Italic,
   KeyRound,
+  Layers,
   ListFilter,
   Lock,
   LogOut,
@@ -86,11 +88,26 @@ import {
 } from '../lib/callNotifications';
 import {
   CHATLOC_PRIVACY_NOTICE,
+  evaluateChatLocSample,
   fetchQuinnGoInsights,
   getOneShotCurrentPosition,
-  haversineDistanceMeters,
+  type ChatLocMovementFilterState,
 } from '../lib/chatLoc';
+import {
+  CATEGORY_COLOR_META,
+  clearChatCategoryAssignmentsStorage,
+  createCustomCategoryId,
+  getAllChatCategories,
+  getCategoriesForScope,
+  persistChatCategoryPreferences,
+  readChatCategoryPreferences,
+  type CategoryColorId,
+  type CategoryScope,
+  type ChatCategory,
+  type ChatCategoryPreferences,
+} from '../lib/chatCategories';
 import { computeSafetyFingerprint, encryptFileForUpload } from '../lib/e2ee';
+import { renderTextWithAnimatedEmojis } from '../lib/emojiAnim';
 import { downloadChatExport } from '../lib/exportChat';
 import {
   copyTextToClipboard,
@@ -102,7 +119,11 @@ import {
   formatHistoryPolicyLabel,
   timestampToDateInputValue,
 } from '../lib/groupInvite';
-import { compressImageForChat, formatReadableBytes } from '../lib/imageCompression';
+import {
+  compressImageForChat,
+  formatReadableBytes,
+  inferImageMimeType,
+} from '../lib/imageCompression';
 import {
   getRingtoneById,
   startCallRingLoop,
@@ -145,6 +166,7 @@ import { CreatePollModal } from './CreatePollModal';
 import { EmojiPicker } from './EmojiPicker';
 import { GifMemePicker } from './GifMemePicker';
 import { GroupInviteModal } from './GroupInviteModal';
+import { ManageCategoriesModal } from './ManageCategoriesModal';
 import { getQuotedSnippet, MessageBubble } from './MessageBubble';
 import { MoodBubble } from './MoodBubble';
 import { NumericKeypad } from './NumericKeypad';
@@ -345,7 +367,8 @@ interface ChatWorkspaceProps {
     memberCodes: string[];
     memberNames: Record<string, string>;
     historyPolicy?: GroupHistoryPolicy;
-  }) => Promise<void>;
+    categoryId?: string;
+  }) => Promise<string | void>;
   onAddGroupMembers: (
     groupId: string,
     payload: {
@@ -370,7 +393,9 @@ interface ChatWorkspaceProps {
   ) => Promise<GroupInviteRecord>;
   onRevokeGroupInvite: (groupId: string) => Promise<void>;
   onJoinGroupByInvite: (token: string) => Promise<void>;
+  onOpenGroupInvite?: (token: string) => void;
   onLeaveSession: () => void;
+  onWipeAllChats: () => void;
   accountCode: string | null;
   authToken: string | null;
   onAccountAuthenticated: (account: AuthenticatedAccount, token: string) => void;
@@ -468,7 +493,9 @@ export function ChatWorkspace({
   onCreateGroupInvite,
   onRevokeGroupInvite,
   onJoinGroupByInvite,
+  onOpenGroupInvite,
   onLeaveSession,
+  onWipeAllChats,
   accountCode,
   authToken,
   onAccountAuthenticated,
@@ -501,6 +528,13 @@ export function ChatWorkspace({
   const [quickMessagesByChat, setQuickMessagesByChat] = useState<Record<string, string[]>>(
     readQuickMessagesByChat
   );
+  const [categoryPrefs, setCategoryPrefs] = useState<ChatCategoryPreferences>(() =>
+    readChatCategoryPreferences(profile.code)
+  );
+  const [isManageCategoriesOpen, setIsManageCategoriesOpen] = useState(false);
+  const [newChatCategoryId, setNewChatCategoryId] = useState('');
+  const [profileMoodPeek, setProfileMoodPeek] = useState(0);
+  const [peerMoodPeek, setPeerMoodPeek] = useState(0);
   const [isSpaceRecordConfirmOpen, setIsSpaceRecordConfirmOpen] = useState(false);
 
   const activeChatOverride = activeChatCode ? perChatOverrides[activeChatCode] : undefined;
@@ -577,6 +611,14 @@ export function ChatWorkspace({
   const [isGeneratingAutoMsg, setIsGeneratingAutoMsg] = useState(false);
   const [quinnAutoError, setQuinnAutoError] = useState<string | null>(null);
   const [isPrivacyCurtainOn, setIsPrivacyCurtainOn] = useState(false);
+  const [isPanicConfirmOpen, setIsPanicConfirmOpen] = useState(false);
+  const [panicWipeNotice, setPanicWipeNotice] = useState<string | null>(null);
+  const [pendingGuardPermission, setPendingGuardPermission] = useState<
+    | { scope: 'all' }
+    | { scope: 'chat'; chatCode: string; chatName: string }
+    | null
+  >(null);
+  const [quickCycleIndex, setQuickCycleIndex] = useState<number | null>(null);
   const [autoSavedNotice, setAutoSavedNotice] = useState(false);
   const [mobileShowChats, setMobileShowChats] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -638,6 +680,7 @@ export function ChatWorkspace({
   const seenMsgThreadCodeRef = useRef<string | null>(activeChatCode);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const headerChatSearchInputRef = useRef<HTMLInputElement | null>(null);
   const messageRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const jumpHighlightTimerRef = useRef<number | null>(null);
   const friendCodeInputRef = useRef<HTMLInputElement | null>(null);
@@ -682,6 +725,14 @@ export function ChatWorkspace({
   const stopVoiceRecordingRef = useRef<() => void>(() => {});
   const cancelVoiceRecordingRef = useRef<() => void>(() => {});
   const mediaNoticeTimerRef = useRef<number | null>(null);
+  const panicNoticeTimerRef = useRef<number | null>(null);
+  const escapeSeqTimestampsRef = useRef<number[]>([]);
+  const shiftTapTimestampsRef = useRef<number[]>([]);
+  const shiftTapCandidateRef = useRef(false);
+  const executePanicWipeRef = useRef<() => void>(() => {});
+  const altTapCandidateRef = useRef(false);
+  const quickCycleIndexRef = useRef<number | null>(null);
+  quickCycleIndexRef.current = quickCycleIndex;
   const copiedMyCodeTimerRef = useRef<number | null>(null);
   const copiedMediaTimerRef = useRef<number | null>(null);
   const autoSavedTimerRef = useRef<number | null>(null);
@@ -696,6 +747,7 @@ export function ChatWorkspace({
     lastLng: number | null;
     trail: ChatLocationPoint[];
     latestLocation: ChatLocationData | null;
+    filterState: ChatLocMovementFilterState | null;
   } | null>(null);
   const onStartChatLocRef = useRef(onStartChatLoc);
   onStartChatLocRef.current = onStartChatLoc;
@@ -759,7 +811,9 @@ export function ChatWorkspace({
       !isMobileMenuOpen &&
       !isShareContactOpen &&
       !isE2EEPopoverOpen &&
-      !previewImage
+      !previewImage &&
+      !isPanicConfirmOpen &&
+      !pendingGuardPermission
     ) {
       return;
     }
@@ -826,6 +880,8 @@ export function ChatWorkspace({
         setIsShareContactOpen(false);
         setIsE2EEPopoverOpen(false);
         setPreviewImage(null);
+        setIsPanicConfirmOpen(false);
+        setPendingGuardPermission(null);
       }
     };
     window.addEventListener('pointerdown', handlePointerDown);
@@ -851,6 +907,8 @@ export function ChatWorkspace({
     isShareContactOpen,
     isE2EEPopoverOpen,
     previewImage,
+    isPanicConfirmOpen,
+    pendingGuardPermission,
   ]);
 
   useLayoutEffect(() => {
@@ -908,6 +966,147 @@ export function ChatWorkspace({
     return () => cancelAnimationFrame(raf);
   }, [messageContextMenu, contextMenuCoords]);
 
+  useEffect(() => {
+    setCategoryPrefs(readChatCategoryPreferences(profile.code));
+  }, [profile.code]);
+
+  const allCategories = useMemo(
+    () => getAllChatCategories(categoryPrefs.customCategories),
+    [categoryPrefs.customCategories]
+  );
+
+  const categoryById = useMemo(() => {
+    const map: Record<string, ChatCategory> = {};
+    for (const cat of allCategories) {
+      map[cat.id] = cat;
+    }
+    return map;
+  }, [allCategories]);
+
+  const contactCategoryOptions = useMemo(
+    () => getCategoriesForScope(allCategories, 'contacts').map((c) => ({ id: c.id, name: c.name })),
+    [allCategories]
+  );
+
+  const groupCategoryOptions = useMemo(
+    () => getCategoriesForScope(allCategories, 'groups').map((c) => ({ id: c.id, name: c.name })),
+    [allCategories]
+  );
+
+  const visibleSidebarCategories = useMemo(
+    () => getCategoriesForScope(allCategories, categoryPrefs.typeFilter),
+    [allCategories, categoryPrefs.typeFilter]
+  );
+
+  const updateCategoryPrefs = useCallback(
+    (updater: (prev: ChatCategoryPreferences) => ChatCategoryPreferences) => {
+      setCategoryPrefs((prev) => {
+        const next = updater(prev);
+        persistChatCategoryPreferences(profile.code, next);
+        return next;
+      });
+    },
+    [profile.code]
+  );
+
+  const handleAssignThreadCategory = useCallback(
+    (threadCode: string, categoryId: string | null) => {
+      updateCategoryPrefs((prev) => {
+        const nextAssignments = { ...prev.assignments };
+        if (categoryId) {
+          nextAssignments[threadCode] = categoryId;
+        } else {
+          delete nextAssignments[threadCode];
+        }
+        return { ...prev, assignments: nextAssignments };
+      });
+    },
+    [updateCategoryPrefs]
+  );
+
+  const handleCreateCategory = useCallback(
+    (name: string, color: CategoryColorId, appliesTo: CategoryScope): string => {
+      const id = createCustomCategoryId(name, allCategories);
+      const nextCat: ChatCategory = {
+        id,
+        name: name.trim().slice(0, 24),
+        color,
+        appliesTo,
+        builtIn: false,
+      };
+      updateCategoryPrefs((prev) => ({
+        ...prev,
+        customCategories: [...prev.customCategories, nextCat],
+      }));
+      return id;
+    },
+    [allCategories, updateCategoryPrefs]
+  );
+
+  const handleDeleteCustomCategory = useCallback(
+    (categoryId: string) => {
+      updateCategoryPrefs((prev) => {
+        const nextCustom = prev.customCategories.filter((c) => c.id !== categoryId);
+        const nextAssignments: Record<string, string> = {};
+        for (const [code, assigned] of Object.entries(prev.assignments)) {
+          if (assigned !== categoryId) {
+            nextAssignments[code] = assigned;
+          }
+        }
+        return {
+          ...prev,
+          customCategories: nextCustom,
+          assignments: nextAssignments,
+          categoryFilter: prev.categoryFilter === categoryId ? 'all' : prev.categoryFilter,
+        };
+      });
+    },
+    [updateCategoryPrefs]
+  );
+
+  const handleToggleSectionCollapse = useCallback(
+    (sectionKey: string) => {
+      updateCategoryPrefs((prev) => {
+        const exists = prev.collapsedSections.includes(sectionKey);
+        return {
+          ...prev,
+          collapsedSections: exists
+            ? prev.collapsedSections.filter((k) => k !== sectionKey)
+            : [...prev.collapsedSections, sectionKey],
+        };
+      });
+    },
+    [updateCategoryPrefs]
+  );
+
+  const handleTogglePinThread = useCallback(
+    (threadCode: string) => {
+      updateCategoryPrefs((prev) => {
+        const exists = prev.pinnedCodes.includes(threadCode);
+        return {
+          ...prev,
+          pinnedCodes: exists
+            ? prev.pinnedCodes.filter((c) => c !== threadCode)
+            : [threadCode, ...prev.pinnedCodes],
+        };
+      });
+    },
+    [updateCategoryPrefs]
+  );
+
+  const pinnedCodeSet = useMemo(
+    () => new Set(categoryPrefs.pinnedCodes),
+    [categoryPrefs.pinnedCodes]
+  );
+
+  const pinnedRankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    categoryPrefs.pinnedCodes.forEach((code, idx) => {
+      map.set(code, idx);
+    });
+    return map;
+  }, [categoryPrefs.pinnedCodes]);
+
   const sortedThreads = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return Object.values(threads)
@@ -915,8 +1114,79 @@ export function ChatWorkspace({
         if (!query) return true;
         return t.name.toLowerCase().includes(query) || t.code.toLowerCase().includes(query);
       })
-      .sort((a, b) => b.lastActivity - a.lastActivity);
-  }, [threads, searchQuery]);
+      .sort((a, b) => {
+        const aPinned = pinnedCodeSet.has(a.code);
+        const bPinned = pinnedCodeSet.has(b.code);
+        if (aPinned !== bPinned) return aPinned ? -1 : 1;
+        if (b.lastActivity !== a.lastActivity) return b.lastActivity - a.lastActivity;
+        if (aPinned && bPinned) {
+          return (pinnedRankMap.get(a.code) ?? 0) - (pinnedRankMap.get(b.code) ?? 0);
+        }
+        return 0;
+      });
+  }, [threads, searchQuery, pinnedCodeSet, pinnedRankMap]);
+
+  const threadScopeCounts = useMemo(() => {
+    let contacts = 0;
+    let groups = 0;
+    for (const t of sortedThreads) {
+      if (t.isGroup) groups += 1;
+      else contacts += 1;
+    }
+    return {
+      all: sortedThreads.length,
+      contacts,
+      groups,
+    };
+  }, [sortedThreads]);
+
+  const sidebarFilteredThreads = useMemo(() => {
+    return sortedThreads.filter((t) => {
+      if (categoryPrefs.typeFilter === 'contacts' && t.isGroup) return false;
+      if (categoryPrefs.typeFilter === 'groups' && !t.isGroup) return false;
+      const assignedId = categoryPrefs.assignments[t.code];
+      const validAssigned = assignedId && categoryById[assignedId] ? assignedId : null;
+      if (categoryPrefs.categoryFilter === 'uncategorized') {
+        return !validAssigned;
+      }
+      if (categoryPrefs.categoryFilter !== 'all') {
+        return validAssigned === categoryPrefs.categoryFilter;
+      }
+      return true;
+    });
+  }, [sortedThreads, categoryPrefs.typeFilter, categoryPrefs.categoryFilter, categoryPrefs.assignments, categoryById]);
+
+  const groupedSidebarSections = useMemo(() => {
+    if (!categoryPrefs.groupByCategory) return [];
+    const buckets: Record<string, ChatThread[]> = {};
+    for (const t of sidebarFilteredThreads) {
+      const assignedId = categoryPrefs.assignments[t.code];
+      const key = assignedId && categoryById[assignedId] ? assignedId : '__uncategorized__';
+      if (!buckets[key]) buckets[key] = [];
+      buckets[key].push(t);
+    }
+    const sections: Array<{ key: string; title: string; category?: ChatCategory; threads: ChatThread[] }> = [];
+    for (const cat of visibleSidebarCategories) {
+      const list = buckets[cat.id];
+      if (list && list.length > 0) {
+        sections.push({ key: cat.id, title: cat.name, category: cat, threads: list });
+      }
+    }
+    if (buckets['__uncategorized__'] && buckets['__uncategorized__'].length > 0) {
+      sections.push({
+        key: '__uncategorized__',
+        title: 'Uncategorized',
+        threads: buckets['__uncategorized__'],
+      });
+    }
+    return sections;
+  }, [
+    categoryPrefs.groupByCategory,
+    categoryPrefs.assignments,
+    sidebarFilteredThreads,
+    categoryById,
+    visibleSidebarCategories,
+  ]);
 
   const contactStatuses = useMemo(() => {
     const map: Record<string, ThreadConnectionStatus> = {};
@@ -1116,9 +1386,11 @@ export function ChatWorkspace({
   ]);
 
   const shoulderGuardEnabled = Boolean(
-    activeThread &&
-      activeThread.connectionStatus === 'accepted' &&
-      effectiveChatSettings.shoulderSurfingGuard
+    activeThread
+      ? activeThread.connectionStatus === 'accepted'
+        ? effectiveChatSettings.shoulderSurfingGuard
+        : appPrefs.guardMode
+      : appPrefs.guardMode
   );
 
   const shoulderGuard = useShoulderSurfDetector({
@@ -1173,10 +1445,7 @@ export function ChatWorkspace({
       setChatSearchTypeFilter('all');
       setActiveSearchMatchIdx(0);
       isNearBottomRef.current = true;
-    } else if (
-      isChatSearchOpen &&
-      (chatSearchQuery.trim().length > 0 || chatSearchTypeFilter !== 'all')
-    ) {
+    } else if (chatSearchQuery.trim().length > 0 || chatSearchTypeFilter !== 'all') {
       return;
     }
 
@@ -1197,7 +1466,6 @@ export function ChatWorkspace({
     lastActiveMessageId,
     lastActiveSenderCode,
     activeIsTyping,
-    isChatSearchOpen,
     chatSearchQuery,
     chatSearchTypeFilter,
     profile.code,
@@ -1306,6 +1574,7 @@ export function ChatWorkspace({
     setHistoryPolicyError(null);
     setHistoryPolicySaved(false);
     setIsSpaceRecordConfirmOpen(false);
+    setQuickCycleIndex(null);
     if (spaceInEmptyComposerTimerRef.current !== null) {
       window.clearTimeout(spaceInEmptyComposerTimerRef.current);
       spaceInEmptyComposerTimerRef.current = null;
@@ -1345,6 +1614,7 @@ export function ChatWorkspace({
       }
       if (typingStopTimerRef.current !== null) window.clearTimeout(typingStopTimerRef.current);
       if (mediaNoticeTimerRef.current !== null) window.clearTimeout(mediaNoticeTimerRef.current);
+      if (panicNoticeTimerRef.current !== null) window.clearTimeout(panicNoticeTimerRef.current);
       if (copiedMyCodeTimerRef.current !== null) window.clearTimeout(copiedMyCodeTimerRef.current);
       if (copiedMediaTimerRef.current !== null) window.clearTimeout(copiedMediaTimerRef.current);
       if (autoSavedTimerRef.current !== null) window.clearTimeout(autoSavedTimerRef.current);
@@ -1412,6 +1682,10 @@ export function ChatWorkspace({
     setFriendCodeInput('');
     setIsKeypadMode(false);
     setMobileShowChats(false);
+    if (newChatCategoryId) {
+      handleAssignThreadCategory(cleaned, newChatCategoryId);
+      setNewChatCategoryId('');
+    }
     onStartChatWithCode(cleaned);
   };
 
@@ -1449,6 +1723,7 @@ export function ChatWorkspace({
 
   const handleDraftChange = (value: string) => {
     setDraft(value);
+    setQuickCycleIndex(null);
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return;
 
     if (value.trim().length > 0) {
@@ -1493,6 +1768,7 @@ export function ChatWorkspace({
       fontStyle: activeFont,
     });
     setDraft('');
+    setQuickCycleIndex(null);
     setReplyingTo(null);
   };
 
@@ -1584,12 +1860,20 @@ export function ChatWorkspace({
         if (rawFile.size <= 0) {
           throw new Error(`"${rawFile.name}" is empty.`);
         }
-        const isImage = rawFile.type.startsWith('image/');
-        const rawCeiling = isImage && quinnSettings.autoCompressImages ? 80 * 1024 * 1024 : 20 * 1024 * 1024;
+        const initialImageMime = inferImageMimeType(rawFile);
+        const isImage = initialImageMime !== null;
+        const rawCeiling =
+          isImage && quinnSettings.autoCompressImages
+            ? 80 * 1024 * 1024
+            : isImage
+            ? 30 * 1024 * 1024
+            : 20 * 1024 * 1024;
         if (rawFile.size > rawCeiling) {
           throw new Error(
             isImage && quinnSettings.autoCompressImages
               ? `"${rawFile.name}" exceeds the 80 MB raw image limit.`
+              : isImage
+              ? `"${rawFile.name}" exceeds the 30 MB image limit.`
               : `"${rawFile.name}" exceeds the 20 MB limit.`
           );
         }
@@ -1605,18 +1889,45 @@ export function ChatWorkspace({
           }
         }
 
-        if (file.size > 19.5 * 1024 * 1024) {
+        const resolvedImageMime = inferImageMimeType(file) ?? (isImage ? initialImageMime : null);
+        const maxPreUploadBytes = resolvedImageMime ? 30 * 1024 * 1024 : 19.5 * 1024 * 1024;
+        if (file.size > maxPreUploadBytes) {
           throw new Error(`"${file.name}" exceeds the 20 MB encrypted upload limit.`);
         }
 
         const sendOptions = replyForBatch ? { replyTo: replyForBatch } : undefined;
-        const inferredKind: 'image' | 'video' | 'file' = file.type.startsWith('image/')
+        const inferredKind: 'image' | 'video' | 'file' = resolvedImageMime
           ? 'image'
           : file.type.startsWith('video/')
           ? 'video'
           : 'file';
+        const resolvedMime =
+          resolvedImageMime || file.type || 'application/octet-stream';
 
-        const { encryptedBlob, meta } = await encryptFileForUpload(file, inferredKind);
+        const { encryptedBlob, meta } = await encryptFileForUpload(
+          file,
+          inferredKind,
+          resolvedMime
+        );
+
+        if (encryptedBlob.size > 20 * 1024 * 1024) {
+          throw new Error(`"${file.name}" exceeds the 20 MB encrypted upload limit.`);
+        }
+
+        if (
+          inferredKind === 'image' &&
+          !compressedNote &&
+          meta.compression === 'gzip' &&
+          typeof meta.originalSize === 'number' &&
+          typeof meta.compressedSize === 'number'
+        ) {
+          compressedNote =
+            meta.compressedSize < meta.originalSize
+              ? `Compressed image for transport (${formatReadableBytes(
+                  meta.originalSize
+                )} -> ${formatReadableBytes(meta.compressedSize)}).`
+              : 'Compressed image for transport.';
+        }
 
         const res = await fetch('/api/uploads', {
           method: 'POST',
@@ -1639,7 +1950,7 @@ export function ChatWorkspace({
             url: data.url,
             fileName: file.name || 'attachment',
             fileSize: file.size,
-            fileMime: file.type || 'application/octet-stream',
+            fileMime: resolvedMime,
             fileEncryption: meta,
           },
           undefined,
@@ -2158,6 +2469,103 @@ export function ChatWorkspace({
     }, 2800);
   }, []);
 
+  const executePanicWipe = useCallback(() => {
+    cancelVoiceRecordingRef.current();
+    setIsPanicConfirmOpen(false);
+    setPendingGuardPermission(null);
+    setIsAppSettingsOpen(false);
+    setIsTopRibbonMenuOpen(false);
+    setIsMobileMenuOpen(false);
+    setIsChatSettingsOpen(false);
+    setIsAutoPopoverOpen(false);
+    setIsComposerMenuOpen(false);
+    setIsEmojiPickerOpen(false);
+    setIsGifPickerOpen(false);
+    setIsQuickMessagesOpen(false);
+    setIsShareContactOpen(false);
+    setIsE2EEPopoverOpen(false);
+    setIsGroupMembersOpen(false);
+    setIsGroupInviteOpen(false);
+    setIsCreateGroupOpen(false);
+    setIsCreatePollOpen(false);
+    setIsScheduleModalOpen(false);
+    setOpenReactionMessageId(null);
+    setFullReactionTargetMessageId(null);
+    setMessageContextMenu(null);
+    setForwardingMessage(null);
+    setPreviewImage(null);
+    setReplyingTo(null);
+    setEditingMessageId(null);
+    setDraft('');
+    setQuickCycleIndex(null);
+    setSearchQuery('');
+    setChatSearchQuery('');
+    setIsChatSearchOpen(false);
+    setIsPrivacyCurtainOn(false);
+    setMobileShowChats(false);
+    setPerChatOverrides({});
+    setQuickMessagesByChat({});
+    persistPerChatOverrides({});
+    persistQuickMessagesByChat({});
+    clearChatCategoryAssignmentsStorage(profile.code);
+    setCategoryPrefs((prev) => ({
+      ...prev,
+      assignments: {},
+      pinnedCodes: [],
+      categoryFilter: 'all',
+    }));
+    onWipeAllChats();
+
+    if (panicNoticeTimerRef.current !== null) {
+      window.clearTimeout(panicNoticeTimerRef.current);
+    }
+    setPanicWipeNotice('All chats wiped.');
+    panicNoticeTimerRef.current = window.setTimeout(() => {
+      setPanicWipeNotice(null);
+    }, 3200);
+  }, [onWipeAllChats, profile.code]);
+
+  executePanicWipeRef.current = executePanicWipe;
+
+  const handleRequestToggleGuardMode = useCallback(
+    (
+      scope: 'all' | 'chat',
+      nextEnabled: boolean,
+      targetChat?: { chatCode: string; chatName: string }
+    ) => {
+      if (nextEnabled) {
+        if (scope === 'chat' && targetChat) {
+          setPendingGuardPermission({
+            scope: 'chat',
+            chatCode: targetChat.chatCode,
+            chatName: targetChat.chatName,
+          });
+        } else {
+          setPendingGuardPermission({ scope: 'all' });
+        }
+        return;
+      }
+
+      // Disabling Guard Mode happens immediately without asking permission
+      if (scope === 'all') {
+        handleUpdateAppPref('guardMode', false);
+      } else if (targetChat) {
+        handleUpdateChatSetting(targetChat.chatCode, 'shoulderSurfingGuard', false);
+      }
+    },
+    [handleUpdateAppPref, handleUpdateChatSetting]
+  );
+
+  const handleConfirmGuardPermission = useCallback(() => {
+    if (!pendingGuardPermission) return;
+    if (pendingGuardPermission.scope === 'all') {
+      handleUpdateAppPref('guardMode', true);
+    } else {
+      handleUpdateChatSetting(pendingGuardPermission.chatCode, 'shoulderSurfingGuard', true);
+    }
+    setPendingGuardPermission(null);
+  }, [handleUpdateAppPref, handleUpdateChatSetting, pendingGuardPermission]);
+
   const handleQuoteMessage = useCallback((quote: QuotedMessageRef) => {
     setReplyingTo(quote);
     setIsComposerMenuOpen(false);
@@ -2215,6 +2623,7 @@ export function ChatWorkspace({
         replyTo: currentReply,
         fontStyle: currentFont,
       });
+      setQuickCycleIndex(null);
       setReplyingTo(null);
     },
     [activeThread, composerFontStyle, onSendMessage, onTypingChange, replyingTo]
@@ -2278,6 +2687,12 @@ export function ChatWorkspace({
         setReplyingTo(null);
         return;
       }
+      if (quickCycleIndex !== null) {
+        e.preventDefault();
+        setQuickCycleIndex(null);
+        setDraft('');
+        return;
+      }
       e.currentTarget.blur();
       return;
     }
@@ -2326,7 +2741,7 @@ export function ChatWorkspace({
   }, []);
 
   const isSearchFilterActive = Boolean(
-    isChatSearchOpen && (chatSearchQuery.trim().length > 0 || chatSearchTypeFilter !== 'all')
+    chatSearchQuery.trim().length > 0 || chatSearchTypeFilter !== 'all'
   );
 
   const matchedMessages = useMemo(() => {
@@ -2416,7 +2831,7 @@ export function ChatWorkspace({
     matchedMessageIds.length > 0 ? matchedMessageIds[safeSearchMatchIdx] : null;
 
   useEffect(() => {
-    if (!isChatSearchOpen || !activeSearchMatchId) return;
+    if (!isSearchFilterActive || !activeSearchMatchId) return;
     const el = messageRowRefs.current.get(activeSearchMatchId);
     if (el) {
       el.scrollIntoView({
@@ -2424,7 +2839,7 @@ export function ChatWorkspace({
         block: 'center',
       });
     }
-  }, [isChatSearchOpen, activeSearchMatchId, chatSearchMode]);
+  }, [isSearchFilterActive, activeSearchMatchId, chatSearchMode]);
 
   const pinnedMessages = useMemo(() => {
     if (!activeThread || activeThread.connectionStatus !== 'accepted') return [];
@@ -2530,6 +2945,7 @@ export function ChatWorkspace({
       lastLng: null,
       trail: [],
       latestLocation: null,
+      filterState: null,
     };
     setIsChatLocOn(true);
     setChatLocThreadCode(targetCode);
@@ -2545,7 +2961,7 @@ export function ChatWorkspace({
         const accuracyMeters = Number.isFinite(position.coords.accuracy)
           ? position.coords.accuracy
           : undefined;
-        const speedMps =
+        const rawSpeedMps =
           typeof position.coords.speed === 'number' && Number.isFinite(position.coords.speed)
             ? position.coords.speed
             : null;
@@ -2554,33 +2970,33 @@ export function ChatWorkspace({
             ? position.coords.heading
             : null;
 
-        const lastPt = session.trail[session.trail.length - 1];
-        const movedFromLastTrail = lastPt
-          ? haversineDistanceMeters({ lat: lastPt.lat, lng: lastPt.lng }, { lat, lng })
-          : Infinity;
-        if (!lastPt || movedFromLastTrail >= 1.5) {
-          session.trail = [...session.trail, { lat, lng, t: now, accuracyMeters }].slice(-200);
-        }
-
-        const nextLocation: ChatLocationData = {
-          sessionId: session.messageId || 'pending',
-          active: true,
-          lat,
-          lng,
-          accuracyMeters,
-          speedMps,
-          headingDeg,
-          startedAt: session.startedAt,
-          updatedAt: now,
-          trail: session.trail,
-        };
-        session.latestLocation = nextLocation;
-
-        if (!session.messageId) {
-          const createdId = onStartChatLocRef.current?.(targetCode, nextLocation) ?? null;
+        if (!session.messageId || !session.filterState) {
+          session.filterState = {
+            anchorLat: lat,
+            anchorLng: lng,
+            anchorAccuracyMeters: accuracyMeters,
+            candidateLat: null,
+            candidateLng: null,
+            candidateAt: 0,
+          };
+          session.trail = [{ lat, lng, t: now, accuracyMeters }];
+          const initialLocation: ChatLocationData = {
+            sessionId: 'pending',
+            active: true,
+            lat,
+            lng,
+            accuracyMeters,
+            speedMps: rawSpeedMps !== null && rawSpeedMps >= 1.2 ? rawSpeedMps : 0,
+            headingDeg,
+            startedAt: session.startedAt,
+            updatedAt: now,
+            trail: session.trail,
+          };
+          session.latestLocation = initialLocation;
+          const createdId = onStartChatLocRef.current?.(targetCode, initialLocation) ?? null;
           if (createdId) {
             session.messageId = createdId;
-            session.latestLocation = { ...nextLocation, sessionId: createdId };
+            session.latestLocation = { ...initialLocation, sessionId: createdId };
             session.lastBroadcastAt = now;
             session.lastLat = lat;
             session.lastLng = lng;
@@ -2588,22 +3004,61 @@ export function ChatWorkspace({
           return;
         }
 
-        const movedFromBroadcast =
-          session.lastLat != null && session.lastLng != null
-            ? haversineDistanceMeters(
-                { lat: session.lastLat, lng: session.lastLng },
-                { lat, lng }
-              )
-            : Infinity;
+        const evaluation = evaluateChatLocSample({
+          state: session.filterState,
+          lat,
+          lng,
+          accuracyMeters,
+          speedMps: rawSpeedMps,
+          now,
+          trailLength: session.trail.length,
+        });
+        session.filterState = evaluation.nextState;
 
-        if (now - session.lastBroadcastAt >= 2000 || movedFromBroadcast >= 4) {
+        if (evaluation.refineInitialFix) {
+          session.trail = [
+            {
+              lat: evaluation.effectiveLat,
+              lng: evaluation.effectiveLng,
+              t: now,
+              accuracyMeters: evaluation.effectiveAccuracyMeters,
+            },
+          ];
+        } else if (evaluation.acceptedMove) {
+          session.trail = [
+            ...session.trail,
+            {
+              lat: evaluation.effectiveLat,
+              lng: evaluation.effectiveLng,
+              t: now,
+              accuracyMeters: evaluation.effectiveAccuracyMeters,
+            },
+          ].slice(-200);
+        }
+
+        const nextLocation: ChatLocationData = {
+          sessionId: session.messageId,
+          active: true,
+          lat: evaluation.effectiveLat,
+          lng: evaluation.effectiveLng,
+          accuracyMeters: evaluation.effectiveAccuracyMeters,
+          speedMps: evaluation.effectiveSpeedMps,
+          headingDeg: evaluation.acceptedMove ? headingDeg : null,
+          startedAt: session.startedAt,
+          updatedAt: now,
+          trail: session.trail,
+        };
+        session.latestLocation = nextLocation;
+
+        if (
+          evaluation.refineInitialFix ||
+          (evaluation.acceptedMove && now - session.lastBroadcastAt >= 2000) ||
+          now - session.lastBroadcastAt >= 15000
+        ) {
           session.lastBroadcastAt = now;
-          session.lastLat = lat;
-          session.lastLng = lng;
-          onUpdateChatLocRef.current?.(targetCode, session.messageId, {
-            ...nextLocation,
-            sessionId: session.messageId,
-          });
+          session.lastLat = evaluation.effectiveLat;
+          session.lastLng = evaluation.effectiveLng;
+          onUpdateChatLocRef.current?.(targetCode, session.messageId, nextLocation);
         }
       },
       (geoErr) => {
@@ -2702,13 +3157,28 @@ export function ChatWorkspace({
     [activeThread, onSaveChatLocQuinnGo, profile.code, quinnGoLoadingMsgId]
   );
 
+  const focusVisibleChatSearchInput = useCallback((selectAll = false) => {
+    const headerInput = headerChatSearchInputRef.current;
+    const drawerInput = chatSearchInputRef.current;
+    const target =
+      headerInput && headerInput.offsetParent !== null
+        ? headerInput
+        : drawerInput && drawerInput.offsetParent !== null
+        ? drawerInput
+        : headerInput ?? drawerInput;
+    if (!target) return;
+    target.focus();
+    if (selectAll) {
+      target.select();
+    }
+  }, []);
+
   const handleToggleChatSearch = useCallback(() => {
     setIsChatSearchOpen((prev) => {
       const next = !prev;
       if (next) {
         window.requestAnimationFrame(() => {
-          chatSearchInputRef.current?.focus();
-          chatSearchInputRef.current?.select();
+          focusVisibleChatSearchInput(true);
         });
       } else {
         setChatSearchQuery('');
@@ -2717,7 +3187,7 @@ export function ChatWorkspace({
       }
       return next;
     });
-  }, []);
+  }, [focusVisibleChatSearchInput]);
 
   const handleCloseChatSearch = useCallback(() => {
     setIsChatSearchOpen(false);
@@ -2731,9 +3201,9 @@ export function ChatWorkspace({
     setChatSearchTypeFilter('all');
     setActiveSearchMatchIdx(0);
     window.requestAnimationFrame(() => {
-      chatSearchInputRef.current?.focus();
+      focusVisibleChatSearchInput(false);
     });
-  }, []);
+  }, [focusVisibleChatSearchInput]);
 
   const handleStepSearchMatch = useCallback(
     (delta: -1 | 1) => {
@@ -2779,22 +3249,195 @@ export function ChatWorkspace({
     return msg.text;
   };
 
-  // Ctrl/Cmd+F opens in-chat search when viewing an active conversation
+  // Ctrl/Cmd+F focuses the header keyword search input (or opens search drawer on mobile)
   useEffect(() => {
     if (!canMessageActiveThread) return;
     const handleFindShortcut = (ev: globalThis.KeyboardEvent) => {
       if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.key.toLowerCase() === 'f') {
         ev.preventDefault();
+        const headerInput = headerChatSearchInputRef.current;
+        if (headerInput && headerInput.offsetParent !== null) {
+          headerInput.focus();
+          headerInput.select();
+          return;
+        }
         setIsChatSearchOpen(true);
         window.requestAnimationFrame(() => {
-          chatSearchInputRef.current?.focus();
-          chatSearchInputRef.current?.select();
+          focusVisibleChatSearchInput(true);
         });
       }
     };
     window.addEventListener('keydown', handleFindShortcut);
     return () => window.removeEventListener('keydown', handleFindShortcut);
-  }, [canMessageActiveThread]);
+  }, [canMessageActiveThread, focusVisibleChatSearchInput]);
+
+  // Panic Mode instant wipe key sequence (NO confirmation): Esc -> Esc -> Backspace OR Shift tapped 3x
+  useEffect(() => {
+    const resetSequences = () => {
+      escapeSeqTimestampsRef.current = [];
+      shiftTapTimestampsRef.current = [];
+      shiftTapCandidateRef.current = false;
+    };
+
+    const handlePanicSeqKeyDown = (ev: globalThis.KeyboardEvent) => {
+      const now = Date.now();
+      if (ev.key === 'Shift') {
+        if (!ev.repeat && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          shiftTapCandidateRef.current = true;
+        }
+        return;
+      }
+
+      shiftTapCandidateRef.current = false;
+      shiftTapTimestampsRef.current = [];
+
+      if (ev.key === 'Escape') {
+        if (!ev.repeat) {
+          const recent = escapeSeqTimestampsRef.current.filter((t) => now - t <= 1500);
+          recent.push(now);
+          escapeSeqTimestampsRef.current = recent.slice(-3);
+        }
+        return;
+      }
+
+      if (
+        (ev.key === 'Backspace' || ev.key === 'Delete') &&
+        !ev.repeat &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.altKey
+      ) {
+        const recentEscs = escapeSeqTimestampsRef.current.filter((t) => now - t <= 1500);
+        if (recentEscs.length >= 2) {
+          ev.preventDefault();
+          resetSequences();
+          executePanicWipeRef.current();
+          return;
+        }
+      }
+
+      if (ev.key !== 'Control' && ev.key !== 'Meta' && ev.key !== 'Alt') {
+        escapeSeqTimestampsRef.current = [];
+      }
+    };
+
+    const handlePanicSeqKeyUp = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key !== 'Shift' || !shiftTapCandidateRef.current) return;
+      shiftTapCandidateRef.current = false;
+      const now = Date.now();
+      const recentShifts = shiftTapTimestampsRef.current.filter((t) => now - t <= 1200);
+      recentShifts.push(now);
+      shiftTapTimestampsRef.current = recentShifts;
+      if (recentShifts.length >= 3) {
+        resetSequences();
+        executePanicWipeRef.current();
+      }
+    };
+
+    window.addEventListener('keydown', handlePanicSeqKeyDown, true);
+    window.addEventListener('keyup', handlePanicSeqKeyUp, true);
+    window.addEventListener('blur', resetSequences);
+    return () => {
+      window.removeEventListener('keydown', handlePanicSeqKeyDown, true);
+      window.removeEventListener('keyup', handlePanicSeqKeyUp, true);
+      window.removeEventListener('blur', resetSequences);
+    };
+  }, []);
+
+  // Keep quickCycleIndex bounded if quick messages list is edited
+  useEffect(() => {
+    setQuickCycleIndex((prev) => {
+      if (prev === null) return null;
+      if (activeChatQuickMessages.length === 0) return null;
+      return prev % activeChatQuickMessages.length;
+    });
+  }, [activeChatQuickMessages.length]);
+
+  // Press Alt to cycle through quick messages in the active chat composer
+  useEffect(() => {
+    if (!canSendActiveThread || activeChatQuickMessages.length === 0) {
+      altTapCandidateRef.current = false;
+      return;
+    }
+
+    const canTriggerAltCycle = () => {
+      if (
+        isCallBlockingSpace ||
+        isRecordingRef.current ||
+        isStartingRecordingRef.current ||
+        isSpaceRecordConfirmOpenRef.current ||
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
+      ) {
+        return false;
+      }
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl !== draftInputRef.current) {
+        const tag = activeEl.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          (activeEl instanceof HTMLElement && activeEl.isContentEditable)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const handleAltKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === 'Alt') {
+        if (
+          !ev.repeat &&
+          !ev.ctrlKey &&
+          !ev.metaKey &&
+          !ev.shiftKey &&
+          canTriggerAltCycle()
+        ) {
+          altTapCandidateRef.current = true;
+          ev.preventDefault();
+        } else {
+          altTapCandidateRef.current = false;
+        }
+        return;
+      }
+      altTapCandidateRef.current = false;
+    };
+
+    const handleAltKeyUp = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key !== 'Alt' || !altTapCandidateRef.current) return;
+      altTapCandidateRef.current = false;
+      if (!canTriggerAltCycle() || activeChatQuickMessages.length === 0) return;
+      ev.preventDefault();
+
+      const currentIdx = quickCycleIndexRef.current;
+      const nextIdx =
+        currentIdx === null ? 0 : (currentIdx + 1) % activeChatQuickMessages.length;
+      const nextMsg = activeChatQuickMessages[nextIdx];
+      setQuickCycleIndex(nextIdx);
+      setDraft(nextMsg);
+      window.requestAnimationFrame(() => {
+        const el = draftInputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextMsg.length, nextMsg.length);
+        }
+      });
+    };
+
+    const resetAltCandidate = () => {
+      altTapCandidateRef.current = false;
+    };
+
+    window.addEventListener('keydown', handleAltKeyDown, true);
+    window.addEventListener('keyup', handleAltKeyUp, true);
+    window.addEventListener('blur', resetAltCandidate);
+    return () => {
+      window.removeEventListener('keydown', handleAltKeyDown, true);
+      window.removeEventListener('keyup', handleAltKeyUp, true);
+      window.removeEventListener('blur', resetAltCandidate);
+    };
+  }, [activeChatQuickMessages, canSendActiveThread, isCallBlockingSpace]);
 
   // Hold-Spacebar-to-Record keyboard lifecycle (works outside text boxes and on empty composer hold)
   useEffect(() => {
@@ -3104,7 +3747,12 @@ export function ChatWorkspace({
             Chatter Lite
           </span>
           <span className="hidden h-4 w-px bg-slate-200 dark:bg-slate-700 sm:block" aria-hidden="true" />
-          <div className="inline-flex min-w-0 items-center gap-0.5">
+          <div
+            className="inline-flex min-w-0 items-center gap-0.5"
+            onMouseEnter={() => {
+              if (profile.mood) setProfileMoodPeek((n) => n + 1);
+            }}
+          >
             <button
               type="button"
               onClick={() => setIsProfileModalOpen(true)}
@@ -3122,6 +3770,7 @@ export function ChatWorkspace({
               mood={profile.mood}
               editable
               isOpen={isProfileModalOpen}
+              triggerKey={profileMoodPeek}
               size="xs"
               className="min-w-0 max-w-[88px] sm:max-w-[148px]"
               onClick={() => setIsProfileModalOpen(true)}
@@ -3164,6 +3813,22 @@ export function ChatWorkspace({
             </span>
           </div>
 
+          <button
+            type="button"
+            onClick={() => {
+              setIsTopRibbonMenuOpen(false);
+              setIsAutoPopoverOpen(false);
+              setIsChatSettingsOpen(false);
+              setIsPanicConfirmOpen(true);
+            }}
+            aria-label="Panic Mode — wipe all chats after confirmation"
+            title="Panic Mode: wipe all chats after confirmation (Instant shortcut without confirmation: Esc → Esc → Backspace or Shift 3×)"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-300 dark:hover:bg-red-950 whitespace-nowrap shrink-0"
+          >
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden lg:inline">Panic Mode</span>
+          </button>
+
           <div className="relative" data-top-ribbon-menu data-auto-message-popover>
             <button
               type="button"
@@ -3175,7 +3840,7 @@ export function ChatWorkspace({
               aria-expanded={isTopRibbonMenuOpen}
               aria-haspopup="menu"
               aria-label="Open workspace options menu"
-              title="Options menu (Auto Message, Theme, Games, App Settings)"
+              title="Options menu (Auto Message, Guard Mode, Theme, Games, App Settings)"
               className={`relative inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 isTopRibbonMenuOpen
                   ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
@@ -3188,6 +3853,12 @@ export function ChatWorkspace({
                 <span
                   aria-label="Away Auto Message enabled"
                   className="h-2 w-2 rounded-full bg-amber-500 shrink-0"
+                />
+              )}
+              {appPrefs.guardMode && (
+                <span
+                  aria-label="Guard Mode enabled across all chats"
+                  className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
                 />
               )}
             </button>
@@ -3222,6 +3893,40 @@ export function ChatWorkspace({
                     <span
                       className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
                         autoMessageConfig.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="mb-1 flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <Shield className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>Guard Mode (All Chats)</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {appPrefs.guardMode ? 'Webcam guard active across all chats' : 'Asks permission to enable'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={appPrefs.guardMode}
+                    aria-label="Toggle Guard Mode across all chats"
+                    onClick={() => {
+                      const next = !appPrefs.guardMode;
+                      if (next) setIsTopRibbonMenuOpen(false);
+                      handleRequestToggleGuardMode('all', next);
+                    }}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      appPrefs.guardMode
+                        ? 'bg-emerald-600'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                        appPrefs.guardMode ? 'translate-x-4.5' : 'translate-x-0.5'
                       }`}
                     />
                   </button>
@@ -3568,6 +4273,7 @@ export function ChatWorkspace({
                         mood={profile.mood}
                         editable
                         isOpen={isProfileModalOpen}
+                        triggerKey={profileMoodPeek}
                         size="xs"
                         onClick={() => {
                           setIsMobileMenuOpen(false);
@@ -3905,6 +4611,52 @@ export function ChatWorkspace({
                   </button>
                 </div>
 
+                {/* Guard Mode (All Chats) & Panic Mode Mobile Controls */}
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <Shield className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>Guard Mode (All Chats)</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {appPrefs.guardMode ? 'Webcam guard active' : 'Asks permission to enable'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={appPrefs.guardMode}
+                    aria-label="Toggle Guard Mode across all chats"
+                    onClick={() => {
+                      const next = !appPrefs.guardMode;
+                      if (next) setIsMobileMenuOpen(false);
+                      handleRequestToggleGuardMode('all', next);
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      appPrefs.guardMode ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        appPrefs.guardMode ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  data-no-press-scale="true"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsPanicConfirmOpen(true);
+                  }}
+                  className="ui-press-subtle flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-300 bg-red-600 px-3.5 text-xs font-semibold text-white hover:bg-red-700 dark:border-red-800"
+                >
+                  <ShieldAlert className="h-4 w-4" />
+                  <span>Panic Mode · Wipe All Chats</span>
+                </button>
+
                 <button
                   type="button"
                   data-no-press-scale="true"
@@ -3956,15 +4708,31 @@ export function ChatWorkspace({
         isOpen={isCreateGroupOpen}
         profile={profile}
         existingContacts={acceptedDirectContacts}
+        categoryOptions={groupCategoryOptions}
         onClose={() => setIsCreateGroupOpen(false)}
         onCreateGroup={async (payload) => {
-          await onCreateGroup(payload);
+          const createdGroupId = await onCreateGroup(payload);
+          if (createdGroupId && payload.categoryId) {
+            handleAssignThreadCategory(createdGroupId, payload.categoryId);
+          }
           setMobileShowChats(false);
         }}
         onJoinGroupByInvite={async (token) => {
           await onJoinGroupByInvite(token);
           setMobileShowChats(false);
         }}
+      />
+
+      <ManageCategoriesModal
+        isOpen={isManageCategoriesOpen}
+        categories={allCategories}
+        threads={Object.values(threads).sort((a, b) => b.lastActivity - a.lastActivity)}
+        assignments={categoryPrefs.assignments}
+        initialScope={categoryPrefs.typeFilter}
+        onClose={() => setIsManageCategoriesOpen(false)}
+        onCreateCategory={handleCreateCategory}
+        onDeleteCustomCategory={handleDeleteCustomCategory}
+        onAssignThreadCategory={handleAssignThreadCategory}
       />
 
       {activeThread?.isGroup && (
@@ -4022,10 +4790,143 @@ export function ChatWorkspace({
         onToggleFullscreen={onToggleFullscreen}
         onUpdateAppPref={handleUpdateAppPref}
         onUpdateAppPrefs={handleUpdateAppPrefs}
+        onRequestToggleGuardMode={(nextEnabled) =>
+          handleRequestToggleGuardMode('all', nextEnabled)
+        }
+        onRequestPanicMode={() => setIsPanicConfirmOpen(true)}
         onBlockNumber={onBlockNumber}
         onUnblockNumber={onUnblockNumber}
         onLeaveSession={onLeaveSession}
       />
+
+      {/* Guard Mode Enable Permission Modal */}
+      {pendingGuardPermission && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Enable Guard Mode permission"
+          className="animate-backdrop-enter fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPendingGuardPermission(null);
+          }}
+        >
+          <div className="animate-overlay-enter w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+                <Shield className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Enable Guard Mode?
+                </h3>
+                <p className="mt-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  {pendingGuardPermission.scope === 'all'
+                    ? 'Applies across all chats'
+                    : `Applies to ${pendingGuardPermission.chatName}`}
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Guard Mode requests local webcam access to detect if someone else is looking over your shoulder at the screen. Everything stays in your browser—no video is recorded or sent anywhere, and you can turn Guard Mode off anytime with one click and no confirmation.
+            </p>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingGuardPermission(null)}
+                className="inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={handleConfirmGuardPermission}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                <span>Allow Webcam &amp; Enable</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Panic Mode Confirmation Modal */}
+      {isPanicConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Panic Mode"
+          className="animate-backdrop-enter fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setIsPanicConfirmOpen(false);
+          }}
+        >
+          <div className="animate-overlay-enter w-full max-w-md rounded-2xl border border-red-200 bg-white p-5 shadow-2xl dark:border-red-900/60 dark:bg-slate-900">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600 dark:bg-red-950/70 dark:text-red-400">
+                <ShieldAlert className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Activate Panic Mode?
+                </h3>
+                <p className="mt-0.5 text-xs font-medium text-red-600 dark:text-red-400">
+                  This will wipe all chats immediately
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              All active conversations, messages, drafts, scheduled messages, incoming requests, and per-chat customizations will be cleared right away.
+            </p>
+
+            <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                Instant wipe without confirmation:
+              </span>{' '}
+              press{' '}
+              <kbd className="rounded border border-slate-300 bg-white px-1 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                Esc
+              </kbd>{' '}
+              →{' '}
+              <kbd className="rounded border border-slate-300 bg-white px-1 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                Esc
+              </kbd>{' '}
+              →{' '}
+              <kbd className="rounded border border-slate-300 bg-white px-1 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                Backspace
+              </kbd>{' '}
+              or tap{' '}
+              <kbd className="rounded border border-slate-300 bg-white px-1 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                Shift
+              </kbd>{' '}
+              3×.
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsPanicConfirmOpen(false)}
+                className="inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={executePanicWipe}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-red-700"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Wipe All Chats</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Call Overlay & Incoming Call Banner */}
       {callSession && (() => {
@@ -4244,7 +5145,7 @@ export function ChatWorkspace({
             </div>
           </div>
 
-          <div className="border-b border-slate-100 px-3 py-2.5 dark:border-slate-800">
+          <div className="space-y-2 border-b border-slate-100 px-3 py-2.5 dark:border-slate-800">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
               <input
@@ -4266,25 +5167,146 @@ export function ChatWorkspace({
                 </button>
               )}
             </div>
+
+            {/* Type Tabs: All | Contacts | Groups */}
+            <div
+              role="tablist"
+              aria-label="Filter by contacts or groups"
+              className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All', count: threadScopeCounts.all },
+                  { id: 'contacts', label: 'Contacts', count: threadScopeCounts.contacts },
+                  { id: 'groups', label: 'Groups', count: threadScopeCounts.groups },
+                ] as const
+              ).map((tab) => {
+                const active = categoryPrefs.typeFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      updateCategoryPrefs((prev) => {
+                        const nextAllowed = getCategoriesForScope(allCategories, tab.id);
+                        const isFilterStillValid =
+                          prev.categoryFilter === 'all' ||
+                          prev.categoryFilter === 'uncategorized' ||
+                          nextAllowed.some((c) => c.id === prev.categoryFilter);
+                        return {
+                          ...prev,
+                          typeFilter: tab.id,
+                          categoryFilter: isFilterStillValid ? prev.categoryFilter : 'all',
+                        };
+                      });
+                    }}
+                    className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="font-mono text-[10px] opacity-70 tabular-nums">{tab.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Category Filter + Group by Category + Manage */}
+            <div className="flex items-center gap-1.5">
+              <select
+                value={categoryPrefs.categoryFilter}
+                aria-label="Filter chats by category"
+                onChange={(e) =>
+                  updateCategoryPrefs((prev) => ({
+                    ...prev,
+                    categoryFilter: e.target.value,
+                  }))
+                }
+                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                <option value="all">
+                  {categoryPrefs.typeFilter === 'contacts'
+                    ? 'All Contact Categories'
+                    : categoryPrefs.typeFilter === 'groups'
+                    ? 'All Group Categories'
+                    : 'All Categories'}
+                </option>
+                {visibleSidebarCategories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+                <option value="uncategorized">Uncategorized</option>
+              </select>
+
+              <button
+                type="button"
+                aria-pressed={categoryPrefs.groupByCategory}
+                title={
+                  categoryPrefs.groupByCategory
+                    ? 'Switch to flat list sorted by recent activity'
+                    : 'Group list by category'
+                }
+                onClick={() =>
+                  updateCategoryPrefs((prev) => ({
+                    ...prev,
+                    groupByCategory: !prev.groupByCategory,
+                  }))
+                }
+                className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
+                  categoryPrefs.groupByCategory
+                    ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Layers className="h-3 w-3" />
+                <span className="hidden sm:inline">Group</span>
+              </button>
+
+              <button
+                type="button"
+                title="Manage & assign contact and group categories"
+                aria-label="Manage categories"
+                onClick={() => setIsManageCategoriesOpen(true)}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                <FolderKanban className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
-            {sortedThreads.length === 0 ? (
-              searchQuery.trim() ? (
+            {sidebarFilteredThreads.length === 0 ? (
+              searchQuery.trim() ||
+              categoryPrefs.typeFilter !== 'all' ||
+              categoryPrefs.categoryFilter !== 'all' ? (
                 <div className="flex h-full flex-col items-center justify-center px-6 py-10 text-center">
                   <Search className="h-7 w-7 text-slate-300 dark:text-slate-600" />
                   <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">
                     No matching chats
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    No conversations match &ldquo;{searchQuery.trim()}&rdquo;.
+                    {searchQuery.trim()
+                      ? `No conversations match "${searchQuery.trim()}" in the current filter.`
+                      : 'No conversations in this category filter yet.'}
                   </p>
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
+                    onClick={() => {
+                      setSearchQuery('');
+                      updateCategoryPrefs((prev) => ({
+                        ...prev,
+                        typeFilter: 'all',
+                        categoryFilter: 'all',
+                      }));
+                    }}
                     className="mt-3 inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-[34px] whitespace-nowrap"
                   >
-                    Clear search
+                    Reset filters
                   </button>
                 </div>
               ) : (
@@ -4318,18 +5340,127 @@ export function ChatWorkspace({
                   </div>
                 </div>
               )
+            ) : categoryPrefs.groupByCategory ? (
+              groupedSidebarSections.map((section) => {
+                const isCollapsed = categoryPrefs.collapsedSections.includes(section.key);
+                const dotClass = section.category
+                  ? CATEGORY_COLOR_META[section.category.color].dotClass
+                  : 'bg-slate-400 dark:bg-slate-500';
+                return (
+                  <div key={section.key} className="divide-y divide-slate-100 dark:divide-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSectionCollapse(section.key)}
+                      aria-expanded={!isCollapsed}
+                      className="flex w-full items-center justify-between gap-2 bg-slate-50/90 px-4 py-2 text-left text-[11px] font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:bg-slate-950/60 dark:text-slate-300 dark:hover:bg-slate-800/70"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+                        <span className="truncate">{section.title}</span>
+                        <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+                          ({section.threads.length})
+                        </span>
+                      </span>
+                      {isCollapsed ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      ) : (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      )}
+                    </button>
+                    {!isCollapsed &&
+                      section.threads.map((thread) => (
+                        <ThreadSidebarItem
+                          key={thread.code}
+                          thread={thread}
+                          isSelected={thread.code === activeChatCode}
+                          isPinned={pinnedCodeSet.has(thread.code)}
+                          isBlocked={blockedCodes.includes(thread.code)}
+                          scheduledCount={scheduledCountByCode[thread.code] ?? 0}
+                          category={categoryById[categoryPrefs.assignments[thread.code] ?? '']}
+                          myCode={profile.code}
+                          onSelect={handleSelectThread}
+                          onTogglePin={handleTogglePinThread}
+                        />
+                      ))}
+                  </div>
+                );
+              })
             ) : (
-              sortedThreads.map((thread) => (
-                <ThreadSidebarItem
-                  key={thread.code}
-                  thread={thread}
-                  isSelected={thread.code === activeChatCode}
-                  isBlocked={blockedCodes.includes(thread.code)}
-                  scheduledCount={scheduledCountByCode[thread.code] ?? 0}
-                  myCode={profile.code}
-                  onSelect={handleSelectThread}
-                />
-              ))
+              (() => {
+                const pinnedThreads = sidebarFilteredThreads.filter((t) =>
+                  pinnedCodeSet.has(t.code)
+                );
+                const unpinnedThreads = sidebarFilteredThreads.filter(
+                  (t) => !pinnedCodeSet.has(t.code)
+                );
+                if (pinnedThreads.length === 0) {
+                  return unpinnedThreads.map((thread) => (
+                    <ThreadSidebarItem
+                      key={thread.code}
+                      thread={thread}
+                      isSelected={thread.code === activeChatCode}
+                      isPinned={false}
+                      isBlocked={blockedCodes.includes(thread.code)}
+                      scheduledCount={scheduledCountByCode[thread.code] ?? 0}
+                      category={categoryById[categoryPrefs.assignments[thread.code] ?? '']}
+                      myCode={profile.code}
+                      onSelect={handleSelectThread}
+                      onTogglePin={handleTogglePinThread}
+                    />
+                  ));
+                }
+                return (
+                  <>
+                    <div className="flex items-center justify-between bg-amber-50/70 px-4 py-1.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Pin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Pinned</span>
+                      </span>
+                      <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                        {pinnedThreads.length}
+                      </span>
+                    </div>
+                    {pinnedThreads.map((thread) => (
+                      <ThreadSidebarItem
+                        key={thread.code}
+                        thread={thread}
+                        isSelected={thread.code === activeChatCode}
+                        isPinned={true}
+                        isBlocked={blockedCodes.includes(thread.code)}
+                        scheduledCount={scheduledCountByCode[thread.code] ?? 0}
+                        category={categoryById[categoryPrefs.assignments[thread.code] ?? '']}
+                        myCode={profile.code}
+                        onSelect={handleSelectThread}
+                        onTogglePin={handleTogglePinThread}
+                      />
+                    ))}
+                    {unpinnedThreads.length > 0 && (
+                      <>
+                        <div className="flex items-center justify-between bg-slate-50/90 px-4 py-1.5 text-[11px] font-semibold text-slate-500 dark:bg-slate-950/60 dark:text-slate-400">
+                          <span>All Chats</span>
+                          <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                            {unpinnedThreads.length}
+                          </span>
+                        </div>
+                        {unpinnedThreads.map((thread) => (
+                          <ThreadSidebarItem
+                            key={thread.code}
+                            thread={thread}
+                            isSelected={thread.code === activeChatCode}
+                            isPinned={false}
+                            isBlocked={blockedCodes.includes(thread.code)}
+                            scheduledCount={scheduledCountByCode[thread.code] ?? 0}
+                            category={categoryById[categoryPrefs.assignments[thread.code] ?? '']}
+                            myCode={profile.code}
+                            onSelect={handleSelectThread}
+                            onTogglePin={handleTogglePinThread}
+                          />
+                        ))}
+                      </>
+                    )}
+                  </>
+                );
+              })()
             )}
           </div>
         </aside>
@@ -4350,8 +5481,91 @@ export function ChatWorkspace({
             hue={appPrefs.doodleHue}
             saturation={appPrefs.doodleSaturation}
           />
+          {panicWipeNotice && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="animate-banner-enter relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/95 px-4 py-2 text-xs font-medium text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/60 dark:text-emerald-200 sm:px-6"
+            >
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>{panicWipeNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPanicWipeNotice(null)}
+                aria-label="Dismiss wipe confirmation"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+          {!canMessageActiveThread &&
+            shoulderGuardEnabled &&
+            (shoulderGuard.isAlertActive || shoulderGuard.errorMessage) && (
+              <div
+                role="status"
+                className={`animate-banner-enter relative z-20 shrink-0 border-b px-4 py-2 sm:px-6 ${
+                  shoulderGuard.isAlertActive
+                    ? 'border-red-200 bg-red-50/95 dark:border-red-900/60 dark:bg-red-950/45'
+                    : 'border-amber-200 bg-amber-50/90 dark:border-amber-900/50 dark:bg-amber-950/35'
+                }`}
+              >
+                <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <ShieldAlert
+                      className={`h-4 w-4 shrink-0 ${
+                        shoulderGuard.isAlertActive
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    />
+                    <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
+                      {shoulderGuard.isAlertActive
+                        ? `Guard Mode alert: someone may be looking at your screen (${shoulderGuard.extraViewerCount} extra ${
+                            shoulderGuard.extraViewerCount === 1 ? 'person' : 'people'
+                          } detected locally).`
+                        : shoulderGuard.errorMessage}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {shoulderGuard.isAlertActive && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsPrivacyCurtainOn(true);
+                            shoulderGuard.dismissAlert();
+                          }}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg bg-red-600 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-red-700 whitespace-nowrap"
+                        >
+                          <EyeOff className="h-3 w-3" />
+                          <span>Hide Screen</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={shoulderGuard.dismissAlert}
+                          className="inline-flex h-7 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          Dismiss
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleRequestToggleGuardMode('all', false)}
+                      className="inline-flex h-7 items-center rounded-lg px-2 text-[11px] font-medium text-slate-600 hover:bg-black/5 dark:text-slate-300 dark:hover:bg-white/10 whitespace-nowrap"
+                    >
+                      Turn Off
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           {!activeThread ? (
-            <div className="relative z-10 flex flex-1 items-center justify-center overflow-y-auto p-6">
+            <>
+            <div className={`relative z-10 flex flex-1 items-center justify-center overflow-y-auto p-6 transition-[filter] duration-200 ${isPrivacyCurtainOn ? 'blur-md select-none pointer-events-none' : ''}`}>
               <div className="animate-panel-enter w-full max-w-xl space-y-6">
                 {sortedThreads.length > 0 && (
                   <div className="flex items-center justify-between md:hidden">
@@ -4449,6 +5663,30 @@ export function ChatWorkspace({
                       </div>
                     </div>
 
+                    {contactCategoryOptions.length > 0 && (
+                      <div className="flex items-center gap-2.5">
+                        <label
+                          htmlFor="new-chat-category-select"
+                          className="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400"
+                        >
+                          Category (optional):
+                        </label>
+                        <select
+                          id="new-chat-category-select"
+                          value={newChatCategoryId}
+                          onChange={(e) => setNewChatCategoryId(e.target.value)}
+                          className="w-44 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        >
+                          <option value="">Uncategorized</option>
+                          {contactCategoryOptions.map((cat) => (
+                            <option key={cat.id} value={cat.id}>
+                              {cat.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
                     {isKeypadMode && (
                       <NumericKeypad
                         value={friendCodeInput}
@@ -4471,6 +5709,19 @@ export function ChatWorkspace({
                 </section>
               </div>
             </div>
+            {isPrivacyCurtainOn && !activeThread && (
+              <div className="pointer-events-auto absolute inset-x-0 bottom-8 z-20 flex justify-center px-4">
+                <button
+                  type="button"
+                  onClick={() => setIsPrivacyCurtainOn(false)}
+                  className="animate-panel-enter inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white/95 px-4 py-2.5 text-xs font-semibold text-slate-900 shadow-lg backdrop-blur-xs transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Eye className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  <span>Privacy Curtain Active · Click to Reveal</span>
+                </button>
+              </div>
+            )}
+            </>
           ) : (
             /* Active 1-on-1 Chat Interface */
             <>
@@ -4506,7 +5757,14 @@ export function ChatWorkspace({
                     />
                   )}
 
-                  <div className="min-w-0 flex-1">
+                  <div
+                    className="min-w-0 flex-1"
+                    onMouseEnter={() => {
+                      if (!activeThread.isGroup && !isActiveBlocked && activeThread.mood) {
+                        setPeerMoodPeek((n) => n + 1);
+                      }
+                    }}
+                  >
                     <div className="flex items-center gap-2">
                       <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                         {activeThread.isGroup
@@ -4521,6 +5779,7 @@ export function ChatWorkspace({
                       {!activeThread.isGroup && !isActiveBlocked && activeThread.mood && (
                         <MoodBubble
                           mood={activeThread.mood}
+                          triggerKey={`${activeThread.code}:${peerMoodPeek}`}
                           size="xs"
                           className="max-w-[115px] sm:max-w-[150px]"
                         />
@@ -4749,21 +6008,132 @@ export function ChatWorkspace({
 
                 {canMessageActiveThread && (
                   <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    {/* Mobile compact search toggle */}
                     <button
                       type="button"
                       onClick={handleToggleChatSearch}
                       aria-label={isChatSearchOpen ? 'Close message search' : 'Search messages in chat'}
                       aria-pressed={isChatSearchOpen}
                       title="Search messages in chat (Ctrl/Cmd+F)"
-                      className={`inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition-colors sm:h-9 sm:w-auto sm:px-3 md:w-9 md:px-0 lg:w-auto lg:px-3 whitespace-nowrap ${
-                        isChatSearchOpen
+                      className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border text-xs font-medium transition-colors sm:hidden ${
+                        isChatSearchOpen || isSearchFilterActive
                           ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
                       }`}
                     >
-                      <Search className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                      <span className="hidden sm:inline md:hidden lg:inline">Search</span>
+                      <Search className="h-4 w-4" />
                     </button>
+
+                    {/* Desktop/tablet inline keyword search filter input inside chat header */}
+                    <div
+                      role="search"
+                      aria-label="Filter messages by keyword"
+                      className={`hidden sm:flex h-9 items-center gap-1.5 rounded-xl border bg-slate-50/90 pl-2.5 pr-1.5 transition-colors focus-within:border-blue-600 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-600/15 dark:bg-slate-950/80 dark:focus-within:border-blue-500 dark:focus-within:bg-slate-950 ${
+                        isSearchFilterActive
+                          ? 'w-48 border-blue-500/70 bg-white md:w-44 lg:w-60 xl:w-72 dark:border-blue-500/70'
+                          : 'w-40 border-slate-200 md:w-36 lg:w-52 xl:w-64 dark:border-slate-700'
+                      }`}
+                    >
+                      <Search
+                        className="pointer-events-none h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
+                        aria-hidden="true"
+                      />
+                      <input
+                        ref={headerChatSearchInputRef}
+                        type="search"
+                        value={chatSearchQuery}
+                        onChange={(e) => setChatSearchQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            if (isSearchFilterActive) {
+                              handleResetChatSearchFilters();
+                            } else {
+                              setIsChatSearchOpen(false);
+                              headerChatSearchInputRef.current?.blur();
+                            }
+                          } else if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleStepSearchMatch(e.shiftKey ? -1 : 1);
+                          }
+                        }}
+                        placeholder="Filter messages..."
+                        aria-label="Filter messages by keyword"
+                        title="Filter messages by keyword (Ctrl/Cmd+F)"
+                        className="min-w-0 flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 [&::-webkit-search-cancel-button]:hidden"
+                      />
+                      {isSearchFilterActive && (
+                        <span
+                          aria-live="polite"
+                          className={`shrink-0 font-mono text-[11px] tabular-nums whitespace-nowrap ${
+                            matchedMessageIds.length === 0
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {matchedMessageIds.length > 0
+                            ? chatSearchMode === 'filter'
+                              ? `${matchedMessageIds.length}`
+                              : `${safeSearchMatchIdx + 1}/${matchedMessageIds.length}`
+                            : '0'}
+                        </span>
+                      )}
+                      {isSearchFilterActive && matchedMessageIds.length > 1 && (
+                        <div className="hidden lg:flex items-center shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleStepSearchMatch(-1)}
+                            aria-label="Previous match"
+                            title="Previous match (Shift+Enter)"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                          >
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStepSearchMatch(1)}
+                            aria-label="Next match"
+                            title="Next match (Enter)"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                          >
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      {chatSearchQuery.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChatSearchQuery('');
+                            setActiveSearchMatchIdx(0);
+                            headerChatSearchInputRef.current?.focus();
+                          }}
+                          aria-label="Clear message filter"
+                          title="Clear keyword"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setIsChatSearchOpen((prev) => !prev)}
+                        aria-expanded={isChatSearchOpen}
+                        aria-label={
+                          isChatSearchOpen
+                            ? 'Hide message filter options'
+                            : 'Show message filter options'
+                        }
+                        title="Message type & display filters"
+                        className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors ${
+                          isChatSearchOpen || chatSearchTypeFilter !== 'all'
+                            ? 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                            : 'text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        <ListFilter className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                     {activeThread.isGroup ? (
                       <>
                         <button
@@ -5182,10 +6552,10 @@ export function ChatWorkspace({
                         aria-pressed={isPrivacyCurtainOn}
                         title={
                           shoulderGuard.status === 'monitoring'
-                            ? 'Shoulder-Surfing Guard active locally — click to toggle Privacy Curtain'
+                            ? 'Guard Mode active locally — click to toggle Privacy Curtain'
                             : shoulderGuard.status === 'paused'
-                            ? 'Guard paused during call/inactive tab — click to toggle Privacy Curtain'
-                            : shoulderGuard.errorMessage || 'Camera permission needed — click to toggle Privacy Curtain'
+                            ? 'Guard Mode paused during call/inactive tab — click to toggle Privacy Curtain'
+                            : shoulderGuard.errorMessage || 'Camera permission needed for Guard Mode — click to toggle Privacy Curtain'
                         }
                         className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors sm:h-9 whitespace-nowrap ${
                           shoulderGuard.isAlertActive
@@ -5208,17 +6578,44 @@ export function ChatWorkspace({
                             : isPrivacyCurtainOn
                             ? 'Hidden'
                             : shoulderGuard.status === 'monitoring'
-                            ? 'Guard On'
+                            ? 'Guard Mode On'
                             : shoulderGuard.status === 'paused'
                             ? 'Guard Paused'
                             : shoulderGuard.status === 'initializing'
                             ? 'Starting Cam'
                             : shoulderGuard.status === 'off'
-                            ? 'Guard Off'
+                            ? 'Guard Mode Off'
                             : 'Cam Blocked'}
                         </span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePinThread(activeThread.code)}
+                      aria-pressed={pinnedCodeSet.has(activeThread.code)}
+                      aria-label={
+                        pinnedCodeSet.has(activeThread.code)
+                          ? 'Unpin chat from top of sidebar'
+                          : 'Pin chat to top of sidebar'
+                      }
+                      title={
+                        pinnedCodeSet.has(activeThread.code)
+                          ? 'Unpin chat from top'
+                          : 'Pin chat to top'
+                      }
+                      className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border text-xs font-medium transition-colors sm:h-9 sm:w-9 whitespace-nowrap ${
+                        pinnedCodeSet.has(activeThread.code)
+                          ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {pinnedCodeSet.has(activeThread.code) ? (
+                        <PinOff className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      ) : (
+                        <Pin className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      )}
+                    </button>
 
                     <div className="relative" data-chat-settings-popover>
                       <button
@@ -5264,6 +6661,17 @@ export function ChatWorkspace({
                         resolved={effectiveChatSettings}
                         customCount={activeChatCustomCount}
                         isBlocked={isActiveBlocked}
+                        isPinned={pinnedCodeSet.has(activeThread.code)}
+                        appGuardModeEnabled={appPrefs.guardMode}
+                        categoryOptions={
+                          activeThread.isGroup ? groupCategoryOptions : contactCategoryOptions
+                        }
+                        selectedCategoryId={categoryPrefs.assignments[activeThread.code] ?? null}
+                        onChangeCategory={(catId) =>
+                          handleAssignThreadCategory(activeThread.code, catId)
+                        }
+                        onOpenManageCategories={() => setIsManageCategoriesOpen(true)}
+                        onTogglePin={() => handleTogglePinThread(activeThread.code)}
                         onToggleBlock={
                           !activeThread.isGroup
                             ? () =>
@@ -5272,6 +6680,17 @@ export function ChatWorkspace({
                                   : onBlockNumber(activeThread.code)
                             : undefined
                         }
+                        onRequestToggleGuardMode={(nextEnabled) => {
+                          const targetName = activeThread.isGroup
+                            ? activeThread.name
+                            : activeThread.name !== activeThread.code
+                            ? activeThread.name
+                            : `Peer ${activeThread.code}`;
+                          handleRequestToggleGuardMode('chat', nextEnabled, {
+                            chatCode: activeThread.code,
+                            chatName: targetName,
+                          });
+                        }}
                         onClose={() => setIsChatSettingsOpen(false)}
                         onUpdateChatSetting={(key, value) =>
                           handleUpdateChatSetting(activeThread.code, key, value)
@@ -5319,7 +6738,7 @@ export function ChatWorkspace({
                 >
                   <div className="mx-auto max-w-3xl space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="relative min-w-[180px] flex-1">
+                      <div className="relative min-w-[180px] flex-1 sm:hidden">
                         <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
                         <input
                           ref={chatSearchInputRef}
@@ -5396,7 +6815,7 @@ export function ChatWorkspace({
                         </span>
                       )}
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0 sm:ml-auto">
                         <button
                           type="button"
                           disabled={matchedMessageIds.length === 0}
@@ -5511,7 +6930,11 @@ export function ChatWorkspace({
                             </span>
                           </div>
                           <p className="truncate text-xs text-slate-700 dark:text-slate-200">
-                            {getMessagePreviewLabel(currentPinnedMessage)}
+                            {renderTextWithAnimatedEmojis(
+                              getMessagePreviewLabel(currentPinnedMessage),
+                              'chat',
+                              'pin'
+                            )}
                           </p>
                         </div>
                       </button>
@@ -5562,7 +6985,11 @@ export function ChatWorkspace({
                                   : pinnedMsg.senderName}
                               </span>
                               <span className="block truncate text-xs text-slate-700 dark:text-slate-300">
-                                {getMessagePreviewLabel(pinnedMsg)}
+                                {renderTextWithAnimatedEmojis(
+                                  getMessagePreviewLabel(pinnedMsg),
+                                  'chat',
+                                  `pin-${pinnedMsg.id}`
+                                )}
                               </span>
                             </button>
                             <button
@@ -5582,7 +7009,7 @@ export function ChatWorkspace({
                 </div>
               )}
 
-              {/* Shoulder-Surfing Detection Alert / Camera Status Banner */}
+              {/* Guard Mode Alert / Camera Status Banner */}
               {canMessageActiveThread &&
                 effectiveChatSettings.shoulderSurfingGuard &&
                 (shoulderGuard.isAlertActive || shoulderGuard.errorMessage) && (
@@ -5605,7 +7032,7 @@ export function ChatWorkspace({
                         />
                         <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
                           {shoulderGuard.isAlertActive
-                            ? `Someone may be looking over your shoulder (${shoulderGuard.extraViewerCount} extra ${
+                            ? `Guard Mode alert: someone may be looking over your shoulder (${shoulderGuard.extraViewerCount} extra ${
                                 shoulderGuard.extraViewerCount === 1 ? 'person' : 'people'
                               } noticed locally).`
                             : shoulderGuard.errorMessage}
@@ -5637,7 +7064,10 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           onClick={() =>
-                            handleUpdateChatSetting(activeThread.code, 'shoulderSurfingGuard', false)
+                            handleRequestToggleGuardMode('chat', false, {
+                              chatCode: activeThread.code,
+                              chatName: activeThread.name,
+                            })
                           }
                           className="inline-flex h-7 items-center rounded-lg px-2 text-[11px] font-medium text-slate-600 hover:bg-black/5 dark:text-slate-300 dark:hover:bg-white/10 whitespace-nowrap"
                         >
@@ -5657,7 +7087,7 @@ export function ChatWorkspace({
                   isNearBottomRef.current =
                     el.scrollHeight - el.scrollTop - el.clientHeight < 160;
                 }}
-                className={`relative z-10 flex-1 overflow-y-auto ${
+                className={`relative z-10 flex-1 overflow-y-auto overflow-x-hidden ${
                   effectiveCompactMode ? 'px-3 py-3 sm:px-5 sm:py-3.5' : 'px-4 py-6 sm:px-6'
                 }`}
               >
@@ -5785,7 +7215,7 @@ export function ChatWorkspace({
                         </div>
                       </div>
                     ) : (
-                      <div className="space-y-3">
+                      <div key={activeThread.code} className="animate-thread-enter space-y-3">
                         {isSearchFilterActive && chatSearchMode === 'filter' && (
                           <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                             <span className="tabular-nums">
@@ -5846,10 +7276,10 @@ export function ChatWorkspace({
                                   contactStatuses={contactStatuses}
                                   isPickerOpen={openReactionMessageId === msg.id}
                                   isUrlCopied={copiedMediaMessageId === msg.id}
-                                  searchQuery={isChatSearchOpen ? chatSearchQuery : ''}
-                                  isSearchMatch={isChatSearchOpen && matchedMessageIdSet.has(msg.id)}
+                                  searchQuery={chatSearchQuery}
+                                  isSearchMatch={isSearchFilterActive && matchedMessageIdSet.has(msg.id)}
                                   isActiveSearchMatch={
-                                    isChatSearchOpen && activeSearchMatchId === msg.id
+                                    isSearchFilterActive && activeSearchMatchId === msg.id
                                   }
                                   isJumpHighlighted={jumpHighlightedMessageId === msg.id}
                                   onTogglePicker={handleToggleReactionPicker}
@@ -5885,6 +7315,7 @@ export function ChatWorkspace({
                                       y: clientY,
                                     });
                                   }}
+                                  onOpenGroupInvite={onOpenGroupInvite}
                                   registerMessageRef={registerMessageRef}
                                 />
                               </div>
@@ -6458,6 +7889,7 @@ export function ChatWorkspace({
                         mode={quickMessagesMode}
                         messages={activeChatQuickMessages}
                         isCustomized={isActiveChatQuickCustomized}
+                        cycledIdx={quickCycleIndex}
                         onClose={() => setIsQuickMessagesOpen(false)}
                         onChangeMode={(nextMode: QuickMessagesViewMode) =>
                           handleUpdateChatSetting(activeThread.code, 'quickMessagesMode', nextMode)
@@ -6882,7 +8314,7 @@ export function ChatWorkspace({
                             )}
                           </div>
                           <p className="mt-0.5 truncate text-[11px] text-slate-600 dark:text-slate-300">
-                            {replyingTo.text}
+                            {renderTextWithAnimatedEmojis(replyingTo.text, 'chat', 'reply-bar')}
                           </p>
                         </div>
                         <button
@@ -6890,6 +8322,34 @@ export function ChatWorkspace({
                           onClick={() => setReplyingTo(null)}
                           aria-label="Cancel quote reply"
                           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-blue-100 hover:text-slate-700 dark:hover:bg-blue-900/50 dark:hover:text-slate-200"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {quickCycleIndex !== null && activeChatQuickMessages[quickCycleIndex] && (
+                      <div
+                        role="status"
+                        className="animate-banner-enter mb-2 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/75 px-3 py-1.5 text-xs dark:border-blue-900/60 dark:bg-blue-950/35"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Zap className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                            Quick message {quickCycleIndex + 1}/{activeChatQuickMessages.length}
+                          </span>
+                          <span className="hidden text-[11px] text-slate-500 dark:text-slate-400 sm:inline">
+                            · Press Alt to cycle · Enter to send
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickCycleIndex(null);
+                            setDraft('');
+                          }}
+                          aria-label="Clear quick message selection"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-blue-100 hover:text-slate-700 dark:hover:bg-blue-900/50 dark:hover:text-slate-200"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>

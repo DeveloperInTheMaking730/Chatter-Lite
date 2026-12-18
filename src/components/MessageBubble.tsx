@@ -13,6 +13,7 @@ import {
   Lock,
   Mail,
   MapPin,
+  MapPinOff,
   MessageSquare,
   MoreHorizontal,
   Navigation,
@@ -29,11 +30,19 @@ import {
   Sparkles,
   Square,
   UserPlus,
+  Users,
   Video,
   X,
 } from 'lucide-react';
 import { decryptUploadedFileToBlobUrl } from '../lib/e2ee';
+import {
+  AnimatedEmoji,
+  isEmojiOnlyMessage,
+  renderTextWithAnimatedEmojis,
+  type AnimatedEmojiVariant,
+} from '../lib/emojiAnim';
 import { formatTime } from '../lib/friendCode';
+import { extractGroupInviteTokenFromInput } from '../lib/groupInvite';
 import {
   parseInlineFormattedText,
   tokenizeMessageText,
@@ -88,14 +97,15 @@ function getFileDownloadHref(url: string): string {
 function renderHighlightedSubstring(
   text: string,
   query: string,
-  isMine: boolean
+  isMine: boolean,
+  emojiVariant: AnimatedEmojiVariant = 'chat'
 ): ReactNode {
   const needle = query.trim();
-  if (!needle || !text) return text;
+  if (!needle || !text) return renderTextWithAnimatedEmojis(text, emojiVariant);
   const lowerText = text.toLowerCase();
   const lowerNeedle = needle.toLowerCase();
   let idx = lowerText.indexOf(lowerNeedle);
-  if (idx === -1) return text;
+  if (idx === -1) return renderTextWithAnimatedEmojis(text, emojiVariant);
 
   const nodes: ReactNode[] = [];
   let cursor = 0;
@@ -103,27 +113,36 @@ function renderHighlightedSubstring(
 
   while (idx !== -1) {
     if (idx > cursor) {
-      nodes.push(text.slice(cursor, idx));
+      nodes.push(
+        <Fragment key={`pre-${keyCounter}`}>
+          {renderTextWithAnimatedEmojis(text.slice(cursor, idx), emojiVariant, `pre-${keyCounter}`)}
+        </Fragment>
+      );
     }
     const matchedSlice = text.slice(idx, idx + needle.length);
     nodes.push(
       <mark
-        key={keyCounter++}
+        key={`mark-${keyCounter}`}
         className={`rounded-sm px-0.5 font-semibold ${
           isMine
             ? 'bg-amber-300 text-slate-950'
             : 'bg-amber-200 text-slate-950 dark:bg-amber-400/90 dark:text-slate-950'
         }`}
       >
-        {matchedSlice}
+        {renderTextWithAnimatedEmojis(matchedSlice, emojiVariant, `mk-${keyCounter}`)}
       </mark>
     );
+    keyCounter++;
     cursor = idx + needle.length;
     idx = lowerText.indexOf(lowerNeedle, cursor);
   }
 
   if (cursor < text.length) {
-    nodes.push(text.slice(cursor));
+    nodes.push(
+      <Fragment key={`post-${keyCounter}`}>
+        {renderTextWithAnimatedEmojis(text.slice(cursor), emojiVariant, `post-${keyCounter}`)}
+      </Fragment>
+    );
   }
   return <>{nodes}</>;
 }
@@ -132,7 +151,8 @@ function renderInlineSegments(
   segments: InlineFormattedSegment[],
   searchQuery: string,
   isMine: boolean,
-  keyPrefix = 'fmt'
+  keyPrefix = 'fmt',
+  emojiVariant: AnimatedEmojiVariant = 'chat'
 ): ReactNode {
   const trimmedSearch = searchQuery.trim();
   return segments.map((node, index) => {
@@ -142,32 +162,32 @@ function renderInlineSegments(
         return (
           <Fragment key={key}>
             {trimmedSearch
-              ? renderHighlightedSubstring(node.value, trimmedSearch, isMine)
-              : node.value}
+              ? renderHighlightedSubstring(node.value, trimmedSearch, isMine, emojiVariant)
+              : renderTextWithAnimatedEmojis(node.value, emojiVariant, key)}
           </Fragment>
         );
       case 'bold':
         return (
           <strong key={key} className="font-bold">
-            {renderInlineSegments(node.children, searchQuery, isMine, key)}
+            {renderInlineSegments(node.children, searchQuery, isMine, key, emojiVariant)}
           </strong>
         );
       case 'italic':
         return (
           <em key={key} className="italic">
-            {renderInlineSegments(node.children, searchQuery, isMine, key)}
+            {renderInlineSegments(node.children, searchQuery, isMine, key, emojiVariant)}
           </em>
         );
       case 'boldItalic':
         return (
           <strong key={key} className="font-bold italic">
-            {renderInlineSegments(node.children, searchQuery, isMine, key)}
+            {renderInlineSegments(node.children, searchQuery, isMine, key, emojiVariant)}
           </strong>
         );
       case 'strike':
         return (
           <del key={key} className="line-through opacity-85">
-            {renderInlineSegments(node.children, searchQuery, isMine, key)}
+            {renderInlineSegments(node.children, searchQuery, isMine, key, emojiVariant)}
           </del>
         );
       case 'code':
@@ -181,8 +201,8 @@ function renderInlineSegments(
             }`}
           >
             {trimmedSearch
-              ? renderHighlightedSubstring(node.value, trimmedSearch, isMine)
-              : node.value}
+              ? renderHighlightedSubstring(node.value, trimmedSearch, isMine, emojiVariant)
+              : renderTextWithAnimatedEmojis(node.value, emojiVariant, key)}
           </code>
         );
     }
@@ -277,6 +297,7 @@ interface MessageBubbleProps {
   onCancelEdit?: () => void;
   onRetryMessage?: (targetCode: string, messageId: string) => void;
   onOpenContextMenu?: (messageId: string, clientX: number, clientY: number) => void;
+  onOpenGroupInvite?: (token: string) => void;
   registerMessageRef?: (messageId: string, el: HTMLDivElement | null) => void;
   animateEnter?: boolean;
 }
@@ -321,6 +342,7 @@ export const MessageBubble = memo(function MessageBubble({
   onCancelEdit,
   onRetryMessage,
   onOpenContextMenu,
+  onOpenGroupInvite,
   registerMessageRef,
   animateEnter = true,
 }: MessageBubbleProps) {
@@ -338,6 +360,7 @@ export const MessageBubble = memo(function MessageBubble({
   const prevEditingIdRef = useRef<string | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const touchStartPointRef = useRef<{ x: number; y: number } | null>(null);
+  const [shouldAnimateEnter] = useState(animateEnter);
   const [editDraft, setEditDraft] = useState(message.text);
   const [pickerCoords, setPickerCoords] = useState<{
     top: number;
@@ -512,10 +535,16 @@ export const MessageBubble = memo(function MessageBubble({
     return 'Add Contact';
   };
 
-  const renderRichText = (rawText: string) => {
+  const renderRichText = (rawText: string, emojiVariant: AnimatedEmojiVariant = 'chat') => {
     const segments = tokenizeMessageText(rawText);
     if (segments.length === 0) {
-      return renderInlineSegments(parseInlineFormattedText(rawText), trimmedSearch, isMine, 'empty');
+      return renderInlineSegments(
+        parseInlineFormattedText(rawText),
+        trimmedSearch,
+        isMine,
+        'empty',
+        emojiVariant
+      );
     }
 
     return segments.map((seg, idx) => {
@@ -523,12 +552,38 @@ export const MessageBubble = memo(function MessageBubble({
         const inlineAst = parseInlineFormattedText(seg.value);
         return (
           <Fragment key={idx}>
-            {renderInlineSegments(inlineAst, trimmedSearch, isMine, `seg-${idx}`)}
+            {renderInlineSegments(inlineAst, trimmedSearch, isMine, `seg-${idx}`, emojiVariant)}
           </Fragment>
         );
       }
 
       if (seg.type === 'link') {
+        const inviteToken = onOpenGroupInvite ? extractGroupInviteTokenFromInput(seg.href) : null;
+        if (inviteToken && onOpenGroupInvite) {
+          return (
+            <a
+              key={idx}
+              href={seg.href}
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenGroupInvite(inviteToken);
+              }}
+              title="Open group invite in this account"
+              className={`inline items-center gap-0.5 font-medium underline underline-offset-2 break-all ${
+                isMine
+                  ? 'text-white decoration-blue-200 hover:text-blue-100'
+                  : 'text-blue-600 decoration-blue-500/60 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300'
+              }`}
+            >
+              <span>
+                {trimmedSearch
+                  ? renderHighlightedSubstring(seg.display, trimmedSearch, isMine)
+                  : seg.display}
+              </span>
+              <Users className="ml-1 inline h-3 w-3 align-text-bottom opacity-85" aria-hidden="true" />
+            </a>
+          );
+        }
         return (
           <a
             key={idx}
@@ -642,12 +697,14 @@ export const MessageBubble = memo(function MessageBubble({
     <div
       ref={(el) => registerMessageRef?.(message.id, el)}
       data-message-id={message.id}
-      className={`chat-item-vis ${animateEnter ? 'animate-msg-enter ' : ''}group flex flex-col ${
-        isMine ? 'items-end' : 'items-start'
-      }`}
+      className={`chat-item-vis ${
+        shouldAnimateEnter ? 'animate-msg-row-enter ' : ''
+      }group flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
     >
       <div
-        className={`flex flex-wrap items-center px-1 text-slate-500 dark:text-slate-400 ${
+        className={`${
+          shouldAnimateEnter ? 'animate-msg-meta-enter ' : ''
+        }flex flex-wrap items-center px-1 text-slate-500 dark:text-slate-400 ${
           compactMode ? 'mb-0.5 gap-1.5 text-[11px]' : 'mb-1 gap-2 text-xs'
         }`}
       >
@@ -787,7 +844,9 @@ export const MessageBubble = memo(function MessageBubble({
               e.preventDefault();
             }
           }}
-          className={`max-w-[76%] min-w-0 overflow-hidden whitespace-pre-wrap break-words sm:max-w-[70%] ${
+          className={`${
+            shouldAnimateEnter ? (isMine ? 'animate-msg-enter-mine ' : 'animate-msg-enter-peer ') : ''
+          }max-w-[76%] min-w-0 overflow-hidden whitespace-pre-wrap break-words sm:max-w-[70%] ${
             isCopyBlocked ? 'select-none' : ''
           } ${
             message.kind === 'poll'
@@ -859,7 +918,7 @@ export const MessageBubble = memo(function MessageBubble({
               >
                 {trimmedSearch
                   ? renderHighlightedSubstring(message.replyTo.text, trimmedSearch, isMine)
-                  : message.replyTo.text}
+                  : renderTextWithAnimatedEmojis(message.replyTo.text, 'chat', 'reply')}
               </p>
             </button>
           )}
@@ -1210,7 +1269,7 @@ export const MessageBubble = memo(function MessageBubble({
                   <p className="text-sm font-semibold leading-snug">
                     {trimmedSearch
                       ? renderHighlightedSubstring(poll.question, trimmedSearch, isMine)
-                      : poll.question}
+                      : renderTextWithAnimatedEmojis(poll.question, 'chat', 'pollq')}
                   </p>
 
                   <div className="space-y-1.5">
@@ -1271,7 +1330,7 @@ export const MessageBubble = memo(function MessageBubble({
                               <span className="break-words">
                                 {trimmedSearch
                                   ? renderHighlightedSubstring(opt.text, trimmedSearch, isMine)
-                                  : opt.text}
+                                  : renderTextWithAnimatedEmojis(opt.text, 'chat', `poll-${opt.id}`)}
                               </span>
                             </span>
                             <span
@@ -1394,137 +1453,170 @@ export const MessageBubble = memo(function MessageBubble({
                     </div>
                   </div>
 
-                  {/* Clickable Card Surface to expand lazy-loaded 3D MapLibre viewer */}
-                  <button
-                    type="button"
-                    onClick={() => onOpenLocationMap?.(message.id)}
-                    className={`group block w-full overflow-hidden rounded-xl border text-left transition-colors ${
-                      isMine
-                        ? 'border-white/25 bg-slate-950/25 hover:bg-slate-950/35'
-                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950/70 dark:hover:bg-slate-800/80'
-                    }`}
-                  >
-                    <div className="relative h-20 w-full overflow-hidden bg-slate-900">
-                      <svg
-                        viewBox="0 0 240 84"
-                        className="h-full w-full"
-                        aria-hidden="true"
+                  {loc.active ? (
+                    <>
+                      {/* Clickable Card Surface to expand lazy-loaded 3D MapLibre viewer */}
+                      <button
+                        type="button"
+                        onClick={() => onOpenLocationMap?.(message.id)}
+                        className={`group block w-full overflow-hidden rounded-xl border text-left transition-colors ${
+                          isMine
+                            ? 'border-white/25 bg-slate-950/25 hover:bg-slate-950/35'
+                            : 'border-slate-200 bg-slate-50 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950/70 dark:hover:bg-slate-800/80'
+                        }`}
                       >
-                        <defs>
-                          <pattern
-                            id={`grid-${message.id}`}
-                            width="20"
-                            height="20"
-                            patternUnits="userSpaceOnUse"
+                        <div className="relative h-20 w-full overflow-hidden bg-slate-900">
+                          <svg
+                            viewBox="0 0 240 84"
+                            className="h-full w-full"
+                            aria-hidden="true"
                           >
-                            <path
-                              d="M 20 0 L 0 0 0 20"
-                              fill="none"
-                              stroke="rgba(148,163,184,0.16)"
-                              strokeWidth="0.75"
+                            <defs>
+                              <pattern
+                                id={`grid-${message.id}`}
+                                width="20"
+                                height="20"
+                                patternUnits="userSpaceOnUse"
+                              >
+                                <path
+                                  d="M 20 0 L 0 0 0 20"
+                                  fill="none"
+                                  stroke="rgba(148,163,184,0.16)"
+                                  strokeWidth="0.75"
+                                />
+                              </pattern>
+                            </defs>
+                            <rect width="240" height="84" fill={`url(#grid-${message.id})`} />
+                            {pts.length > 1 && (
+                              <polyline
+                                fill="none"
+                                stroke="#60a5fa"
+                                strokeWidth="3"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                points={polyPoints}
+                              />
+                            )}
+                            <circle cx={head.x} cy={head.y} r="9" fill="rgba(59,130,246,0.28)" />
+                            <circle
+                              cx={head.x}
+                              cy={head.y}
+                              r="4.5"
+                              fill="#2563eb"
+                              stroke="#ffffff"
+                              strokeWidth="2"
                             />
-                          </pattern>
-                        </defs>
-                        <rect width="240" height="84" fill={`url(#grid-${message.id})`} />
-                        {pts.length > 1 && (
-                          <polyline
-                            fill="none"
-                            stroke="#60a5fa"
-                            strokeWidth="3"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            points={polyPoints}
-                          />
+                          </svg>
+                          <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                            <MapPin className="h-2.5 w-2.5 text-sky-400" />
+                            <span>Open 3D Map</span>
+                          </span>
+                        </div>
+
+                        <div className="px-2.5 py-2">
+                          <p
+                            className={`font-mono text-xs font-semibold tabular-nums ${
+                              isMine ? 'text-white' : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}
+                          </p>
+                          <p
+                            className={`mt-0.5 text-[11px] tabular-nums ${
+                              isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {typeof loc.accuracyMeters === 'number'
+                              ? `±${Math.round(loc.accuracyMeters)}m accuracy · `
+                              : ''}
+                            {loc.trail.length} trail pt{loc.trail.length === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                      </button>
+
+                      {/* On-demand QuinnGo button & output */}
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          disabled={isRunningQuinnGo}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRunQuinnGo?.(message.id);
+                          }}
+                          className={`inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                            isMine
+                              ? 'bg-white text-blue-700 hover:bg-blue-50'
+                              : 'bg-blue-600 text-white hover:bg-blue-700'
+                          }`}
+                        >
+                          {isRunningQuinnGo ? (
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5" />
+                          )}
+                          <span>{isRunningQuinnGo ? 'Fetching OSRM & QuinnGo...' : 'QuinnGo'}</span>
+                        </button>
+
+                        {quinnGoError && (
+                          <p
+                            role="alert"
+                            className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                              isMine
+                                ? 'bg-red-950/55 text-red-100'
+                                : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300'
+                            }`}
+                          >
+                            {quinnGoError}
+                          </p>
                         )}
-                        <circle cx={head.x} cy={head.y} r="9" fill="rgba(59,130,246,0.28)" />
-                        <circle
-                          cx={head.x}
-                          cy={head.y}
-                          r="4.5"
-                          fill="#2563eb"
-                          stroke="#ffffff"
-                          strokeWidth="2"
-                        />
-                      </svg>
-                      <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
-                        <MapPin className="h-2.5 w-2.5 text-sky-400" />
-                        <span>Open 3D Map</span>
-                      </span>
-                    </div>
 
-                    <div className="px-2.5 py-2">
-                      <p
-                        className={`font-mono text-xs font-semibold tabular-nums ${
-                          isMine ? 'text-white' : 'text-slate-900 dark:text-slate-100'
-                        }`}
-                      >
-                        {loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}
-                      </p>
-                      <p
-                        className={`mt-0.5 text-[11px] tabular-nums ${
-                          isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {typeof loc.accuracyMeters === 'number'
-                          ? `±${Math.round(loc.accuracyMeters)}m accuracy · `
-                          : ''}
-                        {loc.trail.length} trail pt{loc.trail.length === 1 ? '' : 's'}
-                      </p>
-                    </div>
-                  </button>
-
-                  {/* On-demand QuinnGo button & output */}
-                  <div className="space-y-1.5">
-                    <button
-                      type="button"
-                      disabled={isRunningQuinnGo}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRunQuinnGo?.(message.id);
-                      }}
-                      className={`inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                        {loc.quinnGo && (
+                          <div
+                            className={`rounded-xl px-2.5 py-2 text-[11px] leading-relaxed ${
+                              isMine
+                                ? 'bg-white/15 text-blue-50'
+                                : 'border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
+                            }`}
+                          >
+                            <div className="mb-1 flex items-center gap-1 font-semibold">
+                              <Route className="h-3 w-3 shrink-0" />
+                              <span>QuinnGo Brief</span>
+                            </div>
+                            <p className="whitespace-pre-line">{loc.quinnGo.summary}</p>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div
+                      data-testid={`chatloc-ended-${message.id}`}
+                      className={`flex items-center gap-2.5 rounded-xl border px-3 py-3 ${
                         isMine
-                          ? 'bg-white text-blue-700 hover:bg-blue-50'
-                          : 'bg-blue-600 text-white hover:bg-blue-700'
+                          ? 'border-white/20 bg-slate-950/20 text-blue-50'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-200'
                       }`}
                     >
-                      {isRunningQuinnGo ? (
-                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      )}
-                      <span>{isRunningQuinnGo ? 'Fetching OSRM & QuinnGo...' : 'QuinnGo'}</span>
-                    </button>
-
-                    {quinnGoError && (
-                      <p
-                        role="alert"
-                        className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
-                          isMine
-                            ? 'bg-red-950/55 text-red-100'
-                            : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300'
-                        }`}
-                      >
-                        {quinnGoError}
-                      </p>
-                    )}
-
-                    {loc.quinnGo && (
                       <div
-                        className={`rounded-xl px-2.5 py-2 text-[11px] leading-relaxed ${
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                           isMine
-                            ? 'bg-white/15 text-blue-50'
-                            : 'border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
+                            ? 'bg-white/15 text-white'
+                            : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                         }`}
                       >
-                        <div className="mb-1 flex items-center gap-1 font-semibold">
-                          <Route className="h-3 w-3 shrink-0" />
-                          <span>QuinnGo Brief</span>
-                        </div>
-                        <p className="whitespace-pre-line">{loc.quinnGo.summary}</p>
+                        <MapPinOff className="h-4 w-4" />
                       </div>
-                    )}
-                  </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold">Location ended</p>
+                        <p
+                          className={`text-[11px] ${
+                            isMine ? 'text-blue-100/85' : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          Stopped sharing at {formatTime(loc.updatedAt)}
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })()
@@ -1631,7 +1723,27 @@ export const MessageBubble = memo(function MessageBubble({
               </div>
             </div>
           ) : (
-            <span className={messageFontClass}>{renderRichText(message.text)}</span>
+            (() => {
+              const emojiOnly = isEmojiOnlyMessage(message.text);
+              if (emojiOnly.isEmojiOnly) {
+                return (
+                  <span
+                    className={`${messageFontClass} inline-block tracking-wider ${
+                      emojiOnly.count <= 2
+                        ? compactMode
+                          ? 'text-2xl leading-snug'
+                          : 'text-3xl leading-snug'
+                        : compactMode
+                        ? 'text-xl leading-snug'
+                        : 'text-2xl leading-snug'
+                    }`}
+                  >
+                    {renderRichText(message.text, 'jumbo')}
+                  </span>
+                );
+              }
+              return <span className={messageFontClass}>{renderRichText(message.text, 'chat')}</span>;
+            })()
           )}
         </div>
 
@@ -1697,7 +1809,7 @@ export const MessageBubble = memo(function MessageBubble({
                   } z-50 rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900`}
                 >
                   <div className="grid grid-cols-6 gap-1">
-                    {QUICK_REACTIONS.map((emoji) => {
+                    {QUICK_REACTIONS.map((emoji, idx) => {
                       const hasReacted = Boolean(message.reactions?.[emoji]?.includes(myCode));
                       return (
                         <button
@@ -1708,13 +1820,13 @@ export const MessageBubble = memo(function MessageBubble({
                             onToggleReaction(threadCode, message.id, emoji);
                             onClosePicker();
                           }}
-                          className={`flex h-9 w-9 items-center justify-center rounded-lg text-base transition-transform hover:scale-110 hover:bg-slate-100 dark:hover:bg-slate-800 sm:h-8 sm:w-8 ${
+                          className={`flex h-9 w-9 items-center justify-center rounded-lg text-base transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 sm:h-8 sm:w-8 ${
                             hasReacted
                               ? 'bg-blue-50 ring-1 ring-blue-300 dark:bg-blue-950/70 dark:ring-blue-700'
                               : ''
                           }`}
                         >
-                          {emoji}
+                          <AnimatedEmoji emoji={emoji} variant="picker" delayMs={(idx % 12) * 80} />
                         </button>
                       );
                     })}
@@ -1842,7 +1954,7 @@ export const MessageBubble = memo(function MessageBubble({
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
                 }`}
               >
-                <span>{emoji}</span>
+                <AnimatedEmoji emoji={emoji} variant="reaction" />
                 <span className="font-mono text-[11px]">{users.length}</span>
               </button>
             );

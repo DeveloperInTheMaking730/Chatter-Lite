@@ -5,6 +5,7 @@ import {
   Compass,
   Crosshair,
   Lock,
+  MapPinOff,
   Navigation,
   RefreshCw,
   Route,
@@ -192,7 +193,7 @@ export default function ChatLocMapModal({
 
   // Initialize lazy-loaded keyless 3D MapLibre GL map (pitch: 60)
   useEffect(() => {
-    if (!isOpen || !mapContainerRef.current) return;
+    if (!isOpen || !location.active || !mapContainerRef.current) return;
 
     if (!isWebGLAvailable()) {
       setWebglUnsupported(true);
@@ -405,9 +406,9 @@ export default function ChatLocMapModal({
       map.remove();
       mapRef.current = null;
     };
-    // Intentionally initialize map when modal opens or theme polarity changes
+    // Intentionally initialize map when modal opens, sharing is active, or theme polarity changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, isDark]);
+  }, [isOpen, isDark, location.active]);
 
   // Update primary gliding pin + live trail smoothly on coordinate updates
   useEffect(() => {
@@ -662,28 +663,32 @@ export default function ChatLocMapModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFollowPin((prev) => !prev)}
-              aria-pressed={followPin}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                followPin
-                  ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
-              }`}
-            >
-              <Crosshair className="h-3.5 w-3.5" />
-              <span>{followPin ? 'Following' : 'Free Pan'}</span>
-            </button>
+            {location.active && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setFollowPin((prev) => !prev)}
+                  aria-pressed={followPin}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    followPin
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <Crosshair className="h-3.5 w-3.5" />
+                  <span>{followPin ? 'Following' : 'Free Pan'}</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handleRecenter3D}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
-            >
-              <Compass className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-              <span>3D View</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={handleRecenter3D}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                >
+                  <Compass className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>3D View</span>
+                </button>
+              </>
+            )}
 
             {isMine && location.active && onStopSharing && (
               <button
@@ -707,113 +712,142 @@ export default function ChatLocMapModal({
           </div>
         </div>
 
-        {/* 3D Map Canvas + Floating QuinnGo Card */}
-        <div className="relative min-h-0 flex-1 overflow-hidden bg-slate-100 dark:bg-slate-950">
-          {webglUnsupported ? (
-            renderSvgTrailFallback()
-          ) : (
-            <div
-              ref={mapContainerRef}
-              data-testid="chatloc-maplibre-container"
-              className="h-full w-full"
-            />
-          )}
-
-          {/* Privacy Notice Pill / Ribbon */}
-          <div className="pointer-events-none absolute top-3 left-3 z-10 max-w-[min(24rem,calc(100%-5rem))]">
-            <div className="inline-flex items-start gap-1.5 rounded-xl border border-slate-200/90 bg-white/92 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-md backdrop-blur-xs dark:border-slate-700/90 dark:bg-slate-900/90 dark:text-slate-200">
-              <Lock className="mt-0.5 h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>{CHATLOC_PRIVACY_NOTICE}</span>
+        {/* 3D Map Canvas + Floating QuinnGo Card, or Location Ended view */}
+        {!location.active ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center bg-slate-50 p-6 text-center dark:bg-slate-950">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-600 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+              <MapPinOff className="h-6 w-6" />
             </div>
-            {styleErrorNote && (
-              <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/95 px-2.5 py-1 text-[11px] font-medium text-amber-800 shadow-xs dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-300">
-                <span>{styleErrorNote}</span>
-              </div>
+            <h3 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
+              Location ended
+            </h3>
+            <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              {isMine
+                ? 'You stopped sharing your live location.'
+                : `${senderName} stopped sharing their live location.`}{' '}
+              Stopped at{' '}
+              {new Date(location.updatedAt).toLocaleTimeString([], {
+                hour: 'numeric',
+                minute: '2-digit',
+              })}
+              .
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-5 inline-flex h-10 items-center justify-center rounded-xl bg-slate-900 px-5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+            >
+              Close
+            </button>
+          </div>
+        ) : (
+          <div className="relative min-h-0 flex-1 overflow-hidden bg-slate-100 dark:bg-slate-950">
+            {webglUnsupported ? (
+              renderSvgTrailFallback()
+            ) : (
+              <div
+                ref={mapContainerRef}
+                data-testid="chatloc-maplibre-container"
+                className="h-full w-full"
+              />
             )}
-          </div>
 
-          {/* Floating On-Demand QuinnGo Map Card */}
-          <div className="pointer-events-auto absolute right-3 bottom-3 left-3 z-10 sm:right-auto sm:max-w-md">
-            <div className="rounded-2xl border border-slate-200/95 bg-white/95 p-3.5 shadow-2xl backdrop-blur-sm dark:border-slate-700/95 dark:bg-slate-900/95">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
-                    <Route className="h-3.5 w-3.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                      QuinnGo Route &amp; Area Brief
-                    </p>
-                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                      Two-way OSRM ETAs + local area facts
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={isRunningQuinnGo}
-                  onClick={onRunQuinnGo}
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
-                >
-                  {isRunningQuinnGo ? (
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5" />
-                  )}
-                  <span>{isRunningQuinnGo ? 'Checking...' : 'QuinnGo'}</span>
-                </button>
+            {/* Privacy Notice Pill / Ribbon */}
+            <div className="pointer-events-none absolute top-3 left-3 z-10 max-w-[min(24rem,calc(100%-5rem))]">
+              <div className="inline-flex items-start gap-1.5 rounded-xl border border-slate-200/90 bg-white/92 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-md backdrop-blur-xs dark:border-slate-700/90 dark:bg-slate-900/90 dark:text-slate-200">
+                <Lock className="mt-0.5 h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>{CHATLOC_PRIVACY_NOTICE}</span>
               </div>
-
-              {quinnGoError && (
-                <p
-                  role="alert"
-                  className="mt-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-                >
-                  {quinnGoError}
-                </p>
-              )}
-
-              {location.quinnGo && (
-                <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
-                  {location.quinnGo.twoWayAvailable && (
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800/70">
-                        <span className="block truncate text-slate-500 dark:text-slate-400">
-                          {location.quinnGo.senderLabel} → {location.quinnGo.peerLabel}
-                        </span>
-                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                          {location.quinnGo.forwardEtaMin != null
-                            ? `${location.quinnGo.forwardEtaMin} min`
-                            : '—'}
-                          {location.quinnGo.forwardDistanceKm != null
-                            ? ` · ${location.quinnGo.forwardDistanceKm} km`
-                            : ''}
-                        </span>
-                      </div>
-                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800/70">
-                        <span className="block truncate text-slate-500 dark:text-slate-400">
-                          {location.quinnGo.peerLabel} → {location.quinnGo.senderLabel}
-                        </span>
-                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                          {location.quinnGo.reverseEtaMin != null
-                            ? `${location.quinnGo.reverseEtaMin} min`
-                            : '—'}
-                          {location.quinnGo.reverseDistanceKm != null
-                            ? ` · ${location.quinnGo.reverseDistanceKm} km`
-                            : ''}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-slate-700 dark:text-slate-200">
-                    {location.quinnGo.summary}
-                  </p>
+              {styleErrorNote && (
+                <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/95 px-2.5 py-1 text-[11px] font-medium text-amber-800 shadow-xs dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-300">
+                  <span>{styleErrorNote}</span>
                 </div>
               )}
             </div>
+
+            {/* Floating On-Demand QuinnGo Map Card */}
+            <div className="pointer-events-auto absolute right-3 bottom-3 left-3 z-10 sm:right-auto sm:max-w-md">
+              <div className="rounded-2xl border border-slate-200/95 bg-white/95 p-3.5 shadow-2xl backdrop-blur-sm dark:border-slate-700/95 dark:bg-slate-900/95">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
+                      <Route className="h-3.5 w-3.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        QuinnGo Route &amp; Area Brief
+                      </p>
+                      <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        Two-way OSRM ETAs + local area facts
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isRunningQuinnGo}
+                    onClick={onRunQuinnGo}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {isRunningQuinnGo ? (
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>{isRunningQuinnGo ? 'Checking...' : 'QuinnGo'}</span>
+                  </button>
+                </div>
+
+                {quinnGoError && (
+                  <p
+                    role="alert"
+                    className="mt-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                  >
+                    {quinnGoError}
+                  </p>
+                )}
+
+                {location.quinnGo && (
+                  <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                    {location.quinnGo.twoWayAvailable && (
+                      <div className="grid grid-cols-2 gap-2 text-[11px]">
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800/70">
+                          <span className="block truncate text-slate-500 dark:text-slate-400">
+                            {location.quinnGo.senderLabel} → {location.quinnGo.peerLabel}
+                          </span>
+                          <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                            {location.quinnGo.forwardEtaMin != null
+                              ? `${location.quinnGo.forwardEtaMin} min`
+                              : '—'}
+                            {location.quinnGo.forwardDistanceKm != null
+                              ? ` · ${location.quinnGo.forwardDistanceKm} km`
+                              : ''}
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800/70">
+                          <span className="block truncate text-slate-500 dark:text-slate-400">
+                            {location.quinnGo.peerLabel} → {location.quinnGo.senderLabel}
+                          </span>
+                          <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                            {location.quinnGo.reverseEtaMin != null
+                              ? `${location.quinnGo.reverseEtaMin} min`
+                              : '—'}
+                            {location.quinnGo.reverseDistanceKm != null
+                              ? ` · ${location.quinnGo.reverseDistanceKm} km`
+                              : ''}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    <p className="whitespace-pre-line text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                      {location.quinnGo.summary}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

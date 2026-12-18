@@ -13,10 +13,12 @@ import {
   LogOut,
   Pencil,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Shrink,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -99,6 +101,7 @@ const DOODLE_DENSITY_STORAGE_KEY = 'chatterlite_doodle_density_v1';
 const DOODLE_MOTION_STORAGE_KEY = 'chatterlite_doodle_motion_v1';
 const DOODLE_HUE_STORAGE_KEY = 'chatterlite_doodle_hue_v1';
 const DOODLE_SATURATION_STORAGE_KEY = 'chatterlite_doodle_saturation_v1';
+const GUARD_MODE_STORAGE_KEY = 'chatterlite_guard_mode_v1';
 const PER_CHAT_SETTINGS_STORAGE_KEY = 'chatterlite_per_chat_settings_v1';
 
 export interface AppPreferences {
@@ -122,6 +125,7 @@ export interface AppPreferences {
   doodleMotion: boolean;
   doodleHue: number;
   doodleSaturation: number;
+  guardMode: boolean;
 }
 
 export interface ChatPreferencesOverride {
@@ -188,6 +192,7 @@ export function readInitialAppPreferences(): AppPreferences {
     const doodleMotionRaw = localStorage.getItem(DOODLE_MOTION_STORAGE_KEY);
     const doodleHueRaw = localStorage.getItem(DOODLE_HUE_STORAGE_KEY);
     const doodleSaturationRaw = localStorage.getItem(DOODLE_SATURATION_STORAGE_KEY);
+    const guardModeRaw = localStorage.getItem(GUARD_MODE_STORAGE_KEY);
 
     return {
       holdSpaceToRecord: holdSpaceRaw === null ? true : holdSpaceRaw === 'true',
@@ -223,6 +228,7 @@ export function readInitialAppPreferences(): AppPreferences {
         doodleSaturationRaw !== null
           ? clampDoodleSaturation(Number(doodleSaturationRaw))
           : DEFAULT_DOODLE_SATURATION,
+      guardMode: guardModeRaw === 'true',
     };
   } catch {
     return {
@@ -246,6 +252,7 @@ export function readInitialAppPreferences(): AppPreferences {
       doodleMotion: true,
       doodleHue: DEFAULT_DOODLE_HUE,
       doodleSaturation: DEFAULT_DOODLE_SATURATION,
+      guardMode: false,
     };
   }
 }
@@ -322,6 +329,9 @@ function writeAppPrefToStorage<K extends keyof AppPreferences>(
       break;
     case 'doodleSaturation':
       localStorage.setItem(DOODLE_SATURATION_STORAGE_KEY, String(value));
+      break;
+    case 'guardMode':
+      localStorage.setItem(GUARD_MODE_STORAGE_KEY, String(value));
       break;
   }
 }
@@ -459,7 +469,8 @@ export function resolveEffectiveChatSettings(
       doodleMotion: appPrefs.doodleMotion,
       doodleHue: appPrefs.doodleHue,
       doodleSaturation: appPrefs.doodleSaturation,
-      shoulderSurfingGuard: override?.shoulderSurfingGuard ?? false,
+      guardMode: appPrefs.guardMode,
+      shoulderSurfingGuard: override?.shoulderSurfingGuard ?? appPrefs.guardMode,
     },
   };
 }
@@ -564,6 +575,8 @@ interface AppSettingsModalProps {
   onToggleFullscreen: () => void;
   onUpdateAppPref: <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => void;
   onUpdateAppPrefs?: (updates: Partial<AppPreferences>) => void;
+  onRequestToggleGuardMode?: (nextEnabled: boolean) => void;
+  onRequestPanicMode?: () => void;
   onBlockNumber: (code: string) => void;
   onUnblockNumber: (code: string) => void;
   onLeaveSession: () => void;
@@ -592,6 +605,8 @@ export function AppSettingsModal({
   onToggleFullscreen,
   onUpdateAppPref,
   onUpdateAppPrefs,
+  onRequestToggleGuardMode,
+  onRequestPanicMode,
   onBlockNumber,
   onUnblockNumber,
   onLeaveSession,
@@ -1461,6 +1476,72 @@ export function AppSettingsModal({
 
           <hr className="border-slate-200 dark:border-slate-800" />
 
+          {/* Privacy: Guard Mode & Panic Mode */}
+          <section className="space-y-2">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Guard Mode &amp; Panic Mode
+            </h3>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              <SettingSwitchRow
+                label="Guard Mode (All Chats)"
+                description="Use webcam locally across all chats to alert if someone peeks at your screen. Prompts for permission when turning on."
+                checked={appPrefs.guardMode}
+                badgeText={appPrefs.guardMode ? 'All Chats' : undefined}
+                onToggle={() => {
+                  const nextEnabled = !appPrefs.guardMode;
+                  if (onRequestToggleGuardMode) {
+                    onRequestToggleGuardMode(nextEnabled);
+                  } else {
+                    onUpdateAppPref('guardMode', nextEnabled);
+                  }
+                }}
+              />
+
+              {onRequestPanicMode && (
+                <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" />
+                      <span>Panic Mode</span>
+                    </span>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                      Wipe all chats after confirmation. Instant wipe (no confirmation): press{' '}
+                      <kbd className="rounded border border-slate-300 bg-slate-100 px-1 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                        Esc
+                      </kbd>{' '}
+                      →{' '}
+                      <kbd className="rounded border border-slate-300 bg-slate-100 px-1 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                        Esc
+                      </kbd>{' '}
+                      →{' '}
+                      <kbd className="rounded border border-slate-300 bg-slate-100 px-1 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                        Backspace
+                      </kbd>{' '}
+                      or tap{' '}
+                      <kbd className="rounded border border-slate-300 bg-slate-100 px-1 font-mono text-[10px] dark:border-slate-700 dark:bg-slate-800">
+                        Shift
+                      </kbd>{' '}
+                      3×.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onRequestPanicMode();
+                    }}
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 dark:hover:bg-red-950 whitespace-nowrap"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Panic Mode</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
           {/* Blocked Numbers */}
           <section className="space-y-3">
             <div>
@@ -1630,7 +1711,11 @@ interface ChatSettingsPopoverProps {
   resolved: ResolvedChatSettings;
   customCount: number;
   isBlocked?: boolean;
+  isPinned?: boolean;
+  appGuardModeEnabled?: boolean;
   onToggleBlock?: () => void;
+  onTogglePin?: () => void;
+  onRequestToggleGuardMode?: (nextEnabled: boolean) => void;
   onClose: () => void;
   onUpdateChatSetting: <K extends keyof ChatPreferencesOverride>(
     key: K,
@@ -1639,6 +1724,10 @@ interface ChatSettingsPopoverProps {
   onClearChatSetting?: <K extends keyof ChatPreferencesOverride>(key: K) => void;
   onResetChatSettings: () => void;
   onExportHistory: (format: ChatExportFormat) => void;
+  categoryOptions?: Array<{ id: string; name: string }>;
+  selectedCategoryId?: string | null;
+  onChangeCategory?: (categoryId: string | null) => void;
+  onOpenManageCategories?: () => void;
 }
 
 export function ChatSettingsPopover({
@@ -1650,12 +1739,20 @@ export function ChatSettingsPopover({
   resolved,
   customCount,
   isBlocked = false,
+  isPinned = false,
+  appGuardModeEnabled = false,
   onToggleBlock,
+  onTogglePin,
+  onRequestToggleGuardMode,
   onClose,
   onUpdateChatSetting,
   onClearChatSetting,
   onResetChatSettings,
   onExportHistory,
+  categoryOptions,
+  selectedCategoryId,
+  onChangeCategory,
+  onOpenManageCategories,
 }: ChatSettingsPopoverProps) {
   const [exportedFormat, setExportedFormat] = useState<ChatExportFormat | null>(null);
 
@@ -1729,6 +1826,52 @@ export function ChatSettingsPopover({
 
       {/* Controls */}
       <div className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+        {onTogglePin && (
+          <SettingSwitchRow
+            label="Pin Chat to Top"
+            description="Keep this conversation pinned at the top of your sidebar"
+            checked={isPinned}
+            badgeText={isPinned ? 'Pinned' : undefined}
+            onToggle={onTogglePin}
+          />
+        )}
+        {categoryOptions && onChangeCategory && (
+          <div className="space-y-1.5 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="chat-settings-category-select"
+                className="text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                Category
+              </label>
+              {onOpenManageCategories && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenManageCategories();
+                  }}
+                  className="text-[11px] font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Manage
+                </button>
+              )}
+            </div>
+            <select
+              id="chat-settings-category-select"
+              value={selectedCategoryId ?? ''}
+              onChange={(e) => onChangeCategory(e.target.value ? e.target.value : null)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              <option value="">Uncategorized</option>
+              {categoryOptions.map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <SettingSwitchRow
           label="Compact Mode"
           description="Tighter bubble spacing in this chat"
@@ -1896,13 +2039,30 @@ export function ChatSettingsPopover({
         />
 
         <SettingSwitchRow
-          label="Shoulder-Surfing Guard"
-          description="Use webcam locally to alert if someone peeks behind you in this chat"
-          checked={resolved.shoulderSurfingGuard}
-          badgeText={override?.shoulderSurfingGuard !== undefined ? 'Active' : undefined}
-          onToggle={() =>
-            onUpdateChatSetting('shoulderSurfingGuard', !resolved.shoulderSurfingGuard)
+          label="Guard Mode"
+          description={
+            override?.shoulderSurfingGuard === undefined && appGuardModeEnabled
+              ? 'Enabled across all chats · switch off here to pause in this chat'
+              : 'Use webcam locally to alert if someone peeks at your screen in this chat'
           }
+          checked={resolved.shoulderSurfingGuard}
+          badgeText={
+            override?.shoulderSurfingGuard !== undefined
+              ? 'Custom'
+              : appGuardModeEnabled
+              ? 'All Chats'
+              : undefined
+          }
+          onToggle={() => {
+            const nextEnabled = !resolved.shoulderSurfingGuard;
+            if (nextEnabled && onRequestToggleGuardMode) {
+              onRequestToggleGuardMode(true);
+            } else if (!nextEnabled && onRequestToggleGuardMode) {
+              onRequestToggleGuardMode(false);
+            } else {
+              onUpdateChatSetting('shoulderSurfingGuard', nextEnabled);
+            }
+          }}
         />
 
         <div className="flex items-center justify-between gap-3 py-2.5">

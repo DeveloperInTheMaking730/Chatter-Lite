@@ -1,5 +1,7 @@
 import { memo } from 'react';
-import { Ban, Lock, Users } from 'lucide-react';
+import { Ban, Lock, Pin, PinOff, Users } from 'lucide-react';
+import { CATEGORY_COLOR_META, type ChatCategory } from '../lib/chatCategories';
+import { renderTextWithAnimatedEmojis } from '../lib/emojiAnim';
 import { formatTime } from '../lib/friendCode';
 import type { ChatThread, PresenceStatus } from '../types/chat';
 import { MoodBubble } from './MoodBubble';
@@ -27,19 +29,25 @@ function formatSidebarTypingLabel(thread: ChatThread, fallbackName: string): str
 interface ThreadSidebarItemProps {
   thread: ChatThread;
   isSelected: boolean;
+  isPinned?: boolean;
   isBlocked?: boolean;
   scheduledCount?: number;
+  category?: ChatCategory;
   myCode?: string;
   onSelect: (code: string) => void;
+  onTogglePin?: (code: string) => void;
 }
 
 export const ThreadSidebarItem = memo(function ThreadSidebarItem({
   thread,
   isSelected,
+  isPinned = false,
   isBlocked = false,
   scheduledCount = 0,
+  category,
   myCode,
   onSelect,
+  onTogglePin,
 }: ThreadSidebarItemProps) {
   const isGroup = Boolean(thread.isGroup);
   const lastMessage = thread.messages[thread.messages.length - 1];
@@ -80,54 +88,67 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
   const memberCount = thread.members?.length ?? 1;
 
   return (
-    <button
-      type="button"
-      data-thread-item
-      data-no-press-scale="true"
-      onClick={() => onSelect(thread.code)}
-      className={`chat-item-vis ui-press-subtle relative flex w-full items-start gap-3 px-4 py-3.5 text-left transition-[background-color,transform] duration-150 ${
+    <div
+      className={`chat-item-vis group/thread relative flex w-full items-stretch transition-colors duration-150 ${
         isSelected
           ? 'bg-blue-50/75 dark:bg-blue-950/45'
+          : isPinned
+          ? 'bg-amber-50/35 hover:bg-amber-50/60 dark:bg-amber-950/15 dark:hover:bg-slate-800/70'
           : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
       }`}
     >
       <span
         aria-hidden="true"
-        className={`absolute inset-y-2 left-0 w-[3px] rounded-r-full bg-blue-600 transition-transform duration-150 dark:bg-blue-400 ${
+        className={`pointer-events-none absolute inset-y-2 left-0 w-[3px] rounded-r-full bg-blue-600 transition-transform duration-150 dark:bg-blue-400 ${
           isSelected ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
         }`}
       />
-      {isGroup ? (
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300">
-          <Users className="h-5 w-5" aria-hidden="true" />
-        </div>
-      ) : (
-        <UserAvatar
-          name={displayName}
-          avatar={thread.avatar}
-          size="md"
-          presence={presence}
-        />
-      )}
+      <button
+        type="button"
+        data-thread-item
+        data-no-press-scale="true"
+        onClick={() => onSelect(thread.code)}
+        className={`ui-press-subtle relative flex min-w-0 flex-1 items-start gap-3 py-3.5 pl-4 ${
+          onTogglePin ? 'pr-1.5' : 'pr-4'
+        } text-left transition-transform duration-150`}
+      >
+        {isGroup ? (
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300">
+            <Users className="h-5 w-5" aria-hidden="true" />
+          </div>
+        ) : (
+          <UserAvatar
+            name={displayName}
+            avatar={thread.avatar}
+            size="md"
+            presence={presence}
+          />
+        )}
 
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center">
-            <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {displayName}
-            </span>
-            {!isGroup && !isBlocked && thread.mood && (
-              <MoodBubble mood={thread.mood} size="xs" className="max-w-[110px]" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1">
+              {isPinned && (
+                <Pin
+                  className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {displayName}
+              </span>
+              {!isGroup && !isBlocked && thread.mood && (
+                <MoodBubble mood={thread.mood} size="xs" className="max-w-[110px]" />
+              )}
+            </div>
+            {lastMessage && (
+              <span className="shrink-0 font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                {formatTime(lastMessage.timestamp)}
+              </span>
             )}
           </div>
-          {lastMessage && (
-            <span className="shrink-0 font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-              {formatTime(lastMessage.timestamp)}
-            </span>
-          )}
-        </div>
 
-        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
           {isGroup ? (
             <>
               <span className="font-medium text-blue-600 dark:text-blue-400">Group</span>
@@ -137,6 +158,15 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
               </span>
               {Boolean(thread.wrappedKeys && Object.keys(thread.wrappedKeys).length > 0) && (
                 <Lock className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              )}
+              {category && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={`inline-flex items-center gap-1 font-medium ${CATEGORY_COLOR_META[category.color].textClass}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${CATEGORY_COLOR_META[category.color].dotClass}`} />
+                    <span className="truncate max-w-[90px]">{category.name}</span>
+                  </span>
+                </>
               )}
             </>
           ) : (
@@ -168,6 +198,15 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
               {Boolean(thread.peerPublicKey) && !isBlocked && (
                 <Lock className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
               )}
+              {category && !isBlocked && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={`inline-flex items-center gap-1 font-medium ${CATEGORY_COLOR_META[category.color].textClass}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${CATEGORY_COLOR_META[category.color].dotClass}`} />
+                    <span className="truncate max-w-[90px]">{category.name}</span>
+                  </span>
+                </>
+              )}
               {scheduledCount > 0 && !isBlocked && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -195,7 +234,7 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
             ) : thread.connectionStatus === 'offline' ? (
               <span className="text-slate-500 dark:text-slate-400">Peer offline</span>
             ) : lastMessagePreview ? (
-              lastMessagePreview
+              renderTextWithAnimatedEmojis(lastMessagePreview, 'chat', 'side')
             ) : (
               <span className="text-slate-400 dark:text-slate-500">No messages yet</span>
             )}
@@ -206,7 +245,34 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
             </span>
           )}
         </div>
-      </div>
-    </button>
+        </div>
+      </button>
+
+      {onTogglePin && (
+        <div className="flex shrink-0 items-start pr-2.5 pt-2.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePin(thread.code);
+            }}
+            aria-pressed={isPinned}
+            aria-label={isPinned ? `Unpin ${displayName}` : `Pin ${displayName} to top`}
+            title={isPinned ? 'Unpin chat from top' : 'Pin chat to top'}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-[opacity,background-color,color] duration-150 ${
+              isPinned
+                ? 'bg-amber-100/90 text-amber-700 hover:bg-amber-200/80 dark:bg-amber-950/70 dark:text-amber-300 dark:hover:bg-amber-900/70'
+                : 'text-slate-400 opacity-65 hover:bg-slate-200/70 hover:text-slate-700 hover:opacity-100 focus-visible:opacity-100 sm:opacity-0 sm:group-hover/thread:opacity-100 sm:group-focus-within/thread:opacity-100 dark:text-slate-500 dark:hover:bg-slate-700/80 dark:hover:text-slate-200'
+            }`}
+          >
+            {isPinned ? (
+              <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      )}
+    </div>
   );
 });

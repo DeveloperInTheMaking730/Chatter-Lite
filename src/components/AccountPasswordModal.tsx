@@ -168,6 +168,9 @@ export function AccountPasswordModal({
     setError(null);
     setSuccessNotice(null);
 
+    const setupController = new AbortController();
+    const setupTimeoutId = window.setTimeout(() => setupController.abort(), 12_000);
+
     try {
       const res = await fetch('/api/auth/setup', {
         method: 'POST',
@@ -179,6 +182,7 @@ export function AccountPasswordModal({
           password,
           autoMessageConfig,
         }),
+        signal: setupController.signal,
       });
       const data = (await res.json().catch(() => ({}))) as {
         accountCode?: string;
@@ -195,8 +199,13 @@ export function AccountPasswordModal({
       setConfirmPassword('');
       onAccountAuthenticated(data.account, data.token);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to create account password.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('Account setup timed out. Please try again.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to create account password.');
+      }
     } finally {
+      window.clearTimeout(setupTimeoutId);
       setIsSubmitting(false);
     }
   };
@@ -220,12 +229,13 @@ export function AccountPasswordModal({
     setError(null);
     setSuccessNotice(null);
 
+    const updateController = new AbortController();
+    const updateTimeoutId = window.setTimeout(() => updateController.abort(), 12_000);
+
     try {
-      if (quinnSettings.moderateUsernames && cleanedName !== profile.name) {
-        const mod = await moderateContentWithQuinn({ name: cleanedName });
-        if (!mod.allowed) {
-          throw new Error(mod.reason || 'That username was blocked by Quinn safety moderation.');
-        }
+      const mod = await moderateContentWithQuinn({ name: cleanedName });
+      if (!mod.allowed) {
+        throw new Error(mod.reason || 'That username was blocked by Quinn safety moderation.');
       }
 
       const res = await fetch('/api/auth/account', {
@@ -238,6 +248,7 @@ export function AccountPasswordModal({
           name: cleanedName,
           friendCode: cleanedFriendCode,
         }),
+        signal: updateController.signal,
       });
       const data = (await res.json().catch(() => ({}))) as {
         account?: AuthenticatedAccount;
@@ -250,8 +261,13 @@ export function AccountPasswordModal({
       onAccountUpdated(data.account);
       setSuccessNotice('Username and Friend Code updated.');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to update credentials.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('Update timed out. Please try again.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to update credentials.');
+      }
     } finally {
+      window.clearTimeout(updateTimeoutId);
       setIsSubmitting(false);
     }
   };

@@ -19,6 +19,7 @@ export interface ChatTransport {
 }
 
 const MAX_RECONNECT_DELAY_MS = 8000;
+const REGISTER_ACK_TIMEOUT_MS = 10_000;
 const MAX_PENDING_QUEUE = 100;
 const SESSION_REPLACED_CLOSE_CODE = 4001;
 const TRANSIENT_EVENT_TYPES = new Set<ClientInboundEvent['type']>([
@@ -41,8 +42,10 @@ const SINGLETON_STATE_EVENT_TYPES = new Set<ClientInboundEvent['type']>([
 export class WebSocketTransport implements ChatTransport {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private registerTimer: number | null = null;
   private closedByClient = false;
   private replacedByNewSession = false;
+  private isRegistered = false;
   private reconnectAttempts = 0;
   private pendingQueue: ClientInboundEvent[] = [];
   private url: string;
@@ -65,7 +68,9 @@ export class WebSocketTransport implements ChatTransport {
   connect(): void {
     this.closedByClient = false;
     this.replacedByNewSession = false;
+    this.isRegistered = false;
     this.clearReconnectTimer();
+    this.clearRegisterTimer();
     this.cleanupSocket(this.ws);
     this.ws = null;
     this.callbacks.onStateChange('connecting');
@@ -76,8 +81,8 @@ export class WebSocketTransport implements ChatTransport {
 
       socket.onopen = () => {
         if (this.ws !== socket || this.closedByClient) return;
-        this.reconnectAttempts = 0;
-        this.callbacks.onStateChange('connected');
+        this.isRegistered = false;
+        this.callbacks.onStateChange('connecting', 'Signing in...');
         this.rawSend({
           type: 'register',
           code: this.profile.code,
@@ -86,16 +91,31 @@ export class WebSocketTransport implements ChatTransport {
           mood: this.profile.mood ?? null,
           ...(this.publicKey ? { publicKey: this.publicKey } : {}),
         });
-        while (this.pendingQueue.length > 0) {
-          const next = this.pendingQueue.shift();
-          if (next) this.rawSend(next);
-        }
+        this.clearRegisterTimer();
+        this.registerTimer = window.setTimeout(() => {
+          if (this.ws === socket && !this.isRegistered && !this.closedByClient) {
+            socket.close();
+          }
+        }, REGISTER_ACK_TIMEOUT_MS);
       };
 
       socket.onmessage = (msg) => {
         if (this.ws !== socket || this.closedByClient) return;
         try {
           const parsed = JSON.parse(String(msg.data)) as ServerOutboundEvent;
+          if (parsed.type === 'registered') {
+            this.clearRegisterTimer();
+            this.reconnectAttempts = 0;
+            this.isRegistered = true;
+            this.callbacks.onStateChange('connected');
+            while (this.pendingQueue.length > 0) {
+              const next = this.pendingQueue.shift();
+              if (next) this.rawSend(next);
+            }
+          } else if (parsed.type === 'register_error') {
+            this.clearRegisterTimer();
+            this.isRegistered = false;
+          }
           this.callbacks.onEvent(parsed);
         } catch {
           // Ignore malformed frames
@@ -110,6 +130,8 @@ export class WebSocketTransport implements ChatTransport {
       socket.onclose = (ev) => {
         if (this.ws !== socket) return;
         this.ws = null;
+        this.isRegistered = false;
+        this.clearRegisterTimer();
 
         if (this.closedByClient) {
           this.callbacks.onStateChange('disconnected');
@@ -142,7 +164,9 @@ export class WebSocketTransport implements ChatTransport {
 
   disconnect(): void {
     this.closedByClient = true;
+    this.isRegistered = false;
     this.clearReconnectTimer();
+    this.clearRegisterTimer();
     this.pendingQueue = [];
     this.cleanupSocket(this.ws);
     this.ws = null;
@@ -162,7 +186,7 @@ export class WebSocketTransport implements ChatTransport {
 
   setPublicKey(publicKey: string | null): void {
     this.publicKey = publicKey;
-    if (publicKey && this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (publicKey && this.ws && this.ws.readyState === WebSocket.OPEN && this.isRegistered) {
       this.rawSend({
         type: 'update_profile',
         name: this.profile.name,
@@ -174,7 +198,7 @@ export class WebSocketTransport implements ChatTransport {
   }
 
   send(event: ClientInboundEvent): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isRegistered) {
       this.rawSend(event);
       return;
     }
@@ -223,6 +247,13 @@ export class WebSocketTransport implements ChatTransport {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  private clearRegisterTimer(): void {
+    if (this.registerTimer !== null) {
+      window.clearTimeout(this.registerTimer);
+      this.registerTimer = null;
     }
   }
 }

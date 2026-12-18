@@ -119,6 +119,7 @@ interface QuickMessagePanelProps {
   mode: QuickMessagesViewMode;
   messages: string[];
   isCustomized: boolean;
+  cycledIdx?: number | null;
   onClose: () => void;
   onChangeMode: (mode: QuickMessagesViewMode) => void;
   onSendQuickMessage: (text: string) => void;
@@ -133,6 +134,7 @@ export function QuickMessagePanel({
   mode,
   messages,
   isCustomized,
+  cycledIdx = null,
   onClose,
   onChangeMode,
   onSendQuickMessage,
@@ -261,8 +263,9 @@ export function QuickMessagePanel({
     setDraftItems([...DEFAULT_QUICK_MESSAGES]);
   };
 
+  const activeIdx = hoveredIdx !== null ? hoveredIdx : cycledIdx;
   const activePreviewMessage =
-    hoveredIdx !== null && messages[hoveredIdx] ? messages[hoveredIdx] : null;
+    activeIdx !== null && messages[activeIdx] ? messages[activeIdx] : null;
 
   return (
     <div
@@ -509,7 +512,7 @@ export function QuickMessagePanel({
                   />
 
                   {wheelSlices.map((slice) => {
-                    const isActive = hoveredIdx === slice.idx;
+                    const isActive = activeIdx === slice.idx;
                     const altFill = slice.idx % 2 === 0;
                     return (
                       <g
@@ -613,7 +616,7 @@ export function QuickMessagePanel({
                 </p>
               ) : (
                 <p className="text-[11px] text-slate-400 dark:text-slate-500">
-                  Click any slice to send immediately
+                  Click any slice or press Alt to cycle
                 </p>
               )}
             </div>
@@ -621,25 +624,42 @@ export function QuickMessagePanel({
         ) : (
           <div key="buttons" className="animate-panel-enter space-y-2.5">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {messages.map((msg, idx) => (
-                <button
-                  key={`${idx}-${msg}`}
-                  type="button"
-                  data-no-press-scale="true"
-                  onClick={() => handleSend(msg)}
-                  className="ui-press-subtle hover-lift group flex min-h-[44px] items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/75 px-3 py-2 text-left text-xs font-medium text-slate-800 hover:border-blue-500 hover:bg-blue-50/70 hover:text-blue-800 dark:border-slate-700 dark:bg-slate-800/75 dark:text-slate-100 dark:hover:border-blue-500 dark:hover:bg-blue-950/50 dark:hover:text-blue-200 sm:min-h-[40px]"
-                >
-                  <span className="line-clamp-2 min-w-0 leading-snug">{msg}</span>
-                  <Send className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-colors group-hover:text-blue-600 dark:text-slate-500 dark:group-hover:text-blue-400" />
-                </button>
-              ))}
+              {messages.map((msg, idx) => {
+                const isCycled = cycledIdx === idx;
+                return (
+                  <button
+                    key={`${idx}-${msg}`}
+                    type="button"
+                    data-no-press-scale="true"
+                    onClick={() => handleSend(msg)}
+                    className={`ui-press-subtle hover-lift group flex min-h-[44px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-medium sm:min-h-[40px] ${
+                      isCycled
+                        ? 'border-blue-600 bg-blue-50 text-blue-800 ring-2 ring-blue-500/20 dark:border-blue-400 dark:bg-blue-950/60 dark:text-blue-200'
+                        : 'border-slate-200 bg-slate-50/75 text-slate-800 hover:border-blue-500 hover:bg-blue-50/70 hover:text-blue-800 dark:border-slate-700 dark:bg-slate-800/75 dark:text-slate-100 dark:hover:border-blue-500 dark:hover:bg-blue-950/50 dark:hover:text-blue-200'
+                    }`}
+                  >
+                    <span className="line-clamp-2 min-w-0 leading-snug">{msg}</span>
+                    <Send
+                      className={`h-3.5 w-3.5 shrink-0 transition-colors ${
+                        isCycled
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-slate-400 group-hover:text-blue-600 dark:text-slate-500 dark:group-hover:text-blue-400'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
             </div>
 
-            {lastSentLabel && (
+            {lastSentLabel ? (
               <div className="flex items-center justify-center gap-1 pt-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                 <Check className="h-3 w-3" />
                 <span className="truncate max-w-[300px]">Sent &ldquo;{lastSentLabel}&rdquo;</span>
               </div>
+            ) : (
+              <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
+                Press Alt to cycle quick messages · Enter to send
+              </p>
             )}
           </div>
         )}
