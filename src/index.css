@@ -894,82 +894,102 @@ html.dark .bubble-frosted-ember {
     0 2px 12px -4px rgba(249, 115, 22, 0.26);
 }
 
-/* Adapt inner sent-bubble contrast automatically on light frosted tints */
-html:not(.dark) .bubble-frosted-mine :where(.text-blue-100, .text-blue-100\/95, .text-blue-100\/85, .text-blue-100\/65, .text-blue-50):not(.keep-light-ink):not(.keep-light-ink *) {
+/* Adapt inner sent-bubble contrast automatically from computed bubble tone */
+.bubble-frosted-mine[data-bubble-tone="light"] :where(.text-blue-100, .text-blue-100\/95, .text-blue-100\/85, .text-blue-100\/65, .text-blue-50):not(.keep-light-ink):not(.keep-light-ink *),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) :where(.text-blue-100, .text-blue-100\/95, .text-blue-100\/85, .text-blue-100\/65, .text-blue-50):not(.keep-light-ink):not(.keep-light-ink *) {
   color: rgba(15, 23, 42, 0.76) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .text-blue-100\/65:not(.keep-light-ink):not(.keep-light-ink *) {
-  color: rgba(15, 23, 42, 0.52) !important;
+.bubble-frosted-mine[data-bubble-tone="light"] .text-blue-100\/65:not(.keep-light-ink):not(.keep-light-ink *),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .text-blue-100\/65:not(.keep-light-ink):not(.keep-light-ink *) {
+  color: rgba(15, 23, 42, 0.56) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .text-white:not(.keep-light-ink):not(.keep-light-ink *) {
+.bubble-frosted-mine[data-bubble-tone="light"] .text-white:not(.keep-light-ink):not(.keep-light-ink *),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .text-white:not(.keep-light-ink):not(.keep-light-ink *) {
   color: rgba(15, 23, 42, 0.92) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .text-blue-700:not(.keep-light-ink):not(.keep-light-ink *) {
+.bubble-frosted-mine[data-bubble-tone="light"] .text-blue-700:not(.keep-light-ink):not(.keep-light-ink *),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .text-blue-700:not(.keep-light-ink):not(.keep-light-ink *) {
   color: rgba(15, 23, 42, 0.9) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .text-emerald-100:not(.keep-light-ink):not(.keep-light-ink *) {
+.bubble-frosted-mine[data-bubble-tone="light"] .text-emerald-100:not(.keep-light-ink):not(.keep-light-ink *),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .text-emerald-100:not(.keep-light-ink):not(.keep-light-ink *) {
   color: #065f46 !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .bg-emerald-400\/25 {
+.bubble-frosted-mine[data-bubble-tone="light"] .bg-emerald-400\/25,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .bg-emerald-400\/25 {
   background-color: rgba(16, 185, 129, 0.2) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .text-amber-100:not(.keep-light-ink):not(.keep-light-ink *) {
+.bubble-frosted-mine[data-bubble-tone="light"] .text-amber-100:not(.keep-light-ink):not(.keep-light-ink *),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .text-amber-100:not(.keep-light-ink):not(.keep-light-ink *) {
   color: #92400e !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .bg-amber-300\/25 {
+.bubble-frosted-mine[data-bubble-tone="light"] .bg-amber-300\/25,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .bg-amber-300\/25 {
   background-color: rgba(245, 158, 11, 0.22) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .text-red-100:not(.keep-light-ink):not(.keep-light-ink *) {
+.bubble-frosted-mine[data-bubble-tone="light"] .text-red-100:not(.keep-light-ink):not(.keep-light-ink *),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .text-red-100:not(.keep-light-ink):not(.keep-light-ink *) {
   color: #b91c1c !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .decoration-blue-200 {
+.bubble-frosted-mine[data-bubble-tone="light"] .decoration-blue-200,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .decoration-blue-200 {
   text-decoration-color: rgba(15, 23, 42, 0.42) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .hover\:text-blue-100:hover,
-html:not(.dark) .bubble-frosted-mine .hover\:text-white:hover {
+.bubble-frosted-mine[data-bubble-tone="light"] .hover\:text-blue-100:hover,
+.bubble-frosted-mine[data-bubble-tone="light"] .hover\:text-white:hover,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .hover\:text-blue-100:hover,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .hover\:text-white:hover {
   color: rgba(15, 23, 42, 1) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine :where(.border-white\/75, .border-white\/70, .border-white\/35, .border-white\/30, .border-white\/25, .border-white\/20):not(.keep-light-ink) {
+.bubble-frosted-mine[data-bubble-tone="light"] :where(.border-white\/75, .border-white\/70, .border-white\/35, .border-white\/30, .border-white\/25, .border-white\/20):not(.keep-light-ink),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) :where(.border-white\/75, .border-white\/70, .border-white\/35, .border-white\/30, .border-white\/25, .border-white\/20):not(.keep-light-ink) {
   border-color: rgba(15, 23, 42, 0.26) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .border-white\/70:not(.keep-light-ink) {
+.bubble-frosted-mine[data-bubble-tone="light"] .border-white\/70:not(.keep-light-ink),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .border-white\/70:not(.keep-light-ink) {
   border-color: rgba(15, 23, 42, 0.48) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine :where(.bg-white\/10, .bg-white\/12, .bg-white\/14, .bg-white\/15, .bg-white\/20, .bg-white\/28) {
-  background-color: rgba(255, 255, 255, 0.5) !important;
+.bubble-frosted-mine[data-bubble-tone="light"] :where(.bg-white\/10, .bg-white\/12, .bg-white\/14, .bg-white\/15, .bg-white\/20, .bg-white\/28),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) :where(.bg-white\/10, .bg-white\/12, .bg-white\/14, .bg-white\/15, .bg-white\/20, .bg-white\/28) {
+  background-color: rgba(255, 255, 255, 0.48) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .bg-white\/28 {
+.bubble-frosted-mine[data-bubble-tone="light"] .bg-white\/28,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .bg-white\/28 {
   background-color: rgba(15, 23, 42, 0.16) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .bg-white\/14 {
+.bubble-frosted-mine[data-bubble-tone="light"] .bg-white\/14,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .bg-white\/14 {
   background-color: rgba(15, 23, 42, 0.08) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine :where(.bg-blue-500\/45, .bg-blue-500\/50) {
-  background-color: rgba(255, 255, 255, 0.58) !important;
+.bubble-frosted-mine[data-bubble-tone="light"] :where(.bg-blue-500\/45, .bg-blue-500\/50),
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) :where(.bg-blue-500\/45, .bg-blue-500\/50) {
+  background-color: rgba(255, 255, 255, 0.56) !important;
   box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
 }
 
-html:not(.dark) .bubble-frosted-mine :where(.hover\:bg-blue-500\/50, .hover\:bg-white\/20, .hover\:bg-white\/15, .hover\:bg-white\/25, .hover\:bg-white\/30):hover {
+.bubble-frosted-mine[data-bubble-tone="light"] :where(.hover\:bg-blue-500\/50, .hover\:bg-white\/20, .hover\:bg-white\/15, .hover\:bg-white\/25, .hover\:bg-white\/30):hover,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) :where(.hover\:bg-blue-500\/50, .hover\:bg-white\/20, .hover\:bg-white\/15, .hover\:bg-white\/25, .hover\:bg-white\/30):hover {
   background-color: rgba(255, 255, 255, 0.72) !important;
 }
 
-html:not(.dark) .bubble-frosted-mine .placeholder\:text-blue-100::placeholder {
+.bubble-frosted-mine[data-bubble-tone="light"] .placeholder\:text-blue-100::placeholder,
+html:not(.dark) .bubble-frosted-mine:not([data-bubble-tone]) .placeholder\:text-blue-100::placeholder {
   color: rgba(15, 23, 42, 0.48) !important;
 }
 
@@ -1034,21 +1054,50 @@ html.dark .bubble-frosted-ember-peer {
   box-shadow: inset 0 1px 0 rgba(254, 215, 170, 0.09);
 }
 
-html.dark .bubble-frosted-peer .text-slate-500,
-html.dark .bubble-frosted-peer .text-slate-400 {
-  color: rgba(226, 232, 240, 0.72);
+.bubble-frosted-peer[data-bubble-tone="dark"] .text-slate-900,
+.bubble-frosted-peer[data-bubble-tone="dark"] .text-slate-800,
+.bubble-frosted-peer[data-bubble-tone="dark"] .text-slate-700 {
+  color: rgba(248, 250, 252, 0.94) !important;
 }
 
-html:not(.dark) .bubble-frosted-peer .text-slate-500,
-html:not(.dark) .bubble-frosted-peer .text-slate-400 {
-  color: rgba(51, 65, 85, 0.78);
+.bubble-frosted-peer[data-bubble-tone="dark"] .text-slate-600,
+.bubble-frosted-peer[data-bubble-tone="dark"] .text-slate-500,
+.bubble-frosted-peer[data-bubble-tone="dark"] .text-slate-400,
+html.dark .bubble-frosted-peer:not([data-bubble-tone]) .text-slate-500,
+html.dark .bubble-frosted-peer:not([data-bubble-tone]) .text-slate-400 {
+  color: rgba(226, 232, 240, 0.78) !important;
 }
 
-.accent-hue-slider {
+.bubble-frosted-peer[data-bubble-tone="dark"] :where(.bg-slate-100\/85, .bg-slate-100, .bg-slate-200\/70) {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+.bubble-frosted-peer[data-bubble-tone="light"] .text-slate-900,
+.bubble-frosted-peer[data-bubble-tone="light"] .text-slate-800,
+.bubble-frosted-peer[data-bubble-tone="light"] .text-slate-700 {
+  color: rgba(15, 23, 42, 0.92) !important;
+}
+
+.bubble-frosted-peer[data-bubble-tone="light"] .text-slate-500,
+.bubble-frosted-peer[data-bubble-tone="light"] .text-slate-400,
+html:not(.dark) .bubble-frosted-peer:not([data-bubble-tone]) .text-slate-500,
+html:not(.dark) .bubble-frosted-peer:not([data-bubble-tone]) .text-slate-400 {
+  color: rgba(51, 65, 85, 0.78) !important;
+}
+
+.bubble-frosted-peer[data-bubble-tone="light"] :where(.dark\:bg-slate-800\/80, .dark\:bg-slate-800) {
+  background-color: rgba(255, 255, 255, 0.46) !important;
+}
+
+.accent-hue-slider,
+.gradient-brightness-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 0.625rem;
   border-radius: 9999px;
+}
+
+.accent-hue-slider {
   background: linear-gradient(
     to right,
     oklch(62% 0.19 0),
@@ -1063,7 +1112,8 @@ html:not(.dark) .bubble-frosted-peer .text-slate-400 {
   );
 }
 
-.accent-hue-slider::-webkit-slider-thumb {
+.accent-hue-slider::-webkit-slider-thumb,
+.gradient-brightness-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   height: 1.125rem;
@@ -1075,7 +1125,8 @@ html:not(.dark) .bubble-frosted-peer .text-slate-400 {
   cursor: pointer;
 }
 
-.accent-hue-slider::-moz-range-thumb {
+.accent-hue-slider::-moz-range-thumb,
+.gradient-brightness-slider::-moz-range-thumb {
   height: 1.125rem;
   width: 1.125rem;
   border-radius: 9999px;

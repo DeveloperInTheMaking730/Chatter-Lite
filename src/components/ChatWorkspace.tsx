@@ -7273,6 +7273,8 @@ export function ChatWorkspace({
                                   bubbleGradientEnabled={effectiveChatSettings.bubbleGradientEnabled}
                                   bubbleGradientId={effectiveChatSettings.bubbleGradientId}
                                   bubbleGradientApplyTo={effectiveChatSettings.bubbleGradientApplyTo}
+                                  bubbleGradientBrightness={effectiveChatSettings.bubbleGradientBrightness}
+                                  isDark={isDark}
                                   voiceVisualizerStyle={voiceVisualizerStyle}
                                   voiceLineDensity={voiceLineDensity}
                                   liveVoiceCaptions={liveVoiceCaptions}

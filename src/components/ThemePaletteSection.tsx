@@ -36,11 +36,19 @@ interface ThemePaletteSectionProps {
 function MiniThemePreview({ snapshot }: { snapshot: ThemePaletteSnapshot }) {
   const accentCss = getAccentPreviewCss(snapshot);
   const sentBg = snapshot.bubbleGradientEnabled
-    ? getGradientPreviewCss(snapshot.bubbleGradientId, snapshot.isDark)
+    ? getGradientPreviewCss(
+        snapshot.bubbleGradientId,
+        snapshot.isDark,
+        snapshot.bubbleGradientBrightness
+      )
     : accentCss;
   const peerBg =
     snapshot.bubbleGradientEnabled && snapshot.bubbleGradientApplyTo === 'all'
-      ? getGradientPreviewCss(snapshot.bubbleGradientId, snapshot.isDark)
+      ? getGradientPreviewCss(
+          snapshot.bubbleGradientId,
+          snapshot.isDark,
+          snapshot.bubbleGradientBrightness
+        )
       : snapshot.isDark
         ? 'rgba(51, 65, 85, 0.92)'
         : 'rgba(226, 232, 240, 0.95)';

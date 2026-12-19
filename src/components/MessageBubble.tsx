@@ -35,7 +35,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
   getBubbleGradientTheme,
+  getBubbleGradientVisualStyle,
   type BubbleGradientApplyTo,
   type BubbleGradientId,
 } from '../lib/bubbleThemes';
@@ -272,6 +274,8 @@ interface MessageBubbleProps {
   bubbleGradientEnabled?: boolean;
   bubbleGradientId?: BubbleGradientId;
   bubbleGradientApplyTo?: BubbleGradientApplyTo;
+  bubbleGradientBrightness?: number;
+  isDark?: boolean;
   voiceVisualizerStyle?: VoiceVisualizerStyle;
   voiceLineDensity?: number;
   liveVoiceCaptions?: boolean;
@@ -320,6 +324,8 @@ export const MessageBubble = memo(function MessageBubble({
   bubbleGradientEnabled = false,
   bubbleGradientId = 'night_sky',
   bubbleGradientApplyTo = 'all',
+  bubbleGradientBrightness = DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
+  isDark = false,
   voiceVisualizerStyle = 'lines',
   voiceLineDensity = 28,
   liveVoiceCaptions = true,
@@ -857,6 +863,26 @@ export const MessageBubble = memo(function MessageBubble({
               e.preventDefault();
             }
           }}
+          {...(() => {
+            const shouldApplyGradient =
+              bubbleGradientEnabled && (isMine || bubbleGradientApplyTo === 'all');
+            if (!shouldApplyGradient) return {};
+            const visual = getBubbleGradientVisualStyle(
+              bubbleGradientId,
+              bubbleGradientBrightness,
+              { isDark, isPeer: !isMine }
+            );
+            return {
+              'data-bubble-tone': visual.tone,
+              style: {
+                backgroundColor: visual.backgroundColor,
+                backgroundImage: visual.backgroundImage,
+                borderColor: visual.borderColor,
+                boxShadow: visual.boxShadow,
+                color: visual.color,
+              },
+            };
+          })()}
           className={`${
             shouldAnimateEnter ? (isMine ? 'animate-msg-enter-mine ' : 'animate-msg-enter-peer ') : ''
           }max-w-[78%] min-w-0 overflow-hidden break-words [overflow-wrap:anywhere] sm:max-w-[70%] ${

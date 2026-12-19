@@ -8,9 +8,13 @@ import {
   type AccentColorId,
 } from './accentThemes';
 import {
+  clampBubbleGradientBrightness,
   DEFAULT_BUBBLE_GRADIENT_APPLY_TO,
+  DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
   DEFAULT_BUBBLE_GRADIENT_ID,
+  getBubbleGradientBrightnessLabel,
   getBubbleGradientTheme,
+  getBubbleGradientVisualStyle,
   sanitizeBubbleGradientApplyTo,
   sanitizeBubbleGradientId,
   type BubbleGradientApplyTo,
@@ -24,6 +28,7 @@ export interface ThemePaletteSnapshot {
   bubbleGradientEnabled: boolean;
   bubbleGradientId: BubbleGradientId;
   bubbleGradientApplyTo: BubbleGradientApplyTo;
+  bubbleGradientBrightness: number;
   doodleHue: number;
   doodleSaturation: number;
 }
@@ -54,6 +59,7 @@ export const DEFAULT_THEME_SNAPSHOT: ThemePaletteSnapshot = {
   bubbleGradientEnabled: false,
   bubbleGradientId: DEFAULT_BUBBLE_GRADIENT_ID,
   bubbleGradientApplyTo: DEFAULT_BUBBLE_GRADIENT_APPLY_TO,
+  bubbleGradientBrightness: DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
   doodleHue: 215,
   doodleSaturation: 45,
 };
@@ -70,6 +76,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
       bubbleGradientEnabled: false,
       bubbleGradientId: 'night_sky',
       bubbleGradientApplyTo: 'mine',
+      bubbleGradientBrightness: DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
       doodleHue: 215,
       doodleSaturation: 45,
     },
@@ -85,6 +92,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
       bubbleGradientEnabled: false,
       bubbleGradientId: 'night_sky',
       bubbleGradientApplyTo: 'mine',
+      bubbleGradientBrightness: DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
       doodleHue: 238,
       doodleSaturation: 44,
     },
@@ -100,6 +108,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
       bubbleGradientEnabled: true,
       bubbleGradientId: 'moss',
       bubbleGradientApplyTo: 'mine',
+      bubbleGradientBrightness: 56,
       doodleHue: 145,
       doodleSaturation: 48,
     },
@@ -107,7 +116,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
   {
     id: 'twilight-glow',
     name: 'Twilight Glow',
-    description: 'Violet + night sky',
+    description: 'Violet + vibrant sky',
     snapshot: {
       isDark: true,
       accentColorId: 'violet',
@@ -115,6 +124,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
       bubbleGradientEnabled: true,
       bubbleGradientId: 'night_sky',
       bubbleGradientApplyTo: 'all',
+      bubbleGradientBrightness: 46,
       doodleHue: 278,
       doodleSaturation: 58,
     },
@@ -122,7 +132,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
   {
     id: 'sunset-ember',
     name: 'Sunset Ember',
-    description: 'Amber + ember glow',
+    description: 'Metallic ember sheen',
     snapshot: {
       isDark: true,
       accentColorId: 'amber',
@@ -130,6 +140,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
       bubbleGradientEnabled: true,
       bubbleGradientId: 'ember',
       bubbleGradientApplyTo: 'mine',
+      bubbleGradientBrightness: 16,
       doodleHue: 24,
       doodleSaturation: 66,
     },
@@ -137,7 +148,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
   {
     id: 'sakura-mist',
     name: 'Sakura Mist',
-    description: 'Rose + pastel sky',
+    description: 'Rose + bright pastel',
     snapshot: {
       isDark: false,
       accentColorId: 'rose',
@@ -145,6 +156,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
       bubbleGradientEnabled: true,
       bubbleGradientId: 'night_sky',
       bubbleGradientApplyTo: 'mine',
+      bubbleGradientBrightness: 76,
       doodleHue: 340,
       doodleSaturation: 54,
     },
@@ -160,6 +172,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
       bubbleGradientEnabled: false,
       bubbleGradientId: 'moss',
       bubbleGradientApplyTo: 'mine',
+      bubbleGradientBrightness: DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
       doodleHue: 178,
       doodleSaturation: 44,
     },
@@ -175,6 +188,7 @@ export const BUILTIN_THEME_PALETTES: readonly BuiltinThemePalette[] = [
       bubbleGradientEnabled: false,
       bubbleGradientId: 'night_sky',
       bubbleGradientApplyTo: 'mine',
+      bubbleGradientBrightness: DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
       doodleHue: 220,
       doodleSaturation: 16,
     },
@@ -229,6 +243,10 @@ export function sanitizeThemeSnapshot(
       obj.bubbleGradientApplyTo !== undefined
         ? sanitizeBubbleGradientApplyTo(obj.bubbleGradientApplyTo)
         : fallback.bubbleGradientApplyTo,
+    bubbleGradientBrightness:
+      obj.bubbleGradientBrightness !== undefined
+        ? clampBubbleGradientBrightness(obj.bubbleGradientBrightness)
+        : fallback.bubbleGradientBrightness,
     doodleHue:
       obj.doodleHue !== undefined
         ? clampDoodleHue(obj.doodleHue, fallback.doodleHue)
@@ -374,6 +392,12 @@ export function matchesThemeSnapshot(
   if (current.bubbleGradientEnabled) {
     if (current.bubbleGradientId !== target.bubbleGradientId) return false;
     if (current.bubbleGradientApplyTo !== target.bubbleGradientApplyTo) return false;
+    if (
+      clampBubbleGradientBrightness(current.bubbleGradientBrightness) !==
+      clampBubbleGradientBrightness(target.bubbleGradientBrightness)
+    ) {
+      return false;
+    }
   }
   return true;
 }
@@ -390,21 +414,10 @@ export function getAccentPreviewCss(snapshot: ThemePaletteSnapshot): string {
 
 export function getGradientPreviewCss(
   gradientId: BubbleGradientId,
-  isDark: boolean
+  isDark: boolean,
+  brightness = DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS
 ): string {
-  if (gradientId === 'moss') {
-    return isDark
-      ? 'linear-gradient(135deg, rgba(161, 98, 7, 0.78), rgba(6, 95, 70, 0.85), rgba(20, 83, 45, 0.9))'
-      : 'linear-gradient(135deg, rgba(254, 240, 138, 0.95), rgba(190, 242, 100, 0.92), rgba(110, 231, 183, 0.92))';
-  }
-  if (gradientId === 'ember') {
-    return isDark
-      ? 'linear-gradient(135deg, rgba(146, 64, 14, 0.78), rgba(154, 52, 18, 0.85), rgba(127, 29, 29, 0.9))'
-      : 'linear-gradient(135deg, rgba(253, 230, 138, 0.95), rgba(253, 186, 116, 0.94), rgba(253, 164, 175, 0.92))';
-  }
-  return isDark
-    ? 'linear-gradient(135deg, rgba(30, 64, 175, 0.82), rgba(157, 23, 77, 0.75), rgba(88, 28, 135, 0.88))'
-    : 'linear-gradient(135deg, rgba(186, 230, 253, 0.95), rgba(251, 207, 232, 0.92), rgba(216, 180, 254, 0.92))';
+  return getBubbleGradientVisualStyle(gradientId, brightness, { isDark }).backgroundImage;
 }
 
 export function describeThemeSnapshot(snapshot: ThemePaletteSnapshot): string {
@@ -414,5 +427,6 @@ export function describeThemeSnapshot(snapshot: ThemePaletteSnapshot): string {
     return `${mode} · ${accent}`;
   }
   const grad = getBubbleGradientTheme(snapshot.bubbleGradientId).name;
-  return `${mode} · ${accent} · ${grad}`;
+  const finish = getBubbleGradientBrightnessLabel(snapshot.bubbleGradientBrightness);
+  return `${mode} · ${accent} · ${grad} (${finish})`;
 }

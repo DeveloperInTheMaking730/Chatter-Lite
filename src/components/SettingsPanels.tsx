@@ -64,9 +64,16 @@ import {
 } from '../lib/accentThemes';
 import {
   BUBBLE_GRADIENT_THEMES,
+  clampBubbleGradientBrightness,
   DEFAULT_BUBBLE_GRADIENT_APPLY_TO,
+  DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
   DEFAULT_BUBBLE_GRADIENT_ID,
+  getBubbleGradientBrightnessLabel,
+  getBubbleGradientSliderTrackCss,
   getBubbleGradientTheme,
+  getBubbleGradientVisualStyle,
+  MAX_BUBBLE_GRADIENT_BRIGHTNESS,
+  MIN_BUBBLE_GRADIENT_BRIGHTNESS,
   sanitizeBubbleGradientApplyTo,
   sanitizeBubbleGradientId,
   type BubbleGradientApplyTo,
@@ -132,6 +139,7 @@ const GUARD_MODE_STORAGE_KEY = 'chatterlite_guard_mode_v1';
 const BUBBLE_GRADIENT_ENABLED_STORAGE_KEY = 'chatterlite_bubble_gradient_enabled_v1';
 const BUBBLE_GRADIENT_ID_STORAGE_KEY = 'chatterlite_bubble_gradient_id_v1';
 const BUBBLE_GRADIENT_APPLY_TO_STORAGE_KEY = 'chatterlite_bubble_gradient_apply_to_v1';
+const BUBBLE_GRADIENT_BRIGHTNESS_STORAGE_KEY = 'chatterlite_bubble_gradient_brightness_v1';
 const PER_CHAT_SETTINGS_STORAGE_KEY = 'chatterlite_per_chat_settings_v1';
 
 export interface AppPreferences {
@@ -161,6 +169,7 @@ export interface AppPreferences {
   bubbleGradientEnabled: boolean;
   bubbleGradientId: BubbleGradientId;
   bubbleGradientApplyTo: BubbleGradientApplyTo;
+  bubbleGradientBrightness: number;
 }
 
 export interface ChatPreferencesOverride {
@@ -181,6 +190,7 @@ export interface ChatPreferencesOverride {
   bubbleGradientEnabled?: boolean;
   bubbleGradientId?: BubbleGradientId;
   bubbleGradientApplyTo?: BubbleGradientApplyTo;
+  bubbleGradientBrightness?: number;
 }
 
 export interface ResolvedChatSettings extends AppPreferences {
@@ -236,6 +246,7 @@ export function readInitialAppPreferences(): AppPreferences {
     const bubbleGradientEnabledRaw = localStorage.getItem(BUBBLE_GRADIENT_ENABLED_STORAGE_KEY);
     const bubbleGradientIdRaw = localStorage.getItem(BUBBLE_GRADIENT_ID_STORAGE_KEY);
     const bubbleGradientApplyToRaw = localStorage.getItem(BUBBLE_GRADIENT_APPLY_TO_STORAGE_KEY);
+    const bubbleGradientBrightnessRaw = localStorage.getItem(BUBBLE_GRADIENT_BRIGHTNESS_STORAGE_KEY);
 
     return {
       holdSpaceToRecord: holdSpaceRaw === null ? true : holdSpaceRaw === 'true',
@@ -280,6 +291,10 @@ export function readInitialAppPreferences(): AppPreferences {
       bubbleGradientEnabled: bubbleGradientEnabledRaw === 'true',
       bubbleGradientId: sanitizeBubbleGradientId(bubbleGradientIdRaw),
       bubbleGradientApplyTo: sanitizeBubbleGradientApplyTo(bubbleGradientApplyToRaw),
+      bubbleGradientBrightness:
+        bubbleGradientBrightnessRaw !== null
+          ? clampBubbleGradientBrightness(Number(bubbleGradientBrightnessRaw))
+          : DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
     };
   } catch {
     return {
@@ -309,6 +324,7 @@ export function readInitialAppPreferences(): AppPreferences {
       bubbleGradientEnabled: false,
       bubbleGradientId: DEFAULT_BUBBLE_GRADIENT_ID,
       bubbleGradientApplyTo: DEFAULT_BUBBLE_GRADIENT_APPLY_TO,
+      bubbleGradientBrightness: DEFAULT_BUBBLE_GRADIENT_BRIGHTNESS,
     };
   }
 }
@@ -408,6 +424,12 @@ function writeAppPrefToStorage<K extends keyof AppPreferences>(
       break;
     case 'bubbleGradientApplyTo':
       localStorage.setItem(BUBBLE_GRADIENT_APPLY_TO_STORAGE_KEY, String(value));
+      break;
+    case 'bubbleGradientBrightness':
+      localStorage.setItem(
+        BUBBLE_GRADIENT_BRIGHTNESS_STORAGE_KEY,
+        String(clampBubbleGradientBrightness(Number(value)))
+      );
       break;
   }
 }
@@ -522,6 +544,11 @@ export function readPerChatOverrides(): Record<string, ChatPreferencesOverride> 
       if (entry.bubbleGradientApplyTo === 'mine' || entry.bubbleGradientApplyTo === 'all') {
         item.bubbleGradientApplyTo = entry.bubbleGradientApplyTo;
       }
+      if (entry.bubbleGradientBrightness !== undefined) {
+        item.bubbleGradientBrightness = clampBubbleGradientBrightness(
+          entry.bubbleGradientBrightness
+        );
+      }
       if (Object.keys(item).length > 0) {
         clean[code] = item;
       }
@@ -581,6 +608,9 @@ export function resolveEffectiveChatSettings(
       ),
       bubbleGradientApplyTo: sanitizeBubbleGradientApplyTo(
         override?.bubbleGradientApplyTo ?? appPrefs.bubbleGradientApplyTo
+      ),
+      bubbleGradientBrightness: clampBubbleGradientBrightness(
+        override?.bubbleGradientBrightness ?? appPrefs.bubbleGradientBrightness
       ),
     },
   };
@@ -970,6 +1000,7 @@ export function AppSettingsModal({
                   bubbleGradientEnabled: appPrefs.bubbleGradientEnabled,
                   bubbleGradientId: appPrefs.bubbleGradientId,
                   bubbleGradientApplyTo: appPrefs.bubbleGradientApplyTo,
+                  bubbleGradientBrightness: appPrefs.bubbleGradientBrightness,
                   doodleHue: appPrefs.doodleHue,
                   doodleSaturation: appPrefs.doodleSaturation,
                 }}
@@ -983,6 +1014,7 @@ export function AppSettingsModal({
                     bubbleGradientEnabled: snapshot.bubbleGradientEnabled,
                     bubbleGradientId: snapshot.bubbleGradientId,
                     bubbleGradientApplyTo: snapshot.bubbleGradientApplyTo,
+                    bubbleGradientBrightness: snapshot.bubbleGradientBrightness,
                     doodleHue: snapshot.doodleHue,
                     doodleSaturation: snapshot.doodleSaturation,
                   });
@@ -1189,7 +1221,20 @@ export function AppSettingsModal({
                         }`}
                       >
                         <div
-                          className={`h-7 w-full rounded-[14px] rounded-tr-md border border-black/5 dark:border-white/10 ${theme.previewClass}`}
+                          className="h-7 w-full rounded-[14px] rounded-tr-md border"
+                          style={(() => {
+                            const v = getBubbleGradientVisualStyle(
+                              theme.id,
+                              appPrefs.bubbleGradientBrightness,
+                              { isDark }
+                            );
+                            return {
+                              backgroundColor: v.backgroundColor,
+                              backgroundImage: v.backgroundImage,
+                              borderColor: v.borderColor,
+                              boxShadow: v.boxShadow,
+                            };
+                          })()}
                         />
                         <div className="min-w-0">
                           <span className="block truncate text-[11px] font-semibold text-slate-800 dark:text-slate-100">
@@ -1202,6 +1247,67 @@ export function AppSettingsModal({
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Gradient Brightness / Finish Slider */}
+                <div className="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/75 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="app-gradient-brightness-slider"
+                      className="text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Gradient Brightness
+                    </label>
+                    <span className="font-mono text-[10px] font-semibold text-slate-600 tabular-nums dark:text-slate-300">
+                      {getBubbleGradientBrightnessLabel(appPrefs.bubbleGradientBrightness)} ·{' '}
+                      {clampBubbleGradientBrightness(appPrefs.bubbleGradientBrightness)}%
+                    </span>
+                  </div>
+                  <input
+                    id="app-gradient-brightness-slider"
+                    type="range"
+                    min={MIN_BUBBLE_GRADIENT_BRIGHTNESS}
+                    max={MAX_BUBBLE_GRADIENT_BRIGHTNESS}
+                    step={1}
+                    value={clampBubbleGradientBrightness(appPrefs.bubbleGradientBrightness)}
+                    onChange={(e) => {
+                      applyAppPrefsBatch({
+                        bubbleGradientEnabled: true,
+                        bubbleGradientBrightness: clampBubbleGradientBrightness(e.target.value),
+                      });
+                    }}
+                    aria-label="Gradient brightness from dark metallic sheen to vibrant blend"
+                    style={{
+                      background: getBubbleGradientSliderTrackCss(appPrefs.bubbleGradientId),
+                    }}
+                    className="gradient-brightness-slider w-full cursor-pointer border border-black/10 dark:border-white/15"
+                  />
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    <span>Metallic sheen</span>
+                    <span>Vibrant blend</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">Preview</span>
+                    <div
+                      className="max-w-[75%] truncate rounded-[16px] rounded-tr-md border px-3 py-1 text-[11px] font-medium backdrop-blur-md transition-[background,color,border-color,box-shadow] duration-150"
+                      style={(() => {
+                        const v = getBubbleGradientVisualStyle(
+                          appPrefs.bubbleGradientId,
+                          appPrefs.bubbleGradientBrightness,
+                          { isDark }
+                        );
+                        return {
+                          backgroundColor: v.backgroundColor,
+                          backgroundImage: v.backgroundImage,
+                          borderColor: v.borderColor,
+                          boxShadow: v.boxShadow,
+                          color: v.color,
+                        };
+                      })()}
+                    >
+                      Looks smooth right here
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2235,15 +2341,22 @@ export function ChatSettingsPopover({
 
         <div className="space-y-2.5 py-2.5">
           {(() => {
+            const popoverIsDark =
+              typeof document !== 'undefined' &&
+              document.documentElement.classList.contains('dark');
             const hasGradientOverride =
               override?.bubbleGradientEnabled !== undefined ||
               override?.bubbleGradientId !== undefined ||
-              override?.bubbleGradientApplyTo !== undefined;
+              override?.bubbleGradientApplyTo !== undefined ||
+              override?.bubbleGradientBrightness !== undefined;
             const applyChatGradientOverride = (
               updates: Partial<
                 Pick<
                   ChatPreferencesOverride,
-                  'bubbleGradientEnabled' | 'bubbleGradientId' | 'bubbleGradientApplyTo'
+                  | 'bubbleGradientEnabled'
+                  | 'bubbleGradientId'
+                  | 'bubbleGradientApplyTo'
+                  | 'bubbleGradientBrightness'
                 >
               >
             ) => {
@@ -2252,9 +2365,13 @@ export function ChatSettingsPopover({
               const nextId = updates.bubbleGradientId ?? resolved.bubbleGradientId;
               const nextApplyTo =
                 updates.bubbleGradientApplyTo ?? resolved.bubbleGradientApplyTo;
+              const nextBrightness = clampBubbleGradientBrightness(
+                updates.bubbleGradientBrightness ?? resolved.bubbleGradientBrightness
+              );
               onUpdateChatSetting('bubbleGradientEnabled', nextEnabled);
               onUpdateChatSetting('bubbleGradientId', nextId);
               onUpdateChatSetting('bubbleGradientApplyTo', nextApplyTo);
+              onUpdateChatSetting('bubbleGradientBrightness', nextBrightness);
             };
             return (
               <>
@@ -2315,6 +2432,7 @@ export function ChatSettingsPopover({
                         onClearChatSetting?.('bubbleGradientEnabled');
                         onClearChatSetting?.('bubbleGradientId');
                         onClearChatSetting?.('bubbleGradientApplyTo');
+                        onClearChatSetting?.('bubbleGradientBrightness');
                       }}
                       aria-pressed={!hasGradientOverride}
                       className={`min-h-[26px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
@@ -2408,7 +2526,20 @@ export function ChatSettingsPopover({
                           }`}
                         >
                           <span
-                            className={`h-4 w-full rounded-lg border border-black/5 dark:border-white/10 ${theme.previewClass}`}
+                            className="h-4 w-full rounded-lg border"
+                            style={(() => {
+                              const v = getBubbleGradientVisualStyle(
+                                theme.id,
+                                resolved.bubbleGradientBrightness,
+                                { isDark: popoverIsDark }
+                              );
+                              return {
+                                backgroundColor: v.backgroundColor,
+                                backgroundImage: v.backgroundImage,
+                                borderColor: v.borderColor,
+                                boxShadow: v.boxShadow,
+                              };
+                            })()}
                           />
                           <span className="max-w-full truncate text-[10px] font-semibold text-slate-700 dark:text-slate-200">
                             {theme.name}
@@ -2416,6 +2547,44 @@ export function ChatSettingsPopover({
                         </button>
                       );
                     })}
+                  </div>
+
+                  <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/75 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/50">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={`chat-gradient-brightness-${peerCode}`}
+                        className="text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        Brightness
+                      </label>
+                      <span className="font-mono text-[10px] font-semibold text-slate-500 tabular-nums dark:text-slate-400">
+                        {getBubbleGradientBrightnessLabel(resolved.bubbleGradientBrightness)} ·{' '}
+                        {clampBubbleGradientBrightness(resolved.bubbleGradientBrightness)}%
+                      </span>
+                    </div>
+                    <input
+                      id={`chat-gradient-brightness-${peerCode}`}
+                      type="range"
+                      min={MIN_BUBBLE_GRADIENT_BRIGHTNESS}
+                      max={MAX_BUBBLE_GRADIENT_BRIGHTNESS}
+                      step={1}
+                      value={clampBubbleGradientBrightness(resolved.bubbleGradientBrightness)}
+                      onChange={(e) =>
+                        applyChatGradientOverride({
+                          bubbleGradientEnabled: true,
+                          bubbleGradientBrightness: clampBubbleGradientBrightness(e.target.value),
+                        })
+                      }
+                      aria-label="Gradient brightness for this chat"
+                      style={{
+                        background: getBubbleGradientSliderTrackCss(resolved.bubbleGradientId),
+                      }}
+                      className="gradient-brightness-slider w-full cursor-pointer border border-black/10 dark:border-white/15"
+                    />
+                    <div className="flex items-center justify-between text-[9px] font-medium text-slate-400 dark:text-slate-500">
+                      <span>Metallic</span>
+                      <span>Vibrant</span>
+                    </div>
                   </div>
                 </div>
               </>
