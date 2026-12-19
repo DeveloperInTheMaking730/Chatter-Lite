@@ -606,7 +606,7 @@ export const VoiceMessagePlayer = memo(function VoiceMessagePlayer({
               </button>
             </div>
           ) : (
-            <p className="whitespace-pre-wrap break-words">
+            <p className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
               {isPlaying && transcriptWords.length > 0
                 ? transcriptWords.map((word, idx) => {
                     const spoken = idx < activeWordCount;

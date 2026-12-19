@@ -138,7 +138,7 @@ export const ThreadSidebarItem = memo(function ThreadSidebarItem({
                 {displayName}
               </span>
               {!isGroup && !isBlocked && thread.mood && (
-                <MoodBubble mood={thread.mood} size="xs" className="max-w-[110px]" />
+                <MoodBubble mood={thread.mood} size="xs" className="shrink-0 max-w-[110px]" />
               )}
             </div>
             {lastMessage && (

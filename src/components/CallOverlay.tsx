@@ -1120,7 +1120,7 @@ export function CallOverlay({
         .status { font-size: 11px; color: #34d399; font-family: ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; margin: 2px 0 0; }
         .actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
         button {
-          height: 32px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14);
+          height: 32px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.14);
           background: rgba(255,255,255,0.08); color: #f8fafc;
           font-size: 11px; font-weight: 600; padding: 0 10px; cursor: pointer;
           display: inline-flex; align-items: center; justify-content: center;

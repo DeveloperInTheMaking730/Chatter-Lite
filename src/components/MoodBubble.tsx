@@ -80,12 +80,13 @@ export const MoodBubble: React.FC<MoodBubbleProps> = ({
 
   const isLeaving = phase === 'leaving';
 
+  const hasCustomMaxWidth = /\bmax-w-/.test(className);
   const sizeStyles =
     size === 'xs'
-      ? 'px-2 py-0.5 text-[10.5px] leading-tight max-w-[148px]'
+      ? `px-2 py-0.5 text-[10.5px] leading-tight ${hasCustomMaxWidth ? '' : 'max-w-[148px]'}`
       : size === 'md'
-        ? 'px-3 py-1 text-xs leading-snug max-w-[240px]'
-        : 'px-2.5 py-1 text-[11px] leading-tight max-w-[196px]';
+        ? `px-3 py-1 text-xs leading-snug ${hasCustomMaxWidth ? '' : 'max-w-[240px]'}`
+        : `px-2.5 py-1 text-[11px] leading-tight ${hasCustomMaxWidth ? '' : 'max-w-[196px]'}`;
 
   const tailOffset =
     size === 'xs'
@@ -118,9 +119,9 @@ export const MoodBubble: React.FC<MoodBubbleProps> = ({
           isLeaving ? 'opacity-0' : 'opacity-100'
         } ${editable && isOpen ? 'border-indigo-400 dark:border-indigo-500' : ''}`}
       />
-      <span className="relative z-10 flex items-center gap-1 truncate">
+      <span className="relative z-10 flex min-w-0 max-w-full items-center gap-1 overflow-hidden">
         {!text && editable && <MessageCirclePlus className="h-3 w-3 shrink-0 text-indigo-500 dark:text-indigo-400" />}
-        <span className="truncate">
+        <span className="min-w-0 truncate whitespace-nowrap">
           {text ? renderTextWithAnimatedEmojis(text, 'chat', 'mood') : 'Set mood'}
         </span>
       </span>
@@ -135,7 +136,7 @@ export const MoodBubble: React.FC<MoodBubbleProps> = ({
         onClick={onClick}
         title={text ? `Mood: ${text} (click to edit)` : 'Set a short mood (up to 10 words)'}
         aria-expanded={isOpen}
-        className={`relative ml-1.5 inline-flex items-center rounded-xl border font-medium ${sizeStyles} ${baseSurface} ${interactiveClasses} ${motionClass} ${className}`}
+        className={`relative ml-1.5 inline-flex min-w-0 items-center rounded-xl border font-medium ${sizeStyles} ${baseSurface} ${interactiveClasses} ${motionClass} ${className}`}
       >
         {content}
       </button>
@@ -146,7 +147,7 @@ export const MoodBubble: React.FC<MoodBubbleProps> = ({
     <span
       key={animNonce}
       title={text}
-      className={`relative ml-1.5 inline-flex items-center rounded-xl border font-medium ${sizeStyles} ${baseSurface} ${motionClass} ${className}`}
+      className={`relative ml-1.5 inline-flex min-w-0 items-center rounded-xl border font-medium ${sizeStyles} ${baseSurface} ${motionClass} ${className}`}
     >
       {content}
     </span>

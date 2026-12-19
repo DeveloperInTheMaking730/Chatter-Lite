@@ -34,6 +34,11 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import {
+  getBubbleGradientTheme,
+  type BubbleGradientApplyTo,
+  type BubbleGradientId,
+} from '../lib/bubbleThemes';
 import { decryptUploadedFileToBlobUrl } from '../lib/e2ee';
 import {
   AnimatedEmoji,
@@ -194,7 +199,7 @@ function renderInlineSegments(
         return (
           <code
             key={key}
-            className={`rounded px-1 py-0.5 font-mono text-[0.86em] ${
+            className={`rounded px-1 py-0.5 font-mono text-[0.86em] break-words [overflow-wrap:anywhere] ${
               isMine
                 ? 'bg-blue-500/45 text-white'
                 : 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100'
@@ -264,6 +269,9 @@ interface MessageBubbleProps {
   isGroup?: boolean;
   groupCreatorCode?: string;
   compactMode?: boolean;
+  bubbleGradientEnabled?: boolean;
+  bubbleGradientId?: BubbleGradientId;
+  bubbleGradientApplyTo?: BubbleGradientApplyTo;
   voiceVisualizerStyle?: VoiceVisualizerStyle;
   voiceLineDensity?: number;
   liveVoiceCaptions?: boolean;
@@ -309,6 +317,9 @@ export const MessageBubble = memo(function MessageBubble({
   isGroup = false,
   groupCreatorCode,
   compactMode = false,
+  bubbleGradientEnabled = false,
+  bubbleGradientId = 'night_sky',
+  bubbleGradientApplyTo = 'all',
   voiceVisualizerStyle = 'lines',
   voiceLineDensity = 28,
   liveVoiceCaptions = true,
@@ -569,7 +580,7 @@ export const MessageBubble = memo(function MessageBubble({
                 onOpenGroupInvite(inviteToken);
               }}
               title="Open group invite in this account"
-              className={`inline items-center gap-0.5 font-medium underline underline-offset-2 break-all ${
+              className={`inline items-center gap-0.5 font-medium underline underline-offset-2 break-all [overflow-wrap:anywhere] ${
                 isMine
                   ? 'text-white decoration-blue-200 hover:text-blue-100'
                   : 'text-blue-600 decoration-blue-500/60 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300'
@@ -591,7 +602,7 @@ export const MessageBubble = memo(function MessageBubble({
             target="_blank"
             rel="noopener noreferrer"
             title={`Open ${seg.href}`}
-            className={`inline items-center gap-0.5 font-medium underline underline-offset-2 break-all ${
+            className={`inline items-center gap-0.5 font-medium underline underline-offset-2 break-all [overflow-wrap:anywhere] ${
               isMine
                 ? 'text-white decoration-blue-200 hover:text-blue-100'
                 : 'text-blue-600 decoration-blue-500/60 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300'
@@ -612,7 +623,7 @@ export const MessageBubble = memo(function MessageBubble({
         return (
           <span
             key={idx}
-            className={`mx-0.5 inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+            className={`mx-0.5 inline-flex max-w-full items-center rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums break-all ${
               isMine
                 ? 'bg-blue-500/45 text-white'
                 : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
@@ -641,7 +652,7 @@ export const MessageBubble = memo(function MessageBubble({
               ? `Connection request sent to ${seg.code}`
               : `Click to add ${seg.code} as a contact`
           }
-          className={`mx-0.5 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 align-baseline text-xs font-semibold transition-colors whitespace-nowrap sm:px-2 sm:py-0.5 ${
+          className={`mx-0.5 inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border px-2.5 py-1 align-baseline text-xs font-semibold transition-colors sm:px-2 sm:py-0.5 ${
             isMine
               ? 'border-white/30 bg-white/15 text-white hover:bg-white/25'
               : isAccepted
@@ -704,7 +715,9 @@ export const MessageBubble = memo(function MessageBubble({
       <div
         className={`${
           shouldAnimateEnter ? 'animate-msg-meta-enter ' : ''
-        }flex flex-wrap items-center px-1 text-slate-500 dark:text-slate-400 ${
+        }flex max-w-full flex-wrap items-center px-1 text-slate-500 dark:text-slate-400 ${
+          isMine ? 'justify-end' : 'justify-start'
+        } ${
           compactMode ? 'mb-0.5 gap-1.5 text-[11px]' : 'mb-1 gap-2 text-xs'
         }`}
       >
@@ -802,7 +815,7 @@ export const MessageBubble = memo(function MessageBubble({
       </div>
 
       <div
-        className={`flex w-full items-end gap-1.5 ${
+        className={`flex w-full min-w-0 items-end gap-1.5 ${
           isMine ? 'flex-row-reverse' : 'flex-row'
         }`}
       >
@@ -846,18 +859,18 @@ export const MessageBubble = memo(function MessageBubble({
           }}
           className={`${
             shouldAnimateEnter ? (isMine ? 'animate-msg-enter-mine ' : 'animate-msg-enter-peer ') : ''
-          }max-w-[76%] min-w-0 overflow-hidden whitespace-pre-wrap break-words sm:max-w-[70%] ${
+          }max-w-[78%] min-w-0 overflow-hidden break-words [overflow-wrap:anywhere] sm:max-w-[70%] ${
             isCopyBlocked ? 'select-none' : ''
           } ${
             message.kind === 'poll'
-              ? 'min-w-[230px] sm:min-w-[270px]'
+              ? 'w-[270px] sm:w-[300px]'
               : message.kind === 'location'
-              ? 'min-w-[250px] sm:min-w-[300px]'
+              ? 'w-[280px] sm:w-[320px]'
               : ''
           } ${
             compactMode
-              ? 'rounded-xl text-[13px] leading-snug'
-              : 'rounded-2xl text-sm leading-relaxed'
+              ? 'rounded-[18px] text-[13px] leading-snug'
+              : 'rounded-[22px] text-sm leading-relaxed'
           } ${
             message.kind === 'image' || message.kind === 'video'
               ? compactMode
@@ -868,8 +881,16 @@ export const MessageBubble = memo(function MessageBubble({
               : 'px-4 py-2.5'
           } ${
             isMine
-              ? `${compactMode ? 'rounded-tr-xs' : 'rounded-tr-sm'} bg-blue-600 text-white`
-              : `${compactMode ? 'rounded-tl-xs' : 'rounded-tl-sm'} border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100`
+              ? `${compactMode ? 'rounded-tr-md' : 'rounded-tr-lg'} ${
+                  bubbleGradientEnabled
+                    ? getBubbleGradientTheme(bubbleGradientId).bubbleClass
+                    : 'bg-blue-600 text-white'
+                }`
+              : `${compactMode ? 'rounded-tl-md' : 'rounded-tl-lg'} ${
+                  bubbleGradientEnabled && bubbleGradientApplyTo === 'all'
+                    ? getBubbleGradientTheme(bubbleGradientId).peerBubbleClass
+                    : 'border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100'
+                }`
           } ${bubbleRingClass}`}
         >
           {message.replyTo && (
@@ -881,14 +902,14 @@ export const MessageBubble = memo(function MessageBubble({
                   onJumpToMessage?.(message.replyTo!.id);
                 }
               }}
-              className={`mb-2 block w-full rounded-xl border-l-2 px-2.5 py-1.5 text-left transition-colors disabled:cursor-default ${
+              className={`mb-2 block w-full min-w-0 overflow-hidden rounded-xl border-l-2 px-2.5 py-1.5 text-left transition-colors disabled:cursor-default ${
                 isMine
                   ? 'border-white/75 bg-white/15 text-blue-50 hover:bg-white/20 disabled:hover:bg-white/15'
                   : 'border-blue-500 bg-slate-100/85 text-slate-700 hover:bg-slate-200/70 disabled:hover:bg-slate-100/85 dark:border-blue-400 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800'
               }`}
             >
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                <span className="truncate">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                <span className="min-w-0 truncate">
                   {message.replyTo.senderCode === myCode
                     ? 'You'
                     : trimmedSearch
@@ -912,7 +933,7 @@ export const MessageBubble = memo(function MessageBubble({
                 )}
               </div>
               <p
-                className={`mt-0.5 line-clamp-2 text-xs ${
+                className={`mt-0.5 line-clamp-2 break-words [overflow-wrap:anywhere] text-xs ${
                   isMine ? 'text-blue-100/95' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
@@ -986,11 +1007,11 @@ export const MessageBubble = memo(function MessageBubble({
                 />
               </button>
               <div
-                className={`flex items-center justify-between gap-2 px-1 text-[11px] ${
+                className={`flex min-w-0 items-center justify-between gap-2 px-1 text-[11px] ${
                   isMine ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <span className="truncate font-medium">
+                <span className="min-w-0 truncate font-medium">
                   {trimmedSearch
                     ? renderHighlightedSubstring(
                         message.fileName || message.text,
@@ -1161,8 +1182,8 @@ export const MessageBubble = memo(function MessageBubble({
               </a>
             </div>
           ) : message.kind === 'contact' && message.sharedCode ? (
-            <div className="min-w-[190px] space-y-2.5">
-              <div className="flex items-center justify-between gap-3">
+            <div className="w-[220px] max-w-full min-w-0 space-y-2.5">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p
                     className={`text-[11px] font-medium ${
@@ -1266,7 +1287,7 @@ export const MessageBubble = memo(function MessageBubble({
                     </div>
                   </div>
 
-                  <p className="text-sm font-semibold leading-snug">
+                  <p className="break-words [overflow-wrap:anywhere] text-sm font-semibold leading-snug">
                     {trimmedSearch
                       ? renderHighlightedSubstring(poll.question, trimmedSearch, isMine)
                       : renderTextWithAnimatedEmojis(poll.question, 'chat', 'pollq')}
@@ -1318,8 +1339,8 @@ export const MessageBubble = memo(function MessageBubble({
                               />
                             )}
                           </div>
-                          <div className="relative z-10 flex items-center justify-between gap-2">
-                            <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                          <div className="relative z-10 flex min-w-0 items-center justify-between gap-2">
+                            <span className="flex min-w-0 flex-1 items-center gap-1.5 font-medium">
                               {isVotedByMe && (
                                 <Check
                                   className={`animate-poll-check-pop h-3.5 w-3.5 shrink-0 ${
@@ -1327,7 +1348,7 @@ export const MessageBubble = memo(function MessageBubble({
                                   }`}
                                 />
                               )}
-                              <span className="break-words">
+                              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
                                 {trimmedSearch
                                   ? renderHighlightedSubstring(opt.text, trimmedSearch, isMine)
                                   : renderTextWithAnimatedEmojis(opt.text, 'chat', `poll-${opt.id}`)}
@@ -1444,7 +1465,7 @@ export const MessageBubble = memo(function MessageBubble({
                             e.stopPropagation();
                             onStopChatLoc(message.id);
                           }}
-                          className="inline-flex items-center gap-1 rounded-md bg-red-500/85 px-1.5 py-0.5 text-[10px] font-semibold text-white transition-colors hover:bg-red-600"
+                          className="keep-light-ink inline-flex items-center gap-1 rounded-md bg-red-500/85 px-1.5 py-0.5 text-[10px] font-semibold text-white transition-colors hover:bg-red-600"
                         >
                           <Square className="h-2.5 w-2.5 fill-current" />
                           <span>Stop</span>
@@ -1459,9 +1480,9 @@ export const MessageBubble = memo(function MessageBubble({
                       <button
                         type="button"
                         onClick={() => onOpenLocationMap?.(message.id)}
-                        className={`group block w-full overflow-hidden rounded-xl border text-left transition-colors ${
+                        className={`group block w-full min-w-0 overflow-hidden rounded-xl border text-left transition-colors ${
                           isMine
-                            ? 'border-white/25 bg-slate-950/25 hover:bg-slate-950/35'
+                            ? 'keep-light-ink border-white/25 bg-slate-950/60 hover:bg-slate-950/70'
                             : 'border-slate-200 bg-slate-50 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950/70 dark:hover:bg-slate-800/80'
                         }`}
                       >
@@ -1507,7 +1528,7 @@ export const MessageBubble = memo(function MessageBubble({
                               strokeWidth="2"
                             />
                           </svg>
-                          <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                          <span className="keep-light-ink absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
                             <MapPin className="h-2.5 w-2.5 text-sky-400" />
                             <span>Open 3D Map</span>
                           </span>
@@ -1560,9 +1581,9 @@ export const MessageBubble = memo(function MessageBubble({
                         {quinnGoError && (
                           <p
                             role="alert"
-                            className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                            className={`rounded-lg px-2.5 py-1.5 text-[11px] break-words [overflow-wrap:anywhere] ${
                               isMine
-                                ? 'bg-red-950/55 text-red-100'
+                                ? 'keep-light-ink bg-red-950/75 text-red-100'
                                 : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300'
                             }`}
                           >
@@ -1582,7 +1603,9 @@ export const MessageBubble = memo(function MessageBubble({
                               <Route className="h-3 w-3 shrink-0" />
                               <span>QuinnGo Brief</span>
                             </div>
-                            <p className="whitespace-pre-line">{loc.quinnGo.summary}</p>
+                            <p className="whitespace-pre-line break-words [overflow-wrap:anywhere]">
+                              {loc.quinnGo.summary}
+                            </p>
                           </div>
                         )}
                       </div>
@@ -1592,7 +1615,7 @@ export const MessageBubble = memo(function MessageBubble({
                       data-testid={`chatloc-ended-${message.id}`}
                       className={`flex items-center gap-2.5 rounded-xl border px-3 py-3 ${
                         isMine
-                          ? 'border-white/20 bg-slate-950/20 text-blue-50'
+                          ? 'keep-light-ink border-white/20 bg-slate-950/55 text-blue-50'
                           : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-200'
                       }`}
                     >
@@ -1663,7 +1686,7 @@ export const MessageBubble = memo(function MessageBubble({
               );
             })()
           ) : isEditing ? (
-            <div className="min-w-[200px] space-y-2 sm:min-w-[260px]">
+            <div className="w-[260px] max-w-full min-w-0 space-y-2 sm:w-[320px]">
               <textarea
                 ref={editInputRef}
                 rows={Math.min(6, Math.max(2, editDraft.split('\n').length))}
@@ -1728,7 +1751,7 @@ export const MessageBubble = memo(function MessageBubble({
               if (emojiOnly.isEmojiOnly) {
                 return (
                   <span
-                    className={`${messageFontClass} inline-block tracking-wider ${
+                    className={`${messageFontClass} inline-block max-w-full whitespace-pre-wrap break-words px-0.5 py-0.5 tracking-normal ${
                       emojiOnly.count <= 2
                         ? compactMode
                           ? 'text-2xl leading-snug'
@@ -1742,7 +1765,11 @@ export const MessageBubble = memo(function MessageBubble({
                   </span>
                 );
               }
-              return <span className={messageFontClass}>{renderRichText(message.text, 'chat')}</span>;
+              return (
+                <span className={`${messageFontClass} block max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]`}>
+                  {renderRichText(message.text, 'chat')}
+                </span>
+              );
             })()
           )}
         </div>

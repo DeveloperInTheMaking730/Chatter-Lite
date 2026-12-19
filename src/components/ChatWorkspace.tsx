@@ -7161,7 +7161,7 @@ export function ChatWorkspace({
                     </div>
                   </div>
                 ) : (
-                  <div className="mx-auto flex min-h-full max-w-3xl flex-col">
+                  <div className="mx-auto flex min-h-full w-full min-w-0 max-w-3xl flex-col">
                     {activeThread.messages.length === 0 ? (
                       <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
                         {activeThread.isGroup ? (
@@ -7246,7 +7246,7 @@ export function ChatWorkspace({
                               seenMsgThreadCodeRef.current !== activeChatCode ||
                               knownMsgIdsRef.current.has(msg.id);
                             return (
-                              <div key={msg.id} className="space-y-1">
+                              <div key={msg.id} className="min-w-0 space-y-1">
                                 {isSearchFilterActive && chatSearchMode === 'filter' && (
                                   <div
                                     className={`flex ${
@@ -7270,6 +7270,9 @@ export function ChatWorkspace({
                                   isGroup={activeThread.isGroup}
                                   groupCreatorCode={activeThread.createdByCode}
                                   compactMode={effectiveCompactMode}
+                                  bubbleGradientEnabled={effectiveChatSettings.bubbleGradientEnabled}
+                                  bubbleGradientId={effectiveChatSettings.bubbleGradientId}
+                                  bubbleGradientApplyTo={effectiveChatSettings.bubbleGradientApplyTo}
                                   voiceVisualizerStyle={voiceVisualizerStyle}
                                   voiceLineDensity={voiceLineDensity}
                                   liveVoiceCaptions={liveVoiceCaptions}
@@ -7353,7 +7356,7 @@ export function ChatWorkspace({
                           <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-bounce [animation-delay:-0.1s]" />
                           <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-bounce" />
                         </span>
-                        <span>{formatTypingStatusLabel(activeThread)}</span>
+                        <span className="min-w-0 truncate">{formatTypingStatusLabel(activeThread)}</span>
                       </div>
                     )}
 
@@ -7578,7 +7581,7 @@ export function ChatWorkspace({
                             className="flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                           >
                             <div className="min-w-0 flex-1">
-                              <p className="break-words text-xs font-medium text-slate-800 dark:text-slate-100">
+                              <p className="break-words [overflow-wrap:anywhere] text-xs font-medium text-slate-800 dark:text-slate-100">
                                 {item.text}
                               </p>
                               <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">

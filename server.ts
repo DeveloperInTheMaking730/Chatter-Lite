@@ -3533,6 +3533,47 @@ async function startServer() {
     skipped?: boolean;
   }
 
+  const GEMINI_AUTH_COOLDOWN_MS = 10 * 60 * 1000;
+  let lastRejectedGeminiKey: string | null = null;
+  let lastRejectedGeminiAt = 0;
+
+  function isPlaceholderGeminiKey(key: string): boolean {
+    if (!key) return true;
+    if (/^__.*__$/.test(key)) return true;
+    if (key === 'MY_GEMINI_API_KEY') return true;
+    return false;
+  }
+
+  function isGeminiAuthError(raw: string, parsedCode?: number): boolean {
+    return (
+      parsedCode === 401 ||
+      parsedCode === 403 ||
+      /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED|ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(
+        raw
+      )
+    );
+  }
+
+  function recordGeminiAuthFailure(apiKey: string): void {
+    lastRejectedGeminiKey = apiKey;
+    lastRejectedGeminiAt = Date.now();
+  }
+
+  function getConfiguredGeminiApiKey(options?: { bypassAuthCooldown?: boolean }): string | null {
+    const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+    if (!apiKey || isPlaceholderGeminiKey(apiKey)) {
+      return null;
+    }
+    if (
+      !options?.bypassAuthCooldown &&
+      lastRejectedGeminiKey === apiKey &&
+      Date.now() - lastRejectedGeminiAt < GEMINI_AUTH_COOLDOWN_MS
+    ) {
+      return null;
+    }
+    return apiKey;
+  }
+
   function formatGeminiUpstreamError(error: unknown, fallback: string): { status: number; message: string } {
     const errObj = error as Error & { statusCode?: number; status?: number };
     const explicitStatus =
@@ -3558,11 +3599,7 @@ async function startServer() {
       // Keep original message
     }
 
-    if (
-      parsedCode === 401 ||
-      parsedCode === 403 ||
-      /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED|ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(raw)
-    ) {
+    if (isGeminiAuthError(raw, parsedCode ?? explicitStatus)) {
       return {
         status: 502,
         message:
@@ -3653,7 +3690,7 @@ async function startServer() {
       return { allowed: true, category: 'safe' };
     }
 
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    const apiKey = getConfiguredGeminiApiKey();
     if (!apiKey) {
       return { allowed: true, category: 'safe', skipped: true };
     }
@@ -3743,11 +3780,18 @@ async function startServer() {
       });
       response = await Promise.race([apiPromise, timeoutPromise]);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const errStatus = (err as { status?: number; statusCode?: number })?.status ??
+        (err as { status?: number; statusCode?: number })?.statusCode;
+      if (isGeminiAuthError(msg, errStatus)) {
+        recordGeminiAuthFailure(apiKey);
+        return { allowed: true, category: 'safe', skipped: true };
+      }
       const now = Date.now();
       if (now - lastModerationFallbackWarnAt > 30_000) {
         lastModerationFallbackWarnAt = now;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn('[quinn-moderation] Upstream unavailable, using local filter:', msg.slice(0, 140));
+        const formatted = formatGeminiUpstreamError(err, 'Moderation service unavailable');
+        console.warn('[quinn-moderation] Upstream unavailable, using local filter:', formatted.message);
       }
       return { allowed: true, category: 'safe', skipped: true };
     } finally {
@@ -3882,9 +3926,11 @@ async function startServer() {
   });
 
   app.post('/api/quinn/chat', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    const apiKey = getConfiguredGeminiApiKey({ bypassAuthCooldown: true });
     if (!apiKey) {
-      res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      res.status(503).json({
+        error: 'Quinn needs a valid GEMINI_API_KEY configured in Settings > Secrets.',
+      });
       return;
     }
 
@@ -3987,15 +4033,19 @@ async function startServer() {
         interactionId: interaction.id,
       });
     } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error ?? '');
+      if (isGeminiAuthError(raw)) recordGeminiAuthFailure(apiKey);
       const formatted = formatGeminiUpstreamError(error, 'Failed to reach Gemini API.');
       res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
   app.post('/api/quinn/auto-message', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    const apiKey = getConfiguredGeminiApiKey({ bypassAuthCooldown: true });
     if (!apiKey) {
-      res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      res.status(503).json({
+        error: 'Quinn needs a valid GEMINI_API_KEY configured in Settings > Secrets.',
+      });
       return;
     }
 
@@ -4090,6 +4140,8 @@ async function startServer() {
 
       res.json({ message: rawText });
     } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error ?? '');
+      if (isGeminiAuthError(raw)) recordGeminiAuthFailure(apiKey);
       const formatted = formatGeminiUpstreamError(
         error,
         'Quinn could not generate an auto-reply right now.'
@@ -4099,9 +4151,11 @@ async function startServer() {
   });
 
   app.post('/api/voice/transcribe', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    const apiKey = getConfiguredGeminiApiKey({ bypassAuthCooldown: true });
     if (!apiKey) {
-      res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      res.status(503).json({
+        error: 'Voice transcription needs a valid GEMINI_API_KEY configured in Settings > Secrets.',
+      });
       return;
     }
 
@@ -4187,7 +4241,8 @@ async function startServer() {
         } catch (err) {
           lastError = err;
           const msg = err instanceof Error ? err.message : String(err);
-          if (/401|403|API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg)) {
+          if (isGeminiAuthError(msg)) {
+            recordGeminiAuthFailure(apiKey);
             throw err;
           }
           if (i === attempts.length - 1) {
@@ -4210,6 +4265,8 @@ async function startServer() {
       }
       res.json({ transcript });
     } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error ?? '');
+      if (isGeminiAuthError(raw)) recordGeminiAuthFailure(apiKey);
       const formatted = formatGeminiUpstreamError(
         error,
         'Failed to transcribe voice message.'

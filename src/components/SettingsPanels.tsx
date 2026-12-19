@@ -47,6 +47,31 @@ import {
   stopRingtonePreview,
   type RingtoneId,
 } from '../lib/ringtones';
+import {
+  ACCENT_COLOR_STORAGE_KEY,
+  ACCENT_CUSTOM_HUE_STORAGE_KEY,
+  ACCENT_THEME_PRESETS,
+  applyAccentThemeToDocument,
+  clampAccentHue,
+  DEFAULT_ACCENT_COLOR_ID,
+  DEFAULT_ACCENT_CUSTOM_HUE,
+  getAccentThemeLabel,
+  MAX_ACCENT_HUE,
+  MIN_ACCENT_HUE,
+  readInitialAccentSettings,
+  sanitizeAccentColorId,
+  type AccentColorId,
+} from '../lib/accentThemes';
+import {
+  BUBBLE_GRADIENT_THEMES,
+  DEFAULT_BUBBLE_GRADIENT_APPLY_TO,
+  DEFAULT_BUBBLE_GRADIENT_ID,
+  getBubbleGradientTheme,
+  sanitizeBubbleGradientApplyTo,
+  sanitizeBubbleGradientId,
+  type BubbleGradientApplyTo,
+  type BubbleGradientId,
+} from '../lib/bubbleThemes';
 import { isValidFriendCode, normalizeFriendCode } from '../lib/friendCode';
 import type { AutoMessageConfig, ChatThread, UserProfile } from '../types/chat';
 import { MessageSoundLibraryPanel } from './MessageSoundLibraryPanel';
@@ -102,6 +127,9 @@ const DOODLE_MOTION_STORAGE_KEY = 'chatterlite_doodle_motion_v1';
 const DOODLE_HUE_STORAGE_KEY = 'chatterlite_doodle_hue_v1';
 const DOODLE_SATURATION_STORAGE_KEY = 'chatterlite_doodle_saturation_v1';
 const GUARD_MODE_STORAGE_KEY = 'chatterlite_guard_mode_v1';
+const BUBBLE_GRADIENT_ENABLED_STORAGE_KEY = 'chatterlite_bubble_gradient_enabled_v1';
+const BUBBLE_GRADIENT_ID_STORAGE_KEY = 'chatterlite_bubble_gradient_id_v1';
+const BUBBLE_GRADIENT_APPLY_TO_STORAGE_KEY = 'chatterlite_bubble_gradient_apply_to_v1';
 const PER_CHAT_SETTINGS_STORAGE_KEY = 'chatterlite_per_chat_settings_v1';
 
 export interface AppPreferences {
@@ -126,6 +154,11 @@ export interface AppPreferences {
   doodleHue: number;
   doodleSaturation: number;
   guardMode: boolean;
+  accentColorId: AccentColorId;
+  accentCustomHue: number;
+  bubbleGradientEnabled: boolean;
+  bubbleGradientId: BubbleGradientId;
+  bubbleGradientApplyTo: BubbleGradientApplyTo;
 }
 
 export interface ChatPreferencesOverride {
@@ -143,6 +176,9 @@ export interface ChatPreferencesOverride {
   ringtoneId?: RingtoneId;
   messageSoundId?: MessageSoundId;
   shoulderSurfingGuard?: boolean;
+  bubbleGradientEnabled?: boolean;
+  bubbleGradientId?: BubbleGradientId;
+  bubbleGradientApplyTo?: BubbleGradientApplyTo;
 }
 
 export interface ResolvedChatSettings extends AppPreferences {
@@ -193,6 +229,11 @@ export function readInitialAppPreferences(): AppPreferences {
     const doodleHueRaw = localStorage.getItem(DOODLE_HUE_STORAGE_KEY);
     const doodleSaturationRaw = localStorage.getItem(DOODLE_SATURATION_STORAGE_KEY);
     const guardModeRaw = localStorage.getItem(GUARD_MODE_STORAGE_KEY);
+    const accentColorIdRaw = localStorage.getItem(ACCENT_COLOR_STORAGE_KEY);
+    const accentCustomHueRaw = localStorage.getItem(ACCENT_CUSTOM_HUE_STORAGE_KEY);
+    const bubbleGradientEnabledRaw = localStorage.getItem(BUBBLE_GRADIENT_ENABLED_STORAGE_KEY);
+    const bubbleGradientIdRaw = localStorage.getItem(BUBBLE_GRADIENT_ID_STORAGE_KEY);
+    const bubbleGradientApplyToRaw = localStorage.getItem(BUBBLE_GRADIENT_APPLY_TO_STORAGE_KEY);
 
     return {
       holdSpaceToRecord: holdSpaceRaw === null ? true : holdSpaceRaw === 'true',
@@ -229,6 +270,14 @@ export function readInitialAppPreferences(): AppPreferences {
           ? clampDoodleSaturation(Number(doodleSaturationRaw))
           : DEFAULT_DOODLE_SATURATION,
       guardMode: guardModeRaw === 'true',
+      accentColorId: sanitizeAccentColorId(accentColorIdRaw),
+      accentCustomHue:
+        accentCustomHueRaw !== null
+          ? clampAccentHue(Number(accentCustomHueRaw))
+          : DEFAULT_ACCENT_CUSTOM_HUE,
+      bubbleGradientEnabled: bubbleGradientEnabledRaw === 'true',
+      bubbleGradientId: sanitizeBubbleGradientId(bubbleGradientIdRaw),
+      bubbleGradientApplyTo: sanitizeBubbleGradientApplyTo(bubbleGradientApplyToRaw),
     };
   } catch {
     return {
@@ -253,6 +302,11 @@ export function readInitialAppPreferences(): AppPreferences {
       doodleHue: DEFAULT_DOODLE_HUE,
       doodleSaturation: DEFAULT_DOODLE_SATURATION,
       guardMode: false,
+      accentColorId: DEFAULT_ACCENT_COLOR_ID,
+      accentCustomHue: DEFAULT_ACCENT_CUSTOM_HUE,
+      bubbleGradientEnabled: false,
+      bubbleGradientId: DEFAULT_BUBBLE_GRADIENT_ID,
+      bubbleGradientApplyTo: DEFAULT_BUBBLE_GRADIENT_APPLY_TO,
     };
   }
 }
@@ -263,6 +317,11 @@ const DOODLE_PREF_KEYS = new Set<keyof AppPreferences>([
   'doodleMotion',
   'doodleHue',
   'doodleSaturation',
+]);
+
+const ACCENT_PREF_KEYS = new Set<keyof AppPreferences>([
+  'accentColorId',
+  'accentCustomHue',
 ]);
 
 function writeAppPrefToStorage<K extends keyof AppPreferences>(
@@ -333,6 +392,21 @@ function writeAppPrefToStorage<K extends keyof AppPreferences>(
     case 'guardMode':
       localStorage.setItem(GUARD_MODE_STORAGE_KEY, String(value));
       break;
+    case 'accentColorId':
+      localStorage.setItem(ACCENT_COLOR_STORAGE_KEY, sanitizeAccentColorId(value));
+      break;
+    case 'accentCustomHue':
+      localStorage.setItem(ACCENT_CUSTOM_HUE_STORAGE_KEY, String(clampAccentHue(Number(value))));
+      break;
+    case 'bubbleGradientEnabled':
+      localStorage.setItem(BUBBLE_GRADIENT_ENABLED_STORAGE_KEY, String(value));
+      break;
+    case 'bubbleGradientId':
+      localStorage.setItem(BUBBLE_GRADIENT_ID_STORAGE_KEY, String(value));
+      break;
+    case 'bubbleGradientApplyTo':
+      localStorage.setItem(BUBBLE_GRADIENT_APPLY_TO_STORAGE_KEY, String(value));
+      break;
   }
 }
 
@@ -345,6 +419,10 @@ export function persistAppPreference<K extends keyof AppPreferences>(
     if (DOODLE_PREF_KEYS.has(key)) {
       window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
     }
+    if (ACCENT_PREF_KEYS.has(key)) {
+      const { accentColorId, accentCustomHue } = readInitialAccentSettings();
+      applyAccentThemeToDocument(accentColorId, accentCustomHue);
+    }
   } catch {
     // Ignore storage errors
   }
@@ -353,6 +431,7 @@ export function persistAppPreference<K extends keyof AppPreferences>(
 export function persistAppPreferences(updates: Partial<AppPreferences>): void {
   try {
     let doodleChanged = false;
+    let accentChanged = false;
     for (const [rawKey, value] of Object.entries(updates) as Array<
       [keyof AppPreferences, AppPreferences[keyof AppPreferences] | undefined]
     >) {
@@ -361,9 +440,16 @@ export function persistAppPreferences(updates: Partial<AppPreferences>): void {
       if (DOODLE_PREF_KEYS.has(rawKey)) {
         doodleChanged = true;
       }
+      if (ACCENT_PREF_KEYS.has(rawKey)) {
+        accentChanged = true;
+      }
     }
     if (doodleChanged) {
       window.dispatchEvent(new Event(DOODLE_PREFS_EVENT));
+    }
+    if (accentChanged) {
+      const { accentColorId, accentCustomHue } = readInitialAccentSettings();
+      applyAccentThemeToDocument(accentColorId, accentCustomHue);
     }
   } catch {
     // Ignore storage errors
@@ -421,6 +507,19 @@ export function readPerChatOverrides(): Record<string, ChatPreferencesOverride> 
       if (typeof entry.shoulderSurfingGuard === 'boolean') {
         item.shoulderSurfingGuard = entry.shoulderSurfingGuard;
       }
+      if (typeof entry.bubbleGradientEnabled === 'boolean') {
+        item.bubbleGradientEnabled = entry.bubbleGradientEnabled;
+      }
+      if (
+        entry.bubbleGradientId === 'moss' ||
+        entry.bubbleGradientId === 'night_sky' ||
+        entry.bubbleGradientId === 'ember'
+      ) {
+        item.bubbleGradientId = entry.bubbleGradientId;
+      }
+      if (entry.bubbleGradientApplyTo === 'mine' || entry.bubbleGradientApplyTo === 'all') {
+        item.bubbleGradientApplyTo = entry.bubbleGradientApplyTo;
+      }
       if (Object.keys(item).length > 0) {
         clean[code] = item;
       }
@@ -470,7 +569,17 @@ export function resolveEffectiveChatSettings(
       doodleHue: appPrefs.doodleHue,
       doodleSaturation: appPrefs.doodleSaturation,
       guardMode: appPrefs.guardMode,
+      accentColorId: sanitizeAccentColorId(appPrefs.accentColorId),
+      accentCustomHue: clampAccentHue(appPrefs.accentCustomHue),
       shoulderSurfingGuard: override?.shoulderSurfingGuard ?? appPrefs.guardMode,
+      bubbleGradientEnabled:
+        override?.bubbleGradientEnabled ?? appPrefs.bubbleGradientEnabled,
+      bubbleGradientId: sanitizeBubbleGradientId(
+        override?.bubbleGradientId ?? appPrefs.bubbleGradientId
+      ),
+      bubbleGradientApplyTo: sanitizeBubbleGradientApplyTo(
+        override?.bubbleGradientApplyTo ?? appPrefs.bubbleGradientApplyTo
+      ),
     },
   };
 }
@@ -850,6 +959,222 @@ export function AppSettingsModal({
                   <span>{isFullscreen ? 'Exit' : 'Enter'}</span>
                   <kbd className="font-mono text-[10px] text-slate-400">F11</kbd>
                 </button>
+              </div>
+              <div className="space-y-2.5 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      Accent Color
+                    </span>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Customize buttons, highlights, links, and active states
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 rounded-full bg-blue-600 ring-1 ring-black/10 dark:bg-blue-400 dark:ring-white/20"
+                      />
+                      <span>
+                        {getAccentThemeLabel(appPrefs.accentColorId, appPrefs.accentCustomHue)}
+                      </span>
+                    </span>
+                    {appPrefs.accentColorId !== DEFAULT_ACCENT_COLOR_ID && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyAppPrefsBatch({
+                            accentColorId: DEFAULT_ACCENT_COLOR_ID,
+                          })
+                        }
+                        className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-[10px] font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        <span>Reset</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Primary accent color presets"
+                  className="grid grid-cols-4 gap-2"
+                >
+                  {ACCENT_THEME_PRESETS.map((preset) => {
+                    const isSelected = appPrefs.accentColorId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          applyAppPrefsBatch({ accentColorId: preset.id })
+                        }
+                        aria-pressed={isSelected}
+                        className={`flex min-w-0 flex-col items-center gap-1.5 rounded-xl border p-2 text-center transition-all ${
+                          isSelected
+                            ? 'border-blue-500 bg-blue-50/50 ring-2 ring-blue-500/20 dark:border-blue-400 dark:bg-blue-950/35'
+                            : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <span
+                          className={`relative flex h-6 w-6 items-center justify-center rounded-full shadow-xs ring-1 ring-black/10 dark:ring-white/15 ${preset.previewClass}`}
+                        >
+                          {isSelected && (
+                            <Check className="h-3.5 w-3.5 text-white drop-shadow-xs" />
+                          )}
+                        </span>
+                        <span className="max-w-full truncate text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                          {preset.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/75 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="app-accent-hue-slider"
+                      className="text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Custom Hue
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyAppPrefsBatch({
+                          accentColorId: 'custom',
+                          accentCustomHue: appPrefs.accentCustomHue,
+                        })
+                      }
+                      aria-pressed={appPrefs.accentColorId === 'custom'}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums transition-colors ${
+                        appPrefs.accentColorId === 'custom'
+                          ? 'bg-blue-600 text-white'
+                          : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 rounded-full ring-1 ring-black/15"
+                        style={{
+                          backgroundColor: `oklch(54% 0.19 ${clampAccentHue(appPrefs.accentCustomHue)})`,
+                        }}
+                      />
+                      <span>{clampAccentHue(appPrefs.accentCustomHue)}°</span>
+                    </button>
+                  </div>
+                  <input
+                    id="app-accent-hue-slider"
+                    type="range"
+                    min={MIN_ACCENT_HUE}
+                    max={MAX_ACCENT_HUE}
+                    step={1}
+                    value={clampAccentHue(appPrefs.accentCustomHue)}
+                    onChange={(e) =>
+                      applyAppPrefsBatch({
+                        accentColorId: 'custom',
+                        accentCustomHue: clampAccentHue(Number(e.target.value)),
+                      })
+                    }
+                    aria-label="Custom accent color hue"
+                    className="accent-hue-slider w-full cursor-pointer"
+                  />
+                </div>
+              </div>
+              <SettingSwitchRow
+                label="Bubble Gradient"
+                description="Apply a soft frosted gradient tint across all chats (override any chat in Chat Settings)"
+                checked={appPrefs.bubbleGradientEnabled}
+                onToggle={() =>
+                  onUpdateAppPref('bubbleGradientEnabled', !appPrefs.bubbleGradientEnabled)
+                }
+              />
+              <div
+                className={`space-y-2.5 py-2.5 ${
+                  appPrefs.bubbleGradientEnabled ? '' : 'opacity-55'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Apply To
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Which message bubbles get the gradient"
+                    className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onUpdateAppPref('bubbleGradientApplyTo', 'all')}
+                      aria-pressed={appPrefs.bubbleGradientApplyTo === 'all'}
+                      className={`min-h-[28px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        appPrefs.bubbleGradientApplyTo === 'all'
+                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                          : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      Every Bubble
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateAppPref('bubbleGradientApplyTo', 'mine')}
+                      aria-pressed={appPrefs.bubbleGradientApplyTo === 'mine'}
+                      className={`min-h-[28px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        appPrefs.bubbleGradientApplyTo === 'mine'
+                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                          : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      Sent Only
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Gradient Theme
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {getBubbleGradientTheme(appPrefs.bubbleGradientId).name}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {BUBBLE_GRADIENT_THEMES.map((theme) => {
+                    const selected = appPrefs.bubbleGradientId === theme.id;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() => {
+                          applyAppPrefsBatch({
+                            bubbleGradientEnabled: true,
+                            bubbleGradientId: theme.id,
+                          });
+                        }}
+                        aria-pressed={appPrefs.bubbleGradientEnabled && selected}
+                        className={`flex flex-col items-start gap-1.5 rounded-xl border p-2.5 text-left transition-all ${
+                          selected && appPrefs.bubbleGradientEnabled
+                            ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/20 dark:border-blue-400 dark:bg-blue-950/30'
+                            : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <div
+                          className={`h-7 w-full rounded-[14px] rounded-tr-md border border-black/5 dark:border-white/10 ${theme.previewClass}`}
+                        />
+                        <div className="min-w-0">
+                          <span className="block truncate text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                            {theme.name}
+                          </span>
+                          <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
+                            {theme.description}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </section>
@@ -1879,6 +2204,196 @@ export function ChatSettingsPopover({
           badgeText={override?.compactMode !== undefined ? 'Custom' : undefined}
           onToggle={() => onUpdateChatSetting('compactMode', !resolved.compactMode)}
         />
+
+        <div className="space-y-2.5 py-2.5">
+          {(() => {
+            const hasGradientOverride =
+              override?.bubbleGradientEnabled !== undefined ||
+              override?.bubbleGradientId !== undefined ||
+              override?.bubbleGradientApplyTo !== undefined;
+            const applyChatGradientOverride = (
+              updates: Partial<
+                Pick<
+                  ChatPreferencesOverride,
+                  'bubbleGradientEnabled' | 'bubbleGradientId' | 'bubbleGradientApplyTo'
+                >
+              >
+            ) => {
+              const nextEnabled =
+                updates.bubbleGradientEnabled ?? resolved.bubbleGradientEnabled;
+              const nextId = updates.bubbleGradientId ?? resolved.bubbleGradientId;
+              const nextApplyTo =
+                updates.bubbleGradientApplyTo ?? resolved.bubbleGradientApplyTo;
+              onUpdateChatSetting('bubbleGradientEnabled', nextEnabled);
+              onUpdateChatSetting('bubbleGradientId', nextId);
+              onUpdateChatSetting('bubbleGradientApplyTo', nextApplyTo);
+            };
+            return (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        Bubble Gradient
+                      </span>
+                      {hasGradientOverride && (
+                        <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                          This Chat
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {hasGradientOverride
+                        ? 'Custom gradient just for this chat'
+                        : 'Following whole-app default'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={resolved.bubbleGradientEnabled}
+                    aria-label="Toggle bubble gradient for this chat"
+                    onClick={() =>
+                      applyChatGradientOverride({
+                        bubbleGradientEnabled: !resolved.bubbleGradientEnabled,
+                      })
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors ${
+                      resolved.bubbleGradientEnabled
+                        ? 'bg-blue-600'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                        resolved.bubbleGradientEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    Scope
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Bubble gradient scope"
+                    className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearChatSetting?.('bubbleGradientEnabled');
+                        onClearChatSetting?.('bubbleGradientId');
+                        onClearChatSetting?.('bubbleGradientApplyTo');
+                      }}
+                      aria-pressed={!hasGradientOverride}
+                      className={`min-h-[26px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        !hasGradientOverride
+                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                          : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      Whole App
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyChatGradientOverride({})}
+                      aria-pressed={hasGradientOverride}
+                      className={`min-h-[26px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        hasGradientOverride
+                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                          : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      This Chat
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className={`space-y-2 transition-opacity ${
+                    resolved.bubbleGradientEnabled ? '' : 'opacity-55'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      Apply To
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Which bubbles in this chat get the gradient"
+                      className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyChatGradientOverride({ bubbleGradientApplyTo: 'all' })
+                        }
+                        aria-pressed={resolved.bubbleGradientApplyTo === 'all'}
+                        className={`min-h-[26px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          resolved.bubbleGradientApplyTo === 'all'
+                            ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                            : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        Every Bubble
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyChatGradientOverride({ bubbleGradientApplyTo: 'mine' })
+                        }
+                        aria-pressed={resolved.bubbleGradientApplyTo === 'mine'}
+                        className={`min-h-[26px] rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          resolved.bubbleGradientApplyTo === 'mine'
+                            ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                            : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        Sent Only
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {BUBBLE_GRADIENT_THEMES.map((theme) => {
+                      const isSelected =
+                        resolved.bubbleGradientEnabled &&
+                        resolved.bubbleGradientId === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          onClick={() =>
+                            applyChatGradientOverride({
+                              bubbleGradientEnabled: true,
+                              bubbleGradientId: theme.id,
+                            })
+                          }
+                          aria-pressed={isSelected}
+                          className={`flex min-w-0 flex-col items-center gap-1 rounded-xl border p-1.5 text-center transition-colors ${
+                            isSelected
+                              ? 'border-blue-500 bg-blue-50/45 ring-2 ring-blue-500/20 dark:border-blue-400 dark:bg-blue-950/35'
+                              : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <span
+                            className={`h-4 w-full rounded-lg border border-black/5 dark:border-white/10 ${theme.previewClass}`}
+                          />
+                          <span className="max-w-full truncate text-[10px] font-semibold text-slate-700 dark:text-slate-200">
+                            {theme.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+        </div>
 
         <SettingSwitchRow
           label="Hold Spacebar to Talk"

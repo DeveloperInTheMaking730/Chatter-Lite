@@ -4,6 +4,19 @@
 @theme {
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --radius-xs: 0.45rem;
+  --radius-sm: 0.625rem;
+  --radius-md: 0.875rem;
+  --radius-lg: 1.125rem;
+  --radius-xl: 1.375rem;
+  --radius-2xl: 1.625rem;
+  --radius-3xl: 2rem;
+}
+
+@layer utilities {
+  .rounded {
+    border-radius: 0.625rem;
+  }
 }
 
 @layer base {
@@ -41,7 +54,7 @@
   }
 
   :where(button, [role="button"], a[href]):focus-visible {
-    outline: 2px solid #2563eb;
+    outline: 2px solid var(--color-blue-600);
     outline-offset: 2px;
   }
 
@@ -692,9 +705,9 @@ html.dark .bg-doodles-surface {
 
 .emoji-glyph {
   display: inline-block;
-  vertical-align: baseline;
+  vertical-align: -0.06em;
+  line-height: 1;
   transform-origin: center center;
-  will-change: transform;
   transition: scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -790,6 +803,286 @@ html.dark .bg-doodles-surface {
     scale: 1.26;
     animation-duration: 1.05s;
   }
+}
+
+/* Subtle frosted gradient themes for sent message bubbles */
+.bubble-frosted-mine {
+  background-color: rgba(255, 255, 255, 0.72);
+}
+
+html.dark .bubble-frosted-mine {
+  background-color: rgba(15, 23, 42, 0.74);
+}
+
+.bubble-frosted-peer {
+  background-color: rgba(255, 255, 255, 0.82);
+}
+
+html.dark .bubble-frosted-peer {
+  background-color: rgba(15, 23, 42, 0.8);
+}
+
+.bubble-frosted-moss {
+  background-image: linear-gradient(
+    135deg,
+    rgba(254, 240, 138, 0.78) 0%,
+    rgba(190, 242, 100, 0.68) 48%,
+    rgba(110, 231, 183, 0.72) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.58),
+    0 2px 10px -4px rgba(16, 185, 129, 0.22);
+}
+
+html.dark .bubble-frosted-moss {
+  background-image: linear-gradient(
+    135deg,
+    rgba(161, 128, 12, 0.42) 0%,
+    rgba(63, 128, 42, 0.44) 50%,
+    rgba(16, 118, 84, 0.48) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(217, 249, 157, 0.16),
+    0 2px 12px -4px rgba(16, 185, 129, 0.28);
+}
+
+.bubble-frosted-night-sky {
+  background-image: linear-gradient(
+    135deg,
+    rgba(186, 230, 253, 0.82) 0%,
+    rgba(249, 168, 212, 0.66) 52%,
+    rgba(216, 180, 254, 0.76) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    0 2px 10px -4px rgba(147, 51, 234, 0.2);
+}
+
+html.dark .bubble-frosted-night-sky {
+  background-image: linear-gradient(
+    135deg,
+    rgba(30, 64, 175, 0.52) 0%,
+    rgba(157, 23, 77, 0.42) 52%,
+    rgba(107, 33, 168, 0.52) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(233, 213, 255, 0.16),
+    0 2px 12px -4px rgba(168, 85, 247, 0.28);
+}
+
+.bubble-frosted-ember {
+  background-image: linear-gradient(
+    135deg,
+    rgba(253, 230, 138, 0.8) 0%,
+    rgba(253, 186, 116, 0.74) 50%,
+    rgba(252, 165, 165, 0.76) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    0 2px 10px -4px rgba(234, 88, 12, 0.22);
+}
+
+html.dark .bubble-frosted-ember {
+  background-image: linear-gradient(
+    135deg,
+    rgba(180, 83, 9, 0.48) 0%,
+    rgba(194, 65, 12, 0.46) 50%,
+    rgba(153, 27, 27, 0.52) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(254, 215, 170, 0.16),
+    0 2px 12px -4px rgba(249, 115, 22, 0.26);
+}
+
+/* Adapt inner sent-bubble contrast automatically on light frosted tints */
+html:not(.dark) .bubble-frosted-mine :where(.text-blue-100, .text-blue-100\/95, .text-blue-100\/85, .text-blue-100\/65, .text-blue-50):not(.keep-light-ink):not(.keep-light-ink *) {
+  color: rgba(15, 23, 42, 0.76) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .text-blue-100\/65:not(.keep-light-ink):not(.keep-light-ink *) {
+  color: rgba(15, 23, 42, 0.52) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .text-white:not(.keep-light-ink):not(.keep-light-ink *) {
+  color: rgba(15, 23, 42, 0.92) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .text-blue-700:not(.keep-light-ink):not(.keep-light-ink *) {
+  color: rgba(15, 23, 42, 0.9) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .text-emerald-100:not(.keep-light-ink):not(.keep-light-ink *) {
+  color: #065f46 !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .bg-emerald-400\/25 {
+  background-color: rgba(16, 185, 129, 0.2) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .text-amber-100:not(.keep-light-ink):not(.keep-light-ink *) {
+  color: #92400e !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .bg-amber-300\/25 {
+  background-color: rgba(245, 158, 11, 0.22) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .text-red-100:not(.keep-light-ink):not(.keep-light-ink *) {
+  color: #b91c1c !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .decoration-blue-200 {
+  text-decoration-color: rgba(15, 23, 42, 0.42) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .hover\:text-blue-100:hover,
+html:not(.dark) .bubble-frosted-mine .hover\:text-white:hover {
+  color: rgba(15, 23, 42, 1) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine :where(.border-white\/75, .border-white\/70, .border-white\/35, .border-white\/30, .border-white\/25, .border-white\/20):not(.keep-light-ink) {
+  border-color: rgba(15, 23, 42, 0.26) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .border-white\/70:not(.keep-light-ink) {
+  border-color: rgba(15, 23, 42, 0.48) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine :where(.bg-white\/10, .bg-white\/12, .bg-white\/14, .bg-white\/15, .bg-white\/20, .bg-white\/28) {
+  background-color: rgba(255, 255, 255, 0.5) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .bg-white\/28 {
+  background-color: rgba(15, 23, 42, 0.16) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .bg-white\/14 {
+  background-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine :where(.bg-blue-500\/45, .bg-blue-500\/50) {
+  background-color: rgba(255, 255, 255, 0.58) !important;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+}
+
+html:not(.dark) .bubble-frosted-mine :where(.hover\:bg-blue-500\/50, .hover\:bg-white\/20, .hover\:bg-white\/15, .hover\:bg-white\/25, .hover\:bg-white\/30):hover {
+  background-color: rgba(255, 255, 255, 0.72) !important;
+}
+
+html:not(.dark) .bubble-frosted-mine .placeholder\:text-blue-100::placeholder {
+  color: rgba(15, 23, 42, 0.48) !important;
+}
+
+/* Softer frosted gradient tints for received bubbles when applying to every bubble */
+.bubble-frosted-moss-peer {
+  background-image: linear-gradient(
+    135deg,
+    rgba(254, 249, 195, 0.62) 0%,
+    rgba(236, 252, 203, 0.56) 50%,
+    rgba(209, 250, 229, 0.62) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+html.dark .bubble-frosted-moss-peer {
+  background-image: linear-gradient(
+    135deg,
+    rgba(113, 63, 18, 0.24) 0%,
+    rgba(54, 83, 20, 0.26) 52%,
+    rgba(6, 78, 59, 0.3) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(217, 249, 157, 0.09);
+}
+
+.bubble-frosted-night-sky-peer {
+  background-image: linear-gradient(
+    135deg,
+    rgba(224, 242, 254, 0.68) 0%,
+    rgba(252, 231, 243, 0.56) 52%,
+    rgba(243, 232, 255, 0.65) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+html.dark .bubble-frosted-night-sky-peer {
+  background-image: linear-gradient(
+    135deg,
+    rgba(30, 58, 138, 0.28) 0%,
+    rgba(131, 24, 67, 0.24) 52%,
+    rgba(88, 28, 135, 0.3) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(233, 213, 255, 0.09);
+}
+
+.bubble-frosted-ember-peer {
+  background-image: linear-gradient(
+    135deg,
+    rgba(254, 243, 199, 0.66) 0%,
+    rgba(255, 237, 213, 0.6) 50%,
+    rgba(254, 226, 226, 0.64) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68);
+}
+
+html.dark .bubble-frosted-ember-peer {
+  background-image: linear-gradient(
+    135deg,
+    rgba(120, 53, 15, 0.26) 0%,
+    rgba(124, 45, 18, 0.26) 50%,
+    rgba(127, 29, 29, 0.3) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(254, 215, 170, 0.09);
+}
+
+html.dark .bubble-frosted-peer .text-slate-500,
+html.dark .bubble-frosted-peer .text-slate-400 {
+  color: rgba(226, 232, 240, 0.72);
+}
+
+html:not(.dark) .bubble-frosted-peer .text-slate-500,
+html:not(.dark) .bubble-frosted-peer .text-slate-400 {
+  color: rgba(51, 65, 85, 0.78);
+}
+
+.accent-hue-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 0.625rem;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    oklch(62% 0.19 0),
+    oklch(62% 0.19 45),
+    oklch(62% 0.19 90),
+    oklch(62% 0.19 135),
+    oklch(62% 0.19 180),
+    oklch(62% 0.19 225),
+    oklch(62% 0.19 270),
+    oklch(62% 0.19 315),
+    oklch(62% 0.19 360)
+  );
+}
+
+.accent-hue-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 1.125rem;
+  width: 1.125rem;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid var(--color-blue-600);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+}
+
+.accent-hue-slider::-moz-range-thumb {
+  height: 1.125rem;
+  width: 1.125rem;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid var(--color-blue-600);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {

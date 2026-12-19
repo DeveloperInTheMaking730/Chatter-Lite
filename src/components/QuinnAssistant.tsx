@@ -661,10 +661,10 @@ export function QuinnAssistant({
                   className={`animate-msg-enter flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                    className={`max-w-[85%] min-w-0 overflow-hidden rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
                       msg.role === 'user'
-                        ? 'bg-blue-600 text-white dark:bg-sky-600'
-                        : 'border border-slate-200 bg-slate-100 text-slate-800 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-100'
+                        ? 'rounded-tr-md bg-blue-600 text-white dark:bg-sky-600'
+                        : 'rounded-tl-md border border-slate-200 bg-slate-100 text-slate-800 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-100'
                     }`}
                   >
                     {msg.role === 'quinn' && (
@@ -672,7 +672,7 @@ export function QuinnAssistant({
                         Quinn
                       </div>
                     )}
-                    <p className="whitespace-pre-wrap">
+                    <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                       {renderTextWithAnimatedEmojis(formatCleanMath(msg.text), 'chat', `quinn-${msg.id}`)}
                     </p>
                   </div>
@@ -712,7 +712,7 @@ export function QuinnAssistant({
                 }}
                 placeholder="Ask Quinn anything—short or deep…"
                 aria-label="Prompt for Quinn"
-                className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-500"
+                className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-500"
               />
               <button
                 type="submit"
