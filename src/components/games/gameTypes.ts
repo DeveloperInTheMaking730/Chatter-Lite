@@ -41,4 +41,6 @@ export interface GameDefinition {
   previewSeconds?: number;
   /** Preferred orientation when launched on portrait mobile screens. */
   preferredOrientation?: 'landscape' | 'any';
+  /** Optional attribution footnote shown on the card and beneath the game. */
+  footnote?: string;
 }

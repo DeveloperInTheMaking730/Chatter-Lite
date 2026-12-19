@@ -531,6 +531,11 @@ export function GameShell({ game, onExit }: GameShellProps) {
           {game.controls} · <span className="whitespace-nowrap">P pause</span> ·{' '}
           <span className="whitespace-nowrap">Esc back</span>
         </p>
+        {game.footnote && (
+          <p className="text-center text-[10px] font-medium tracking-wide text-slate-500">
+            {game.footnote}
+          </p>
+        )}
       </div>
     </div>
   );

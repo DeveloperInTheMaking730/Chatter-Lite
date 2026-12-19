@@ -21,6 +21,7 @@ export const GAME_CATALOG: GameDefinition[] = [
     factory: createStarCatcher,
     previewSeconds: 2.6,
     preferredOrientation: 'landscape',
+    footnote: 'By LordKrithi',
   },
   {
     id: 'asteroid-dodger',

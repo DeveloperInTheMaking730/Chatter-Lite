@@ -155,6 +155,11 @@ export function GameLibrary({ onClose }: GameLibraryProps) {
                           ))}
                         </ul>
                         <p className="mt-auto pt-2 text-[11px] font-medium text-sky-300">{game.controls}</p>
+                        {game.footnote && (
+                          <p className="text-[10px] font-medium tracking-wide text-slate-500">
+                            {game.footnote}
+                          </p>
+                        )}
                       </div>
                     </button>
                   </li>

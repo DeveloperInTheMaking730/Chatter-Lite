@@ -72,6 +72,8 @@ import {
   type BubbleGradientApplyTo,
   type BubbleGradientId,
 } from '../lib/bubbleThemes';
+import { ThemePaletteSection } from './ThemePaletteSection';
+import type { ThemePaletteSnapshot } from '../lib/themePresets';
 import { isValidFriendCode, normalizeFriendCode } from '../lib/friendCode';
 import type { AutoMessageConfig, ChatThread, UserProfile } from '../types/chat';
 import { MessageSoundLibraryPanel } from './MessageSoundLibraryPanel';
@@ -960,6 +962,32 @@ export function AppSettingsModal({
                   <kbd className="font-mono text-[10px] text-slate-400">F11</kbd>
                 </button>
               </div>
+              <ThemePaletteSection
+                currentSnapshot={{
+                  isDark,
+                  accentColorId: appPrefs.accentColorId,
+                  accentCustomHue: appPrefs.accentCustomHue,
+                  bubbleGradientEnabled: appPrefs.bubbleGradientEnabled,
+                  bubbleGradientId: appPrefs.bubbleGradientId,
+                  bubbleGradientApplyTo: appPrefs.bubbleGradientApplyTo,
+                  doodleHue: appPrefs.doodleHue,
+                  doodleSaturation: appPrefs.doodleSaturation,
+                }}
+                onApplySnapshot={(snapshot: ThemePaletteSnapshot) => {
+                  if (snapshot.isDark !== isDark) {
+                    onToggleDark();
+                  }
+                  applyAppPrefsBatch({
+                    accentColorId: snapshot.accentColorId,
+                    accentCustomHue: snapshot.accentCustomHue,
+                    bubbleGradientEnabled: snapshot.bubbleGradientEnabled,
+                    bubbleGradientId: snapshot.bubbleGradientId,
+                    bubbleGradientApplyTo: snapshot.bubbleGradientApplyTo,
+                    doodleHue: snapshot.doodleHue,
+                    doodleSaturation: snapshot.doodleSaturation,
+                  });
+                }}
+              />
               <div className="space-y-2.5 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
